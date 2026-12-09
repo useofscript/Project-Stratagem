@@ -1,5 +1,9 @@
 # Project Stratagem
 
+**Current release line: 0.4.0 · Intelligence Edition**
+
+Stratagem includes an optional local prompt-intelligence layer. The desktop app configures the bridge optimizer, model, and request profile, and provides a local prompt inspector. The optimizer uses Ollama locally and adds only supplemental guidance. If analysis is unavailable, generation continues without that guidance; configured target context management and generation defaults still apply. Client-supplied generation settings take precedence.
+
 Project Stratagem is a native Windows desktop control panel for the local Ollama gateway stack. The interface and process manager are written in Rust and rendered with eframe/egui. It is a real desktop executable, not a browser-based dashboard or a Python wrapper.
 
 ## What it manages
@@ -12,7 +16,7 @@ Project Stratagem is a native Windows desktop control panel for the local Ollama
 - Token protection: encrypt the bridge token with Windows DPAPI for the current Windows account
 - Activity: view application events and open the individual service logs
 
-The app includes a redesigned command center, sidebar navigation, service-health indicators, quick actions, a Cloudflare Worker connection panel, Settings, and Activity. The Dashboard includes a safe Restart Bridge action that only stops the Node.js process whose command line matches the configured bridge.mjs path, then relaunches it with the saved token. A chess king icon is used for the app window and Windows executable. Native Windows clipboard integration is enabled for Ctrl+C, Ctrl+X, Ctrl+V, and the app's Copy buttons. The Windows build is a standalone `Project-Stratagem.exe`; Ollama, Node.js, cloudflared, and your existing bridge script remain separate prerequisites.
+The app includes a redesigned command center, sidebar navigation, service-health indicators, quick actions, a Cloudflare Worker connection panel, Settings, and Activity. The Dashboard includes a safe Restart Bridge action that only stops the Node.js process whose command line matches the configured bridge.mjs path, then relaunches it with the saved token. A chess king icon is used for the app window and Windows executable. Native Windows clipboard integration is enabled for Ctrl+C, Ctrl+X, Ctrl+V, and the app's Copy buttons. The Windows build is a standalone `Project-Stratagem.exe`; Ollama, Node.js, and cloudflared remain separate prerequisites. The bridge script is bundled in the repository and can be installed from the Intelligence page.
 
 ## Requirements
 
@@ -20,7 +24,66 @@ The app includes a redesigned command center, sidebar navigation, service-health
 - [Ollama](https://ollama.com/download)
 - [Node.js](https://nodejs.org/)
 - [Cloudflare Tunnel / cloudflared](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/)
-- Your existing `bridge.mjs` gateway script
+- The bundled Stratagem Intelligence bridge (installable from the Intelligence page)
+
+## Stratagem Intelligence (0.4.0)
+
+The repository includes the bundled middleware at `bridge/bridge.mjs`. In the desktop app, open **Intelligence** to enable or disable prompt optimization, choose the local Ollama optimizer model, select an automatic or fixed profile, and inspect a prompt before using it.
+
+To install or update the bridge, use **Install bundled bridge (backup existing)** on the Intelligence page. If a bridge already exists at the configured path, Stratagem creates a numbered backup before replacing it. Then choose **Restart bridge to apply**. The optimizer model must already be installed in Ollama; the default is `qwen3.5:9b`.
+
+Profiles:
+- `auto`: infer roleplay, coding, creative, or general from the request.
+- `roleplay`: prioritize character consistency, player agency, and turn-taking.
+- `coding`: prioritize explicit requirements, correctness, and minimal changes.
+- `creative`: prioritize the requested voice, format, and creative constraints.
+- `general`: avoid a specialized task profile.
+
+Prompt analysis is sent only to the configured local Ollama endpoint. The bridge does not rewrite retained message content or client-supplied generation parameters. By default, it removes older middle turns when applying bounded target context selection; set `STRATAGEM_MANAGE_CONTEXT=false` to forward the full target history. If optimizer analysis is unavailable, generation continues without supplemental guidance while the configured context and target defaults remain active. The authenticated local `/intelligence/preview` endpoint is used by the desktop Prompt Inspector.
+
+## Bridge reliability, context, and tuning
+
+By default, the bridge applies bounded context selection to target requests. It retains all system/developer instructions, the first user turn, recent messages, and assistant tool-call messages associated with retained tool results. Older middle turns may be dropped to satisfy the configured message and character budgets. Set `STRATAGEM_MANAGE_CONTEXT=false` to disable target-history selection. The content of retained messages, including multimodal parts, is forwarded unchanged; optimizer analysis represents image and audio parts with safe placeholders.
+
+The bridge uses an 8,192-token target history-selection budget and clamps it to the model's reported architecture limit. This does not configure Ollama's actual runtime context: the OpenAI-compatible `/v1/chat/completions` endpoint does not expose `num_ctx` or per-request `keep_alive`. Configure the Ollama server with `OLLAMA_CONTEXT_LENGTH` or use a Modelfile if the runtime context must be raised. The optimizer uses native `/api/chat`, so its separate `OPTIMIZER_NUM_CTX` and `OLLAMA_KEEP_ALIVE` settings are applied directly. The retained history character budget is capped at approximately three characters per requested target context token. Client-supplied `temperature` and `top_p` values take precedence over bridge defaults.
+
+### Runtime endpoints
+
+All bridge endpoints require the `X-Bridge-Token` header.
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /health` | Authenticated bridge and Ollama health check |
+| `GET /intelligence/config` | Read active Intelligence settings |
+| `POST /intelligence/config` | Update validated runtime settings, including optimizer model and profile |
+| `GET /intelligence/metrics` | Read aggregate latency, cache, token-usage, concurrency, and circuit-breaker metrics |
+| `POST /intelligence/preview` | Preview optimizer profile and supplemental guidance |
+
+Metrics and request logs do not include prompt text, character cards, bridge tokens, or user message content. Streaming requests are forwarded incrementally. The bridge retries only before an upstream response begins; it does not replay a generation after streaming has started. Client disconnects cancel the upstream request, and interrupted SSE streams receive an error event where possible.
+
+The optimizer caches matching analyses for five minutes (up to 128 entries), skips short prompts, and supports fast mode to bypass optimization. After repeated optimizer failures, a circuit breaker pauses optimizer calls for 60 seconds while target generation continues without supplemental guidance. The bridge limits concurrent requests (default 8), authenticated requests per minute (default 120), and request bodies (20 MiB).
+
+### Optional bridge environment settings
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `STRATAGEM_FAST_MODE` | `false` | Bypass optimizer inference |
+| `STRATAGEM_MANAGE_CONTEXT` | `true` | Retain system/developer instructions, first user turn, and recent target history |
+| `STRATAGEM_TARGET_CONTEXT_TOKENS` | `8192` | Target history-selection budget only; `OLLAMA_NUM_CTX` remains a legacy alias |
+| `OPTIMIZER_NUM_CTX` | `8192` | Optimizer context request, clamped to the optimizer model's reported limit |
+| `OLLAMA_KEEP_ALIVE` | `10m` | Keep optimizer model resident between native analysis calls |
+| `STRATAGEM_MAX_RECENT_MESSAGES` | `24` | Recent messages retained for target context and optimizer analysis |
+| `STRATAGEM_MAX_CONTEXT_CHARS` | `24000` | Maximum context character budget for target history and optimizer analysis |
+| `STRATAGEM_OPTIMIZER_TIMEOUT_MS` | `15000` | Optimizer request timeout |
+| `OLLAMA_REQUEST_TIMEOUT_MS` | `600000` | Target generation timeout |
+| `STRATAGEM_CONTENT_ADAPTER` | `none` | Optional HTML cleanup for optimizer analysis only |
+| `OLLAMA_THINKING_MODE` | `default` | Maps to OpenAI-compatible `reasoning_effort` (`high` or `none`) for supported models |
+| `BRIDGE_MAX_CONCURRENT_REQUESTS` | `8` | Maximum concurrent bridge requests |
+| `BRIDGE_RATE_LIMIT_PER_MINUTE` | `120` | Authenticated request limit per minute |
+
+Target sampling defaults use the supported OpenAI-compatible `temperature` and `top_p` fields (`TARGET_TEMPERATURE` and `TARGET_TOP_P`). Optimizer sampling uses native Ollama options: `OPTIMIZER_TEMPERATURE`, `OPTIMIZER_TOP_P`, `OPTIMIZER_TOP_K`, and `OPTIMIZER_REPEAT_PENALTY`.
+
+Image inputs using base64 data URLs are now attached to the local optimizer's native Ollama `/api/chat` request (up to four images and 8 MiB total). Remote image URLs are deliberately not fetched, preventing the optimizer from becoming an SSRF-capable URL fetcher. Ollama's OpenAI-compatible vision input expects base64 image data rather than remote image URLs, so clients should send base64 data URLs. Use a vision-capable optimizer model; if it cannot process images, optimization fails open and target generation still receives the original image content. Audio is transcribed only when `STRATAGEM_ASR_URL` points to a local OpenAI-compatible transcription service (for example, a local faster-whisper server). The bridge replaces audio parts with transcript text before sending the request to Ollama. Without local ASR, it returns a clear HTTP 400 instead of forwarding an unsupported audio payload. See `worker/README.md` for the Cloudflare gateway security and deployment requirements.
 
 ## Clipboard support
 
