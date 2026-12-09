@@ -123,3 +123,20 @@ test("network-path request URLs cannot replace the configured Ollama host", () =
   assert.equal(target.origin, "http://127.0.0.1:11434");
   assert.equal(target.pathname, "/api/tags");
 });
+
+
+test("optimizer context selection ignores malformed entries without mutating caller history", () => {
+  const messages = [
+    { role: "system", content: "System instructions" },
+    null,
+    "not a message",
+    { role: "user", content: "Valid user message" }
+  ];
+  const original = structuredClone(messages);
+  const selected = selectContext(messages, 4, 10000);
+  assert.deepEqual(selected.map(message => message.content), [
+    "System instructions",
+    "Valid user message"
+  ]);
+  assert.deepEqual(messages, original);
+});
