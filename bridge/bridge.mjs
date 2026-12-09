@@ -358,11 +358,15 @@ function sseError(res, message) {
   res.write("data: " + JSON.stringify({ error: { message, type: "upstream_error" } }) + "\n\n");
   res.end();
 }
+function upstreamUrl(requestTarget, base = OLLAMA) {
+  // Never let an absolute-form request URL replace the configured Ollama origin.
+  const requestUrl = new URL(requestTarget, "http://127.0.0.1");
+  return new URL(requestUrl.pathname + requestUrl.search, base);
+}
+
 async function proxy(req, res, body, requestId, startedAt) {
   const upstreamStartedAt = performance.now();
-  // Never let an absolute-form request URL replace the configured Ollama origin.
-  const requestUrl = new URL(req.url, "http://127.0.0.1");
-  const url = new URL(requestUrl.pathname + requestUrl.search, OLLAMA);
+  const url = upstreamUrl(req.url);
   const controller = new AbortController();
   const streamTimeout = setTimeout(() => controller.abort(new Error("Ollama request timed out")), CONFIG.requestTimeoutMs);
   let clientGone = false;
@@ -630,5 +634,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
 
 export {
   addGuidance, applyTargetDefaults, detect, normalizeText,
-  selectContext, textForAnalysis, validProfile, shouldOptimize
+  selectContext, textForAnalysis, validProfile, shouldOptimize, upstreamUrl
 };
