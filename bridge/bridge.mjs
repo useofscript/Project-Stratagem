@@ -107,8 +107,11 @@ function textForAnalysis(content) {
 }
 function selectContext(messages, maxRecent = CONFIG.recentMessages, maxChars = CONFIG.maxContextChars) {
   if (!Array.isArray(messages)) return [];
-  const instructions = messages.filter(m => ["system", "developer"].includes(m?.role));
-  const conversation = messages.filter(m => !["system", "developer"].includes(m?.role));
+  const validMessages = messages.filter(m =>
+    m && typeof m === "object" && !Array.isArray(m) && typeof m.role === "string"
+  );
+  const instructions = validMessages.filter(m => ["system", "developer"].includes(m.role));
+  const conversation = validMessages.filter(m => !["system", "developer"].includes(m.role));
   const firstUser = conversation.find(m => m.role === "user");
   const recent = conversation.slice(-maxRecent);
   const selected = [...instructions];
