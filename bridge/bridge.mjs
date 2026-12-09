@@ -12,6 +12,7 @@ const CONFIG = {
   optimizerModel: process.env.STRATAGEM_OPTIMIZER_MODEL || "qwen3.5:9b",
   profile: validProfile(process.env.STRATAGEM_PROFILE || "auto"),
   fastMode: boolEnv("STRATAGEM_FAST_MODE", false),
+  manageContext: boolEnv("STRATAGEM_MANAGE_CONTEXT", true),
   numCtx: numberEnv("OLLAMA_NUM_CTX", 8192, 512, 1048576),
   keepAlive: process.env.OLLAMA_KEEP_ALIVE || "10m",
   recentMessages: numberEnv("STRATAGEM_MAX_RECENT_MESSAGES", 24, 2, 200),
@@ -114,14 +115,26 @@ function selectContext(messages, maxRecent = CONFIG.recentMessages, maxChars = C
   const conversation = validMessages.filter(m => !["system", "developer"].includes(m.role));
   const firstUser = conversation.find(m => m.role === "user");
   const recent = conversation.slice(-maxRecent);
-  const selected = [...instructions];
-  if (firstUser && !recent.includes(firstUser)) selected.push(firstUser);
-  for (const message of recent) if (!selected.includes(message)) selected.push(message);
+  const retained = new Set(recent);
+  if (firstUser) retained.add(firstUser);
 
+  // Keep the assistant tool-call message whenever its tool result is retained.
+  const retainedToolIds = new Set(recent
+    .filter(message => message.role === "tool" && message.tool_call_id)
+    .map(message => message.tool_call_id));
+  const toolCallMessages = conversation.filter(message =>
+    message.role === "assistant" &&
+    Array.isArray(message.tool_calls) &&
+    message.tool_calls.some(call => retainedToolIds.has(call.id))
+  );
+  for (const message of toolCallMessages) retained.add(message);
+
+  const selected = [...instructions, ...conversation.filter(message => retained.has(message))];
+  const protectedMessages = new Set([firstUser, conversation.at(-1), ...toolCallMessages]);
   const charCount = () => selected.reduce((sum, m) => sum + textForAnalysis(m.content).length, 0);
   while (charCount() > maxChars) {
-    const removable = selected.findIndex((m, i) =>
-      i >= instructions.length && m !== firstUser && !recent.slice(-1).includes(m)
+    const removable = selected.findIndex((message, index) =>
+      index >= instructions.length && !protectedMessages.has(message)
     );
     if (removable < 0) break;
     selected.splice(removable, 1);
@@ -502,7 +515,8 @@ async function handle(req, res) {
     if (path === "/intelligence/config" && req.method === "GET") {
       return send(res, 200, {
         optimize: CONFIG.optimize, optimizer_model: CONFIG.optimizerModel, profile: CONFIG.profile,
-        fast_mode: CONFIG.fastMode, num_ctx: CONFIG.numCtx, keep_alive: CONFIG.keepAlive,
+        fast_mode: CONFIG.fastMode, manage_context: CONFIG.manageContext,
+        num_ctx: CONFIG.numCtx, keep_alive: CONFIG.keepAlive,
         recent_messages: CONFIG.recentMessages, max_context_chars: CONFIG.maxContextChars,
         adapter: CONFIG.adapter, thinking: CONFIG.thinking
       });
@@ -511,7 +525,7 @@ async function handle(req, res) {
       let patch;
       try { patch = JSON.parse(body?.toString("utf8") || "{}"); }
       catch { return send(res, 400, { error: "Invalid JSON" }); }
-      const allowed = ["optimize", "optimizer_model", "profile", "fast_mode", "num_ctx", "keep_alive", "recent_messages", "max_context_chars", "adapter", "thinking"];
+      const allowed = ["optimize", "optimizer_model", "profile", "fast_mode", "manage_context", "num_ctx", "keep_alive", "recent_messages", "max_context_chars", "adapter", "thinking"];
       if (!patch || typeof patch !== "object" || Array.isArray(patch) || Object.keys(patch).some(key => !allowed.includes(key))) {
         return send(res, 400, { error: "Unsupported configuration field" });
       }
@@ -529,6 +543,7 @@ async function handle(req, res) {
       if (patch.thinking !== undefined && !["default", "off", "on"].includes(patch.thinking)) return send(res, 400, { error: "Invalid thinking mode" });
       if (patch.optimize !== undefined && typeof patch.optimize !== "boolean") return send(res, 400, { error: "optimize must be boolean" });
       if (patch.fast_mode !== undefined && typeof patch.fast_mode !== "boolean") return send(res, 400, { error: "fast_mode must be boolean" });
+      if (patch.manage_context !== undefined && typeof patch.manage_context !== "boolean") return send(res, 400, { error: "manage_context must be boolean" });
       if (patch.keep_alive !== undefined && (
         typeof patch.keep_alive !== "string" ||
         patch.keep_alive.length > 32 ||
@@ -539,6 +554,7 @@ async function handle(req, res) {
         ...(patch.optimizer_model !== undefined ? { optimizerModel: patch.optimizer_model } : {}),
         ...(patch.profile !== undefined ? { profile: patch.profile } : {}),
         ...(patch.fast_mode !== undefined ? { fastMode: patch.fast_mode } : {}),
+        ...(patch.manage_context !== undefined ? { manageContext: patch.manage_context } : {}),
         ...(patch.num_ctx !== undefined ? { numCtx: patch.num_ctx } : {}),
         ...(patch.keep_alive !== undefined ? { keepAlive: patch.keep_alive } : {}),
         ...(patch.recent_messages !== undefined ? { recentMessages: patch.recent_messages } : {}),
@@ -578,8 +594,9 @@ async function handle(req, res) {
       catch { return send(res, 400, { error: "Invalid JSON", request_id: requestId }); }
 
       if (!Array.isArray(payload.messages)) return send(res, 400, { error: "messages must be an array", request_id: requestId });
-      // Do not truncate or normalize the target conversation. Context selection is
-      // used only to build the optimizer's compact analysis prompt.
+      if (CONFIG.manageContext) {
+        payload.messages = selectContext(payload.messages, CONFIG.recentMessages, CONFIG.maxContextChars);
+      }
       const contextLimit = await getModelContextLimit(payload.model);
       applyTargetDefaults(payload, contextLimit);
 
