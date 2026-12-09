@@ -373,6 +373,7 @@ async function proxy(req, res, body, requestId, startedAt) {
       externalSignal: controller.signal
     }, CONFIG.requestTimeoutMs, 2);
   } catch (error) {
+    clearTimeout(streamTimeout);
     if (!clientGone && !res.headersSent) send(res, 502, { error: "Ollama unavailable", request_id: requestId });
     throw error;
   }
@@ -384,6 +385,7 @@ async function proxy(req, res, body, requestId, startedAt) {
     "x-request-id": requestId
   });
   if (!upstream.body) {
+    clearTimeout(streamTimeout);
     res.end();
     return;
   }
