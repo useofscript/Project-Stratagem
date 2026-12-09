@@ -16,10 +16,14 @@ test("CORS only reflects configured origins", () => {
   const allowed = new Request("https://gateway.example/v1/models", {
     headers: { Origin: "https://clank.world" }
   });
+  const canonical = new Request("https://gateway.example/v1/models", {
+    headers: { Origin: "https://www.clank.world" }
+  });
   const denied = new Request("https://gateway.example/v1/models", {
     headers: { Origin: "https://attacker.example" }
   });
   assert.equal(isAllowedOrigin(allowed, {}), true);
+  assert.equal(isAllowedOrigin(canonical, {}), true);
   assert.equal(isAllowedOrigin(denied, {}), false);
   assert.equal(corsHeaders(allowed, {}).get("Access-Control-Allow-Origin"), "https://clank.world");
   assert.equal(corsHeaders(denied, {}).has("Access-Control-Allow-Origin"), false);
