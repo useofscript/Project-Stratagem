@@ -14,19 +14,17 @@ All settings are optional environment variables. Defaults are shown below.
 | \`STRATAGEM_PROFILE\` | \`auto\` | auto, roleplay, coding, creative, or general. |
 | \`STRATAGEM_FAST_MODE\` | \`false\` | Skip optimizer inference. |
 | \`STRATAGEM_MANAGE_CONTEXT\` | \`true\` | Apply bounded first-and-recent history selection to target requests. |
-| \`OLLAMA_NUM_CTX\` | \`8192\` | Requested target context window, clamped to the model's reported limit. |
-| \`OPTIMIZER_NUM_CTX\` | \`8192\` | Requested optimizer context window, also clamped to its model's reported limit. |
-| \`OLLAMA_KEEP_ALIVE\` | \`10m\` | Keep model resident between requests. |
+| \`STRATAGEM_TARGET_CONTEXT_TOKENS\` | \`8192\` | Target history-selection budget only; does not set Ollama's runtime context. \`OLLAMA_NUM_CTX\` is a legacy alias. |
+| \`OPTIMIZER_NUM_CTX\` | \`8192\` | Native optimizer context option, clamped to its model's reported limit. |
+| \`OLLAMA_KEEP_ALIVE\` | \`10m\` | Keep optimizer model resident between native analysis calls. |
 | \`STRATAGEM_MAX_RECENT_MESSAGES\` | \`24\` | Recent user/assistant messages retained, in addition to system/developer instructions and the first user message. |
 | \`STRATAGEM_MAX_CONTEXT_CHARS\` | \`24000\` | Maximum approximate character budget; also capped at roughly three characters per requested context token. |
 | \`STRATAGEM_OPTIMIZER_TIMEOUT_MS\` | \`15000\` | Optimizer response timeout. |
 | \`OLLAMA_REQUEST_TIMEOUT_MS\` | \`600000\` | Target request/stream timeout. |
 | \`STRATAGEM_CONTENT_ADAPTER\` | \`none\` | \`html\` strips HTML markup from text message parts. Disabled by default to avoid damaging character cards and Markdown. |
-| \`OLLAMA_THINKING_MODE\` | \`default\` | \`default\`, \`off\`, or \`on\`; sends Ollama's \`think\` option when explicitly set. |
+| \`OLLAMA_THINKING_MODE\` | \`default\` | Maps to \`reasoning_effort\` (\`high\` or \`none\`) for supported OpenAI-compatible models. |
 | \`TARGET_TEMPERATURE\` | \`0.8\` | Default target sampling temperature. |
 | \`TARGET_TOP_P\` | \`0.9\` | Default target top-p. |
-| \`TARGET_TOP_K\` | \`40\` | Default target top-k. |
-| \`TARGET_REPEAT_PENALTY\` | \`1.1\` | Default target repeat penalty. |
 | \`OPTIMIZER_TEMPERATURE\` | \`0.1\` | Optimizer sampling temperature. |
 | \`OPTIMIZER_TOP_P\` | \`0.9\` | Optimizer top-p. |
 | \`OPTIMIZER_TOP_K\` | \`40\` | Optimizer top-k. |
@@ -34,7 +32,7 @@ All settings are optional environment variables. Defaults are shown below.
 | \`BRIDGE_MAX_CONCURRENT_REQUESTS\` | \`8\` | Maximum concurrent requests. |
 | \`BRIDGE_RATE_LIMIT_PER_MINUTE\` | \`120\` | Authenticated requests allowed per minute. |
 
-The target request preserves client-supplied sampling values and fills only missing values. Streaming defaults to true when omitted; an explicit client \`stream: false\` is respected. Ollama's Node fetch implementation uses persistent connection pooling by default. The bridge forwards response chunks as they arrive and does not buffer the complete generation.
+The OpenAI-compatible target request fills only the supported \`temperature\` and \`top_p\` fields when the client omits them. Streaming defaults to true when omitted; an explicit client \`stream: false\` is respected. Target context length and keep-alive are not set per request through this endpoint. Configure the Ollama server with \`OLLAMA_CONTEXT_LENGTH\` or a Modelfile to change its runtime context. The optimizer uses native \`/api/chat\`, where \`OPTIMIZER_NUM_CTX\` and \`OLLAMA_KEEP_ALIVE\` are applied. Ollama's Node fetch implementation uses persistent connection pooling by default. The bridge forwards response chunks as they arrive and does not buffer the complete generation.
 
 ## Context policy
 
