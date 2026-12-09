@@ -14,6 +14,7 @@ const CONFIG = {
   fastMode: boolEnv("STRATAGEM_FAST_MODE", false),
   manageContext: boolEnv("STRATAGEM_MANAGE_CONTEXT", true),
   numCtx: numberEnv("OLLAMA_NUM_CTX", 8192, 512, 1048576),
+  optimizerNumCtx: numberEnv("OPTIMIZER_NUM_CTX", 8192, 512, 1048576),
   keepAlive: process.env.OLLAMA_KEEP_ALIVE || "10m",
   recentMessages: numberEnv("STRATAGEM_MAX_RECENT_MESSAGES", 24, 2, 200),
   maxContextChars: numberEnv("STRATAGEM_MAX_CONTEXT_CHARS", 24000, 1000, 2000000),
@@ -215,7 +216,7 @@ async function getModelContextLimit(model) {
   }
 }
 function cacheKey(messages, profile) {
-  return createHash("sha256").update(JSON.stringify({ messages: selectContext(messages), profile, adapter: CONFIG.adapter })).digest("hex");
+  return createHash("sha256").update(JSON.stringify({ messages, profile, adapter: CONFIG.adapter })).digest("hex");
 }
 
 const analysisCache = new Map();
@@ -316,13 +317,6 @@ function recordOptimizerFailure() {
 }
 async function analyze(messages, requestedProfile = CONFIG.profile) {
   const profile = requestedProfile !== "auto" ? requestedProfile : detect(messages);
-  const selected = selectContext(messages);
-  const key = cacheKey(selected, profile);
-  const cached = analysisCache.get(key);
-  if (cached && Date.now() - cached.at < 300000) {
-    metrics.optimizerCacheHits++;
-    return cached.result;
-  }
   if (breaker.openUntil > Date.now()) throw new Error("Optimizer circuit is open after repeated failures.");
   if (breaker.probeActive) {
     throw Object.assign(new Error("Optimizer circuit is waiting for its half-open probe."), {
@@ -332,6 +326,19 @@ async function analyze(messages, requestedProfile = CONFIG.profile) {
   breaker.probeActive = breaker.failures >= 3;
   const names = await installedModels();
   if (!names.includes(CONFIG.optimizerModel)) throw new Error("Optimizer model is not installed in Ollama: " + CONFIG.optimizerModel);
+  const reportedContext = await getModelContextLimit(CONFIG.optimizerModel);
+  const optimizerNumCtx = reportedContext
+    ? Math.min(CONFIG.optimizerNumCtx, reportedContext)
+    : CONFIG.optimizerNumCtx;
+  const analysisBudget = Math.min(CONFIG.maxContextChars, optimizerNumCtx * 3);
+  const selected = selectContext(messages, CONFIG.recentMessages, analysisBudget);
+  const key = cacheKey(selected, profile);
+  const cached = analysisCache.get(key);
+  if (cached && Date.now() - cached.at < 300000) {
+    metrics.optimizerCacheHits++;
+    recordOptimizerSuccess();
+    return cached.result;
+  }
 
   const prompt = {
     requested_profile: profile,
@@ -353,7 +360,7 @@ async function analyze(messages, requestedProfile = CONFIG.profile) {
       stream: false,
       keep_alive: CONFIG.keepAlive,
       format: "json",
-      options: { ...CONFIG.optimizerSampling, num_predict: 300 },
+      options: { ...CONFIG.optimizerSampling, num_ctx: optimizerNumCtx, num_predict: 300 },
       messages: [
         {
           role: "system",
@@ -550,7 +557,7 @@ async function handle(req, res) {
       return send(res, 200, {
         optimize: CONFIG.optimize, optimizer_model: CONFIG.optimizerModel, profile: CONFIG.profile,
         fast_mode: CONFIG.fastMode, manage_context: CONFIG.manageContext,
-        num_ctx: CONFIG.numCtx, keep_alive: CONFIG.keepAlive,
+        num_ctx: CONFIG.numCtx, optimizer_num_ctx: CONFIG.optimizerNumCtx, keep_alive: CONFIG.keepAlive,
         recent_messages: CONFIG.recentMessages, max_context_chars: CONFIG.maxContextChars,
         adapter: CONFIG.adapter, thinking: CONFIG.thinking
       });
@@ -559,7 +566,7 @@ async function handle(req, res) {
       let patch;
       try { patch = JSON.parse(body?.toString("utf8") || "{}"); }
       catch { return send(res, 400, { error: "Invalid JSON" }); }
-      const allowed = ["optimize", "optimizer_model", "profile", "fast_mode", "manage_context", "num_ctx", "keep_alive", "recent_messages", "max_context_chars", "adapter", "thinking"];
+      const allowed = ["optimize", "optimizer_model", "profile", "fast_mode", "manage_context", "num_ctx", "optimizer_num_ctx", "keep_alive", "recent_messages", "max_context_chars", "adapter", "thinking"];
       if (!patch || typeof patch !== "object" || Array.isArray(patch) || Object.keys(patch).some(key => !allowed.includes(key))) {
         return send(res, 400, { error: "Unsupported configuration field" });
       }
@@ -571,6 +578,7 @@ async function handle(req, res) {
       }
       if (patch.profile !== undefined && !VALID_PROFILES.includes(patch.profile)) return send(res, 400, { error: "Invalid profile" });
       if (patch.num_ctx !== undefined && (!Number.isInteger(patch.num_ctx) || patch.num_ctx < 512 || patch.num_ctx > 1048576)) return send(res, 400, { error: "Invalid num_ctx" });
+      if (patch.optimizer_num_ctx !== undefined && (!Number.isInteger(patch.optimizer_num_ctx) || patch.optimizer_num_ctx < 512 || patch.optimizer_num_ctx > 1048576)) return send(res, 400, { error: "Invalid optimizer_num_ctx" });
       if (patch.recent_messages !== undefined && (!Number.isInteger(patch.recent_messages) || patch.recent_messages < 2 || patch.recent_messages > 200)) return send(res, 400, { error: "Invalid recent_messages" });
       if (patch.max_context_chars !== undefined && (!Number.isInteger(patch.max_context_chars) || patch.max_context_chars < 1000 || patch.max_context_chars > 2000000)) return send(res, 400, { error: "Invalid max_context_chars" });
       if (patch.adapter !== undefined && !["none", "html"].includes(patch.adapter)) return send(res, 400, { error: "Invalid adapter" });
@@ -590,6 +598,7 @@ async function handle(req, res) {
         ...(patch.fast_mode !== undefined ? { fastMode: patch.fast_mode } : {}),
         ...(patch.manage_context !== undefined ? { manageContext: patch.manage_context } : {}),
         ...(patch.num_ctx !== undefined ? { numCtx: patch.num_ctx } : {}),
+        ...(patch.optimizer_num_ctx !== undefined ? { optimizerNumCtx: patch.optimizer_num_ctx } : {}),
         ...(patch.keep_alive !== undefined ? { keepAlive: patch.keep_alive } : {}),
         ...(patch.recent_messages !== undefined ? { recentMessages: patch.recent_messages } : {}),
         ...(patch.max_context_chars !== undefined ? { maxContextChars: patch.max_context_chars } : {}),
