@@ -41,6 +41,48 @@ Profiles:
 
 Prompt analysis is sent only to the configured local Ollama endpoint. The bridge adds only supplemental guidance; it does not rewrite or remove original messages or generation parameters. If analysis is unavailable, the original request is forwarded. The authenticated local `/intelligence/preview` endpoint is used by the desktop Prompt Inspector.
 
+## Bridge reliability, context, and tuning
+
+The bridge keeps the **complete client conversation** for the target model. Context selection is applied only to the optimizer's analysis prompt: it retains system/developer instructions, the first user turn, and recent messages within the configured character budget. The bridge does not discard old target-model turns or rewrite the client's multimodal payload.
+
+The target model defaults to an 8,192-token context request and a 10-minute keep-alive. When Ollama reports a smaller model context limit, the bridge clamps the requested context to that limit. Client-supplied generation options take precedence over the bridge's target sampling defaults.
+
+### Runtime endpoints
+
+All bridge endpoints require the `X-Bridge-Token` header.
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /health` | Authenticated bridge and Ollama health check |
+| `GET /intelligence/config` | Read active Intelligence settings |
+| `POST /intelligence/config` | Update validated runtime settings, including optimizer model and profile |
+| `GET /intelligence/metrics` | Read aggregate latency, cache, token-usage, concurrency, and circuit-breaker metrics |
+| `POST /intelligence/preview` | Preview optimizer profile and supplemental guidance |
+
+Metrics and request logs do not include prompt text, character cards, bridge tokens, or user message content. Streaming requests are forwarded incrementally. The bridge retries only before an upstream response begins; it does not replay a generation after streaming has started. Client disconnects cancel the upstream request, and interrupted SSE streams receive an error event where possible.
+
+The optimizer caches matching analyses for five minutes (up to 128 entries), skips short prompts, and supports fast mode to bypass optimization. After repeated optimizer failures, a circuit breaker pauses optimizer calls for 60 seconds while target generation continues without supplemental guidance. The bridge limits concurrent requests (default 8), authenticated requests per minute (default 120), and request bodies (20 MiB).
+
+### Optional bridge environment settings
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `STRATAGEM_FAST_MODE` | `false` | Bypass optimizer inference |
+| `OLLAMA_NUM_CTX` | `8192` | Default target context request |
+| `OLLAMA_KEEP_ALIVE` | `10m` | Model keep-alive duration |
+| `STRATAGEM_MAX_RECENT_MESSAGES` | `24` | Recent messages sent to optimizer analysis |
+| `STRATAGEM_MAX_CONTEXT_CHARS` | `60000` | Optimizer analysis character budget |
+| `STRATAGEM_OPTIMIZER_TIMEOUT_MS` | `15000` | Optimizer request timeout |
+| `OLLAMA_REQUEST_TIMEOUT_MS` | `600000` | Target generation timeout |
+| `STRATAGEM_CONTENT_ADAPTER` | `none` | Optional HTML cleanup for optimizer analysis only |
+| `OLLAMA_THINKING_MODE` | `default` | `default`, `off`, or `on` for supported Ollama models |
+| `BRIDGE_MAX_CONCURRENT_REQUESTS` | `8` | Maximum concurrent bridge requests |
+| `BRIDGE_RATE_LIMIT_PER_MINUTE` | `120` | Authenticated request limit per minute |
+
+Target sampling can be configured with `TARGET_TEMPERATURE`, `TARGET_TOP_P`, `TARGET_TOP_K`, and `TARGET_REPEAT_PENALTY`. Optimizer sampling uses the corresponding `OPTIMIZER_TEMPERATURE`, `OPTIMIZER_TOP_P`, `OPTIMIZER_TOP_K`, and `OPTIMIZER_REPEAT_PENALTY` variables.
+
+Image and audio parts are represented by safe placeholders in optimizer analysis; the original multimodal content is preserved for the target model. The optimizer does not independently inspect image or audio payloads.
+
 ## Clipboard support
 
 The Windows desktop build enables eframe's OS clipboard integration. Text fields support the normal Windows shortcuts (`Ctrl+C`, `Ctrl+X`, and `Ctrl+V`), and buttons that copy URLs, tokens, or logs write to the Windows clipboard rather than an app-local fallback.
