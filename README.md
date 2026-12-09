@@ -1,5 +1,9 @@
 # Project Stratagem
 
+**Current release line: 0.4.0 · Intelligence Edition**
+
+Stratagem includes an optional local prompt-intelligence layer. The desktop app configures the bridge optimizer, model, and request profile, and provides a local prompt inspector. The optimizer uses Ollama locally, adds only supplemental guidance, and falls back to unchanged passthrough if analysis is unavailable. The target model and its generation settings remain controlled by the client.
+
 Project Stratagem is a native Windows desktop control panel for the local Ollama gateway stack. The interface and process manager are written in Rust and rendered with eframe/egui. It is a real desktop executable, not a browser-based dashboard or a Python wrapper.
 
 ## What it manages
