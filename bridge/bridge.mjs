@@ -182,6 +182,7 @@ const modelContextCache = new Map();
 const metrics = {
   startedAt: Date.now(), requests: 0, failures: 0, optimizerCalls: 0,
   optimizerCacheHits: 0, optimizerSkipped: 0, totalLatencyMs: 0,
+  totalOptimizerLatencyMs: 0, optimizerSamples: 0,
   totalFirstTokenMs: 0, firstTokenSamples: 0,
   promptTokens: 0, completionTokens: 0, usageSamples: 0
 };
@@ -282,6 +283,7 @@ async function analyze(messages, requestedProfile = CONFIG.profile) {
     ]
   };
   metrics.optimizerCalls++;
+  const optimizerStartedAt = performance.now();
   const response = await retryBeforeResponse(new URL("/api/chat", OLLAMA), {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -311,6 +313,8 @@ async function analyze(messages, requestedProfile = CONFIG.profile) {
     profile: VALID_PROFILES.includes(result.profile) && result.profile !== "auto" ? result.profile : profile,
     guidance
   };
+  metrics.totalOptimizerLatencyMs += Math.round(performance.now() - optimizerStartedAt);
+  metrics.optimizerSamples++;
   analysisCache.set(key, { at: Date.now(), result: output });
   if (analysisCache.size > 128) analysisCache.delete(analysisCache.keys().next().value);
   recordOptimizerSuccess();
@@ -350,6 +354,7 @@ function sseError(res, message) {
   res.end();
 }
 async function proxy(req, res, body, requestId, startedAt) {
+  const upstreamStartedAt = performance.now();
   const url = new URL(req.url, OLLAMA);
   const controller = new AbortController();
   const streamTimeout = setTimeout(() => controller.abort(new Error("Ollama request timed out")), CONFIG.requestTimeoutMs);
@@ -402,7 +407,7 @@ async function proxy(req, res, body, requestId, startedAt) {
       if (done) break;
       if (firstChunk) {
         firstChunk = false;
-        const firstTokenMs = Math.round(performance.now() - startedAt);
+        const firstTokenMs = Math.round(performance.now() - upstreamStartedAt);
         metrics.totalFirstTokenMs += firstTokenMs;
         metrics.firstTokenSamples++;
       }
@@ -522,7 +527,8 @@ async function handle(req, res) {
       return send(res, 200, {
         ...metrics,
         average_latency_ms: metrics.requests ? Math.round(metrics.totalLatencyMs / metrics.requests) : 0,
-        average_time_to_first_chunk_ms: metrics.firstTokenSamples ? Math.round(metrics.totalFirstTokenMs / metrics.firstTokenSamples) : 0,
+        average_optimizer_latency_ms: metrics.optimizerSamples ? Math.round(metrics.totalOptimizerLatencyMs / metrics.optimizerSamples) : 0,
+        average_time_to_first_upstream_chunk_ms: metrics.firstTokenSamples ? Math.round(metrics.totalFirstTokenMs / metrics.firstTokenSamples) : 0,
         prompt_tokens: metrics.promptTokens,
         completion_tokens: metrics.completionTokens,
         usage_samples: metrics.usageSamples,

@@ -69,3 +69,17 @@ test("target defaults preserve caller values and enable streaming by default", (
   assert.equal(payload.options.num_ctx, 4096);
   assert.ok(payload.keep_alive);
 });
+
+
+test("history selection retains tool messages in the recent window", () => {
+  const messages = [
+    { role: "system", content: "system" },
+    { role: "user", content: "initial" },
+    { role: "assistant", content: "calling tool", tool_calls: [{ id: "call-1" }] },
+    { role: "tool", tool_call_id: "call-1", content: "tool result" },
+    { role: "assistant", content: "final answer" }
+  ];
+  const selected = selectContext(messages, 3, 10000);
+  assert.ok(selected.some(m => m.role === "tool" && m.content === "tool result"));
+  assert.ok(selected.some(m => m.tool_calls));
+});
