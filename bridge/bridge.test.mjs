@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   addGuidance, applyTargetDefaults, detect, normalizeText,
-  selectContext, textForAnalysis
+  selectContext, textForAnalysis, upstreamUrl
 } from "./bridge.mjs";
 
 test("context selection preserves system instructions and first user turn", () => {
@@ -82,4 +82,44 @@ test("history selection retains tool messages in the recent window", () => {
   const selected = selectContext(messages, 3, 10000);
   assert.ok(selected.some(m => m.role === "tool" && m.content === "tool result"));
   assert.ok(selected.some(m => m.tool_calls));
+});
+
+
+test("target request keeps the complete original conversation history", () => {
+  const messages = [
+    { role: "system", content: "Character card" },
+    { role: "user", content: "Opening scene" },
+    ...Array.from({ length: 40 }, (_, index) => ({
+      role: index % 2 ? "assistant" : "user",
+      content: "Turn " + index
+    }))
+  ];
+  const original = structuredClone(messages);
+  const payload = { model: "local-model", messages };
+  applyTargetDefaults(payload);
+  assert.deepEqual(payload.messages, original);
+  assert.equal(payload.messages.length, 42);
+});
+
+test("target generation rejects malformed options instead of spreading them", () => {
+  assert.throws(
+    () => applyTargetDefaults({ model: "local-model", options: ["unexpected"] }),
+    error => error.statusCode === 400
+  );
+});
+
+test("absolute-form request URLs cannot redirect the bridge away from Ollama", () => {
+  const target = upstreamUrl(
+    "https://attacker.example/v1/chat/completions?stream=true",
+    "http://127.0.0.1:11434"
+  );
+  assert.equal(target.origin, "http://127.0.0.1:11434");
+  assert.equal(target.pathname, "/v1/chat/completions");
+  assert.equal(target.search, "?stream=true");
+});
+
+test("network-path request URLs cannot replace the configured Ollama host", () => {
+  const target = upstreamUrl("//attacker.example/api/tags", "http://127.0.0.1:11434");
+  assert.equal(target.origin, "http://127.0.0.1:11434");
+  assert.equal(target.pathname, "/api/tags");
 });
