@@ -196,9 +196,25 @@ const metrics = {
 };
 const breaker = { failures: 0, openUntil: 0, probeActive: false };
 const MAX_CONCURRENT_REQUESTS = numberEnv("BRIDGE_MAX_CONCURRENT_REQUESTS", 8, 1, 128);
+const allowRequest = createRateLimiter(numberEnv("BRIDGE_RATE_LIMIT_PER_MINUTE", 120, 1, 10000));
 let activeRequests = 0;
 let modelListCache = { at: 0, names: [] };
 let healthCache = { at: 0, ok: false };
+
+function createRateLimiter(limit, windowMs = 60000, now = () => Date.now()) {
+  let windowStartedAt = now();
+  let count = 0;
+  return () => {
+    const current = now();
+    if (current - windowStartedAt >= windowMs) {
+      windowStartedAt = current;
+      count = 0;
+    }
+    if (count >= limit) return false;
+    count++;
+    return true;
+  };
+}
 
 async function retryBeforeResponse(url, options, timeoutMs, attempts = 2) {
   let lastError;
@@ -458,12 +474,12 @@ async function handle(req, res) {
   metrics.requests++;
   const path = new URL(req.url, "http://127.0.0.1").pathname;
 
+  if (!safeEqual(req.headers["x-bridge-token"] || "", TOKEN)) return send(res, 401, { error: "Unauthorized" });
+  if (!allowRequest()) return send(res, 429, { error: "Bridge request rate limit exceeded", request_id: requestId });
   if (path === "/health" && req.method === "GET") {
-    if (!safeEqual(req.headers["x-bridge-token"] || "", TOKEN)) return send(res, 401, { error: "Unauthorized" });
     const online = await checkOllamaHealth();
     return send(res, online ? 200 : 503, { bridge: "ok", ollama: online ? "online" : "offline" });
   }
-  if (!safeEqual(req.headers["x-bridge-token"] || "", TOKEN)) return send(res, 401, { error: "Unauthorized" });
 
   try {
     const body = await readBody(req);
@@ -629,5 +645,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
 
 export {
   addGuidance, applyTargetDefaults, detect, normalizeText,
-  selectContext, textForAnalysis, validProfile, shouldOptimize, upstreamUrl
+  selectContext, textForAnalysis, validProfile, shouldOptimize, upstreamUrl, createRateLimiter
 };
