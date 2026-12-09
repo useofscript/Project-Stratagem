@@ -69,19 +69,19 @@ The optimizer caches matching analyses for five minutes (up to 128 entries), ski
 | --- | --- | --- |
 | `STRATAGEM_FAST_MODE` | `false` | Bypass optimizer inference |
 | `STRATAGEM_MANAGE_CONTEXT` | `true` | Retain system/developer instructions, first user turn, and recent target history |
-| `OLLAMA_NUM_CTX` | `8192` | Default target context request |
+| `STRATAGEM_TARGET_CONTEXT_TOKENS` | `8192` | Target history-selection budget only; `OLLAMA_NUM_CTX` remains a legacy alias |
 | `OPTIMIZER_NUM_CTX` | `8192` | Optimizer context request, clamped to the optimizer model's reported limit |
-| `OLLAMA_KEEP_ALIVE` | `10m` | Model keep-alive duration |
+| `OLLAMA_KEEP_ALIVE` | `10m` | Keep optimizer model resident between native analysis calls |
 | `STRATAGEM_MAX_RECENT_MESSAGES` | `24` | Recent messages retained for target context and optimizer analysis |
 | `STRATAGEM_MAX_CONTEXT_CHARS` | `24000` | Maximum context character budget for target history and optimizer analysis |
 | `STRATAGEM_OPTIMIZER_TIMEOUT_MS` | `15000` | Optimizer request timeout |
 | `OLLAMA_REQUEST_TIMEOUT_MS` | `600000` | Target generation timeout |
 | `STRATAGEM_CONTENT_ADAPTER` | `none` | Optional HTML cleanup for optimizer analysis only |
-| `OLLAMA_THINKING_MODE` | `default` | `default`, `off`, or `on` for supported Ollama models |
+| `OLLAMA_THINKING_MODE` | `default` | Maps to OpenAI-compatible `reasoning_effort` (`high` or `none`) for supported models |
 | `BRIDGE_MAX_CONCURRENT_REQUESTS` | `8` | Maximum concurrent bridge requests |
 | `BRIDGE_RATE_LIMIT_PER_MINUTE` | `120` | Authenticated request limit per minute |
 
-Target sampling can be configured with `TARGET_TEMPERATURE`, `TARGET_TOP_P`, `TARGET_TOP_K`, and `TARGET_REPEAT_PENALTY`. Optimizer sampling uses the corresponding `OPTIMIZER_TEMPERATURE`, `OPTIMIZER_TOP_P`, `OPTIMIZER_TOP_K`, and `OPTIMIZER_REPEAT_PENALTY` variables.
+Target sampling defaults use the supported OpenAI-compatible `temperature` and `top_p` fields (`TARGET_TEMPERATURE` and `TARGET_TOP_P`). Optimizer sampling uses native Ollama options: `OPTIMIZER_TEMPERATURE`, `OPTIMIZER_TOP_P`, `OPTIMIZER_TOP_K`, and `OPTIMIZER_REPEAT_PENALTY`.
 
 Image and audio parts are represented by safe placeholders in optimizer analysis; the original multimodal content is preserved for the target model. The optimizer does not independently inspect image or audio payloads.
 
