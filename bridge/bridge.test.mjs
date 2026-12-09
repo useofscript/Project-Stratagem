@@ -247,3 +247,52 @@ test("stream backpressure wait resolves when the response drains", async () => {
   response.emit("drain");
   assert.equal(await waiting, true);
 });
+
+
+test("optimizer extracts base64 image data without fetching remote image URLs", () => {
+  const base64 = Buffer.from("small-image").toString("base64");
+  const image = imageDataFromPart({
+    type: "image_url",
+    image_url: { url: "data:image/png;base64," + base64 }
+  });
+  assert.equal(image.mime, "image/png");
+  assert.equal(image.data, base64);
+  assert.equal(imageDataFromPart({
+    type: "image_url",
+    image_url: { url: "https://example.com/image.png" }
+  }), null);
+});
+
+test("optimizer rejects malformed, unsupported, and oversized image data", () => {
+  assert.equal(imageDataFromPart({ type: "input_image", image_url: "data:text/plain;base64,SGk=" }), null);
+  assert.equal(imageDataFromPart({ type: "input_image", image_url: "data:image/png;base64,not base64!" }), null);
+  const huge = Buffer.alloc(5 * 1024 * 1024 + 1).toString("base64");
+  assert.equal(imageDataFromPart({
+    type: "image_url",
+    image_url: { url: "data:image/png;base64," + huge }
+  }), null);
+});
+
+test("audio input is accepted only as bounded base64 data", () => {
+  const data = Buffer.from("audio").toString("base64");
+  assert.equal(audioDataFromPart({ type: "input_audio", input_audio: { data, format: "wav" } }).format, "wav");
+  assert.equal(audioDataFromPart({ type: "input_audio", input_audio: { data: "https://example.com/audio.wav", format: "wav" } }), null);
+  assert.equal(isLocalAsrUrl("http://127.0.0.1:9000"), true);
+  assert.equal(isLocalAsrUrl("https://asr.example.com"), false);
+});
+
+test("multimodal optimizer payload attaches images and labels audio as unavailable without local ASR", async () => {
+  const base64 = Buffer.from("small-image").toString("base64");
+  const result = await buildMultimodalAnalysis([{
+    role: "user",
+    content: [
+      { type: "text", text: "Describe this." },
+      { type: "image_url", image_url: { url: "data:image/png;base64," + base64 } },
+      { type: "input_audio", input_audio: { data: Buffer.from("audio").toString("base64"), format: "wav" } }
+    ]
+  }]);
+  assert.equal(result.image_count, 1);
+  assert.deepEqual(result.images, [base64]);
+  assert.match(result.conversation[0].content, /image 1 attached/);
+  assert.match(result.conversation[0].content, /configure a local OpenAI-compatible ASR endpoint/);
+});
