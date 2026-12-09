@@ -70,3 +70,13 @@ For a one-request bypass, send \`X-Stratagem-Bypass: true\`. Send \`X-Stratagem-
 ## Formatting adapters
 
 The default adapter is \`none\`. The optional \`html\` adapter removes script/style blocks and HTML tags from text parts and decodes common entities. It does not modify image/audio payloads. Enable it only for a client known to wrap message text in HTML; test character cards and code examples before enabling it.
+
+
+## Multimodal optimizer inputs
+
+- Base64 image data URLs in OpenAI `image_url` or `input_image` parts are decoded and passed to the native Ollama `/api/chat` optimizer as `images`. The default limit is four images and 8 MiB total; each image is limited to 5 MiB. Remote image URLs are not fetched.
+- Set `STRATAGEM_OPTIMIZER_VISION=false` to disable optimizer vision. Use a vision-capable optimizer model. Unsupported vision models fail open; target generation still receives the original request.
+- Audio payloads are transcribed only when `STRATAGEM_ASR_URL` points to a local OpenAI-compatible `/v1/audio/transcriptions` endpoint. The URL must resolve to localhost, 127.0.0.1, or ::1; remote ASR is intentionally rejected. Optional settings: `STRATAGEM_ASR_TOKEN` and `STRATAGEM_ASR_MODEL`.
+- Without a local ASR endpoint, the optimizer receives an explicit unavailable marker. The original audio remains in the target request.
+
+The Cloudflare Worker source and security deployment guide are in `worker/`. It enforces exact-origin CORS, bearer auth, strict route allowlisting, request-size and timeout limits, safe upstream routing, and optional Cloudflare Rate Limiting bindings.
