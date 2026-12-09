@@ -165,3 +165,17 @@ test("authenticated request rate limiter resets after its window", () => {
   now += 60000;
   assert.equal(allow(), true);
 });
+
+
+test("context selection retains a tool call when its result falls inside the recent window", () => {
+  const messages = [
+    { role: "system", content: "system" },
+    { role: "user", content: "initial" },
+    { role: "assistant", content: "calling tool", tool_calls: [{ id: "call-1" }] },
+    { role: "tool", tool_call_id: "call-1", content: "tool result" },
+    { role: "assistant", content: "final answer" }
+  ];
+  const selected = selectContext(messages, 2, 10000);
+  assert.ok(selected.some(message => message.tool_calls?.some(call => call.id === "call-1")));
+  assert.ok(selected.some(message => message.role === "tool" && message.tool_call_id === "call-1"));
+});
