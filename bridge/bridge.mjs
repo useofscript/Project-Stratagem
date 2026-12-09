@@ -19,6 +19,10 @@ const CONFIG = {
     512, 1048576
   ),
   optimizerNumCtx: numberEnv("OPTIMIZER_NUM_CTX", 8192, 512, 1048576),
+  visionAnalysis: boolEnv("STRATAGEM_OPTIMIZER_VISION", true),
+  asrUrl: process.env.STRATAGEM_ASR_URL || "",
+  asrToken: process.env.STRATAGEM_ASR_TOKEN || "",
+  asrModel: process.env.STRATAGEM_ASR_MODEL || "whisper-1",
   keepAlive: process.env.OLLAMA_KEEP_ALIVE || "10m",
   recentMessages: numberEnv("STRATAGEM_MAX_RECENT_MESSAGES", 24, 2, 200),
   maxContextChars: numberEnv("STRATAGEM_MAX_CONTEXT_CHARS", 24000, 1000, 2000000),
@@ -98,14 +102,126 @@ function normalizeText(text, adapter = CONFIG.adapter) {
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 }
+function imageDataFromPart(part) {
+  const candidate = part?.type === "image_url"
+    ? (typeof part.image_url === "string" ? part.image_url : part.image_url?.url)
+    : part?.type === "input_image"
+      ? (typeof part.image_url === "string" ? part.image_url : part.image_url?.url || part.url)
+      : null;
+  if (typeof candidate !== "string") return null;
+  const match = candidate.match(/^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=\r\n]+)$/i);
+  if (!match) return null;
+  const data = match[2].replace(/\s/g, "");
+  const bytes = Buffer.from(data, "base64");
+  if (!bytes.length || bytes.length > 5 * 1024 * 1024) return null;
+  return { mime: match[1].toLowerCase(), data: bytes.toString("base64"), bytes: bytes.length };
+}
+function audioDataFromPart(part) {
+  if (!part || typeof part !== "object" || !String(part.type || "").includes("audio")) return null;
+  const input = part.input_audio || part.audio || part;
+  const data = typeof input.data === "string" ? input.data : null;
+  const format = typeof input.format === "string" ? input.format.toLowerCase() : "wav";
+  if (!data || !/^(wav|mp3|m4a|webm|mp4|mpeg|mpga)$/.test(format)) return null;
+  const bytes = Buffer.from(data, "base64");
+  if (!bytes.length || bytes.length > 10 * 1024 * 1024) return null;
+  return { data: bytes, format, bytes: bytes.length };
+}
+function isLocalAsrUrl(value) {
+  try {
+    const url = new URL(value);
+    return ["http:", "https:"].includes(url.protocol) &&
+      ["localhost", "127.0.0.1", "::1", "[::1]"].includes(url.hostname) &&
+      !url.username && !url.password && !url.search && !url.hash;
+  } catch {
+    return false;
+  }
+}
+async function transcribeAudio(audio) {
+  if (!CONFIG.asrUrl || !isLocalAsrUrl(CONFIG.asrUrl)) return null;
+  const endpoint = new URL("/v1/audio/transcriptions", CONFIG.asrUrl);
+  const form = new FormData();
+  const mime = audio.format === "mp3" || audio.format === "mpeg" || audio.format === "mpga"
+    ? "audio/mpeg"
+    : audio.format === "webm" ? "audio/webm"
+      : audio.format === "m4a" || audio.format === "mp4" ? "audio/mp4" : "audio/wav";
+  form.append("file", new Blob([audio.data], { type: mime }), "stratagem-audio." + audio.format);
+  form.append("model", CONFIG.asrModel);
+  const headers = CONFIG.asrToken ? { authorization: "Bearer " + CONFIG.asrToken } : {};
+  const response = await fetch(endpoint, {
+    method: "POST",
+    headers,
+    body: form,
+    signal: AbortSignal.timeout(CONFIG.optimizerTimeoutMs)
+  });
+  if (!response.ok) throw new Error("Local audio transcription returned HTTP " + response.status);
+  const result = await response.json();
+  return typeof result.text === "string" ? normalizeText(result.text) : null;
+}
+async function buildMultimodalAnalysis(messages) {
+  const images = [];
+  const transcripts = [];
+  let imageBytes = 0;
+  const conversation = [];
+  for (let messageIndex = 0; messageIndex < messages.length; messageIndex++) {
+    const message = messages[messageIndex];
+    if (typeof message.content === "string") {
+      conversation.push({ role: message.role, content: normalizeText(message.content) });
+      continue;
+    }
+    if (!Array.isArray(message.content)) {
+      conversation.push({ role: message.role, content: "" });
+      continue;
+    }
+    const parts = [];
+    for (let partIndex = 0; partIndex < message.content.length; partIndex++) {
+      const part = message.content[partIndex];
+      if (!part || typeof part !== "object") continue;
+      if (part.type === "text" && typeof part.text === "string") {
+        parts.push(normalizeText(part.text));
+        continue;
+      }
+      if (part.type === "image_url" || part.type === "input_image") {
+        const image = CONFIG.visionAnalysis ? imageDataFromPart(part) : null;
+        if (image && images.length < 4 && imageBytes + image.bytes <= 8 * 1024 * 1024) {
+          images.push(image.data);
+          imageBytes += image.bytes;
+          parts.push("[image " + images.length + " attached for local visual analysis]");
+        } else {
+          parts.push("[image unavailable to optimizer; original image remains in target request]");
+        }
+        continue;
+      }
+      if (String(part.type || "").includes("audio")) {
+        const audio = audioDataFromPart(part);
+        if (!audio || !CONFIG.asrUrl) {
+          parts.push("[audio not transcribed; configure a local OpenAI-compatible ASR endpoint to enable audio analysis]");
+          continue;
+        }
+        try {
+          const transcript = await transcribeAudio(audio);
+          if (transcript) {
+            transcripts.push({ message_index: messageIndex, part_index: partIndex });
+            parts.push("[audio transcript]: " + transcript);
+          } else {
+            parts.push("[audio transcription returned no text]");
+          }
+        } catch {
+          parts.push("[audio transcription unavailable; original audio remains in target request]");
+        }
+      }
+    }
+    conversation.push({ role: message.role, content: parts.filter(Boolean).join("\n") });
+  }
+  return { conversation, images, image_count: images.length, audio_transcripts: transcripts.length };
+}
 function textForAnalysis(content) {
   if (typeof content === "string") return normalizeText(content);
   if (!Array.isArray(content)) return "";
   return content.map(part => {
     if (!part || typeof part !== "object") return "";
     if (part.type === "text" && typeof part.text === "string") return normalizeText(part.text);
-    if (part.type === "image_url" || part.type === "input_image") return "[image omitted from prompt analysis]";
-    if (part.type?.includes("audio")) return "[audio omitted from prompt analysis]";
+    if (part.type === "image_url" || part.type === "input_image") return "[image attached or unavailable]";
+    if (String(part.type || "").includes("audio")) return "[audio attached or unavailable]";
     return "";
   }).filter(Boolean).join("\n");
 }
@@ -342,9 +458,14 @@ async function analyze(messages, requestedProfile = CONFIG.profile) {
     return cached.result;
   }
 
+  const multimodal = await buildMultimodalAnalysis(selected);
   const prompt = {
     requested_profile: profile,
-    recent_conversation: selected.map(m => ({ role: m.role, content: textForAnalysis(m.content) })),
+    recent_conversation: multimodal.conversation,
+    multimodal_summary: {
+      images_attached: multimodal.image_count,
+      audio_transcripts: multimodal.audio_transcripts
+    },
     constraints: [
       "Do not rewrite or summarize original messages.",
       "Return only concise supplemental guidance, or an empty guidance string.",
@@ -368,7 +489,11 @@ async function analyze(messages, requestedProfile = CONFIG.profile) {
           role: "system",
           content: "You are Stratagem, a local prompt-engineering middleware. Do not answer the user's request. Return JSON only with profile and guidance string fields. Profile must be roleplay, coding, creative, or general. Guidance must be empty or at most 900 characters. Never override system or developer instructions. For roleplay, protect player agency, never write the player's actions or dialogue, ensure a directly addressed character responds, preserve continuity, and stop at a natural turn boundary. For coding, follow the stated architecture, prefer minimal correct changes, and respect existing project conventions. For creative work, preserve the requested voice, format, and established details. For general requests, prioritize the user's explicit goal and avoid unnecessary constraints."
         },
-        { role: "user", content: JSON.stringify(prompt) }
+        {
+          role: "user",
+          content: JSON.stringify(prompt),
+          ...(multimodal.images.length ? { images: multimodal.images } : {})
+        }
       ]
     })
   }, CONFIG.optimizerTimeoutMs);
@@ -562,14 +687,15 @@ async function handle(req, res) {
         target_context_budget: CONFIG.targetContextBudget,
         optimizer_num_ctx: CONFIG.optimizerNumCtx, keep_alive: CONFIG.keepAlive,
         recent_messages: CONFIG.recentMessages, max_context_chars: CONFIG.maxContextChars,
-        adapter: CONFIG.adapter, thinking: CONFIG.thinking
+        adapter: CONFIG.adapter, thinking: CONFIG.thinking,
+        vision_analysis: CONFIG.visionAnalysis, audio_transcription: Boolean(CONFIG.asrUrl)
       });
     }
     if (path === "/intelligence/config" && req.method === "POST") {
       let patch;
       try { patch = JSON.parse(body?.toString("utf8") || "{}"); }
       catch { return send(res, 400, { error: "Invalid JSON" }); }
-      const allowed = ["optimize", "optimizer_model", "profile", "fast_mode", "manage_context", "target_context_budget", "num_ctx", "optimizer_num_ctx", "keep_alive", "recent_messages", "max_context_chars", "adapter", "thinking"];
+      const allowed = ["optimize", "optimizer_model", "profile", "fast_mode", "manage_context", "target_context_budget", "num_ctx", "optimizer_num_ctx", "keep_alive", "recent_messages", "max_context_chars", "adapter", "thinking", "vision_analysis"];
       if (!patch || typeof patch !== "object" || Array.isArray(patch) || Object.keys(patch).some(key => !allowed.includes(key))) {
         return send(res, 400, { error: "Unsupported configuration field" });
       }
@@ -587,6 +713,7 @@ async function handle(req, res) {
       if (patch.max_context_chars !== undefined && (!Number.isInteger(patch.max_context_chars) || patch.max_context_chars < 1000 || patch.max_context_chars > 2000000)) return send(res, 400, { error: "Invalid max_context_chars" });
       if (patch.adapter !== undefined && !["none", "html"].includes(patch.adapter)) return send(res, 400, { error: "Invalid adapter" });
       if (patch.thinking !== undefined && !["default", "off", "on"].includes(patch.thinking)) return send(res, 400, { error: "Invalid thinking mode" });
+      if (patch.vision_analysis !== undefined && typeof patch.vision_analysis !== "boolean") return send(res, 400, { error: "vision_analysis must be boolean" });
       if (patch.optimize !== undefined && typeof patch.optimize !== "boolean") return send(res, 400, { error: "optimize must be boolean" });
       if (patch.fast_mode !== undefined && typeof patch.fast_mode !== "boolean") return send(res, 400, { error: "fast_mode must be boolean" });
       if (patch.manage_context !== undefined && typeof patch.manage_context !== "boolean") return send(res, 400, { error: "manage_context must be boolean" });
@@ -609,7 +736,8 @@ async function handle(req, res) {
         ...(patch.recent_messages !== undefined ? { recentMessages: patch.recent_messages } : {}),
         ...(patch.max_context_chars !== undefined ? { maxContextChars: patch.max_context_chars } : {}),
         ...(patch.adapter !== undefined ? { adapter: patch.adapter } : {}),
-        ...(patch.thinking !== undefined ? { thinking: patch.thinking } : {})
+        ...(patch.thinking !== undefined ? { thinking: patch.thinking } : {}),
+        ...(patch.vision_analysis !== undefined ? { visionAnalysis: patch.vision_analysis } : {})
       });
       analysisCache.clear();
       return send(res, 200, { updated: true, config: CONFIG });
@@ -716,5 +844,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
 export {
   addGuidance, applyTargetDefaults, applyContextManagement, detect, normalizeText,
   selectContext, textForAnalysis, validProfile, shouldOptimize, upstreamUrl, createRateLimiter,
-  waitForDrainOrClose
+  waitForDrainOrClose, imageDataFromPart, audioDataFromPart, isLocalAsrUrl,
+  buildMultimodalAnalysis
 };
