@@ -34,7 +34,7 @@ The target request preserves client-supplied sampling values and fills only miss
 
 ## Context policy
 
-When context management is enabled (the default), the bridge preserves every system/developer message and the first user message, then retains the most recent configured messages. Tool-call messages and their retained tool results stay together. If the approximate character budget is exceeded, it drops complete older messages before the newest turn; it never slices a message in half. The target-history budget is capped at roughly three characters per requested context token and is also used for optimizer analysis. This is a conservative character-based estimate, not a tokenizer. Set `STRATAGEM_MANAGE_CONTEXT=false` to forward the full target history.
+When context management is enabled (the default), the bridge preserves every system/developer message in its original position and the first user message, then retains the most recent configured messages. Assistant tool-call messages are retained with all corresponding tool results, including multi-tool calls. If the approximate character budget is exceeded, it drops complete older messages before the newest turn; it never slices a message in half. The target-history budget is capped at roughly three characters per requested context token and is also used for optimizer analysis. This is a conservative character-based estimate, not a tokenizer. Set `STRATAGEM_MANAGE_CONTEXT=false` to forward the full target history.
 
 \`num_ctx\` is a requested Ollama runtime option, not proof of the model's actual supported context length. Check each model with \`ollama show MODEL\`; some model families and quantizations have different limits.
 
