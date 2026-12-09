@@ -130,7 +130,12 @@ function selectContext(messages, maxRecent = CONFIG.recentMessages, maxChars = C
   for (const message of toolCallMessages) retained.add(message);
 
   const selected = [...instructions, ...conversation.filter(message => retained.has(message))];
-  const protectedMessages = new Set([firstUser, conversation.at(-1), ...toolCallMessages]);
+  const retainedToolMessages = recent.filter(message =>
+    message.role === "tool" && message.tool_call_id && retainedToolIds.has(message.tool_call_id)
+  );
+  const protectedMessages = new Set([
+    firstUser, conversation.at(-1), ...toolCallMessages, ...retainedToolMessages
+  ]);
   const charCount = () => selected.reduce((sum, m) => sum + textForAnalysis(m.content).length, 0);
   while (charCount() > maxChars) {
     const removable = selected.findIndex((message, index) =>
