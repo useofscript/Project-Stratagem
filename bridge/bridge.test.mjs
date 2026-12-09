@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import {
   addGuidance, applyTargetDefaults, applyContextManagement, detect, normalizeText,
-  selectContext, textForAnalysis, upstreamUrl, createRateLimiter, waitForDrainOrClose
+  selectContext, textForAnalysis, upstreamUrl, createRateLimiter, waitForDrainOrClose,
+  imageDataFromPart, audioDataFromPart, isLocalAsrUrl, buildMultimodalAnalysis
 } from "./bridge.mjs";
 
 test("context selection preserves system instructions and first user turn", () => {
