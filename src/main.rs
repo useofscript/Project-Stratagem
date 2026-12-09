@@ -43,6 +43,12 @@ struct Settings {
     ollama_url: String,
     #[serde(default = "default_worker_url")]
     worker_url: String,
+    #[serde(default = "default_optimizer_enabled")]
+    prompt_optimization: bool,
+    #[serde(default = "default_optimizer_model")]
+    optimizer_model: String,
+    #[serde(default = "default_optimization_profile")]
+    optimization_profile: String,
 }
 
 impl Default for Settings {
@@ -55,6 +61,9 @@ impl Default for Settings {
             tunnel_target: "http://127.0.0.1:11435".to_owned(),
             ollama_url: "http://127.0.0.1:11434".to_owned(),
             worker_url: default_worker_url(),
+            prompt_optimization: true,
+            optimizer_model: default_optimizer_model(),
+            optimization_profile: default_optimization_profile(),
         }
     }
 }
@@ -62,6 +71,7 @@ impl Default for Settings {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Dashboard,
+    Intelligence,
     Settings,
     Activity,
 }
@@ -87,6 +97,8 @@ struct StratagemApp {
     tunnel_running: bool,
     last_status_check: Instant,
     saved_message: String,
+    prompt_preview: String,
+    prompt_preview_result: Arc<Mutex<String>>,
     icon_texture: egui::TextureHandle,
 }
 
@@ -100,6 +112,10 @@ fn data_dir() -> PathBuf {
 fn default_worker_url() -> String {
     "https://ollama-gateway.pizzadoe173.workers.dev".to_owned()
 }
+
+fn default_optimizer_enabled() -> bool { true }
+fn default_optimizer_model() -> String { "qwen3.5:9b".to_owned() }
+fn default_optimization_profile() -> String { "auto".to_owned() }
 
 /// Turns whatever the user pasted into a clean origin with no trailing
 /// `/`, `/v1`, or `/v1/chat/completions`. Without this, a pasted Base URL
@@ -436,6 +452,8 @@ impl StratagemApp {
             tunnel_running: false,
             last_status_check: Instant::now() - Duration::from_secs(10),
             saved_message: String::new(),
+            prompt_preview: String::new(),
+            prompt_preview_result: Arc::new(Mutex::new("Enter a prompt and run a local preview.".to_owned())),
             icon_texture,
         };
         app.log("Project Stratagem started. Native Rust build.");
@@ -524,6 +542,13 @@ impl StratagemApp {
         if let Some((name, value)) = token {
             command.env(name, value);
         }
+        if key == "bridge" {
+            command
+                .env("OLLAMA_URL", self.settings.ollama_url.trim())
+                .env("STRATAGEM_OPTIMIZE", if self.settings.prompt_optimization { "true" } else { "false" })
+                .env("STRATAGEM_OPTIMIZER_MODEL", self.settings.optimizer_model.trim())
+                .env("STRATAGEM_PROFILE", self.settings.optimization_profile.trim());
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -596,6 +621,56 @@ impl StratagemApp {
             script.parent(),
             Some((&env_name, &token)),
         );
+    }
+
+    fn run_prompt_preview(&mut self) {
+        let prompt = self.prompt_preview.trim().to_owned();
+        if prompt.is_empty() {
+            self.saved_message = "Enter a prompt to inspect.".to_owned();
+            return;
+        }
+        let base = normalize_base_url(&self.settings.tunnel_target);
+        let token = self.token.trim().to_owned();
+        let profile = self.settings.optimization_profile.clone();
+        let result = Arc::clone(&self.prompt_preview_result);
+        let logs = Arc::clone(&self.logs);
+        let log_path = self.log_path.clone();
+        if let Ok(mut current) = result.lock() {
+            *current = "Analyzing locally with Ollama…".to_owned();
+        }
+        thread::spawn(move || {
+            let outcome = http_client(90).and_then(|client| {
+                let response = client
+                    .post(format!("{base}/intelligence/preview"))
+                    .header("X-Bridge-Token", token)
+                    .header("X-Stratagem-Profile", profile)
+                    .json(&serde_json::json!({
+                        "messages": [{"role": "user", "content": prompt}]
+                    }))
+                    .send()
+                    .map_err(|error| error.to_string())?;
+                let status = response.status();
+                let body = response.text().map_err(|error| error.to_string())?;
+                if !status.is_success() {
+                    return Err(format!("Bridge returned HTTP {status}: {}", excerpt(&body)));
+                }
+                let value: serde_json::Value = serde_json::from_str(&body).map_err(|error| error.to_string())?;
+                let detected = value.get("profile").and_then(|v| v.as_str()).unwrap_or("unknown");
+                let guidance = value.get("guidance").and_then(|v| v.as_str()).unwrap_or("");
+                Ok(if guidance.is_empty() {
+                    format!("Detected profile: {detected}\n\nNo additional guidance was needed. Your original prompt would pass through unchanged.")
+                } else {
+                    format!("Detected profile: {detected}\n\nSupplemental guidance:\n{guidance}\n\nYour original prompt remains unchanged.")
+                })
+            });
+            let message = outcome.unwrap_or_else(|error| format!("Preview failed: {error}"));
+            if let Ok(mut current) = result.lock() { *current = message.clone(); }
+            push_log(&logs, &log_path, if message.starts_with("Preview failed:") {
+                message
+            } else {
+                "Prompt preview completed. Prompt contents were not logged.".to_owned()
+            });
+        });
     }
 
     fn restart_bridge(&mut self) {
@@ -1068,6 +1143,75 @@ foreach ($ownerPid in $owners) {
             });
     }
 
+    fn intelligence_page(&mut self, ui: &mut egui::Ui) {
+        ui.heading(RichText::new("Stratagem Intelligence").size(24.0).strong());
+        ui.label(RichText::new("Local prompt analysis before requests reach the target model. Original messages and generation parameters are preserved.").color(MUTED));
+        ui.add_space(12.0);
+
+        egui::Frame::group(ui.style())
+            .fill(CARD)
+            .stroke(Stroke::new(1.0, BORDER))
+            .inner_margin(egui::Margin::same(14))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.heading("Prompt optimization");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.checkbox(&mut self.settings.prompt_optimization, "Enabled");
+                    });
+                });
+                ui.label(RichText::new("When enabled, Stratagem asks a local Ollama model for concise supplemental guidance. If analysis fails, the request is forwarded unchanged.").color(MUTED).size(12.0));
+                ui.add_space(10.0);
+                ui.label("Optimizer model");
+                ui.text_edit_singleline(&mut self.settings.optimizer_model);
+                ui.label(RichText::new("Use an installed Ollama model tag, for example qwen3.5:9b. This is separate from the model selected by Clank.world.").color(MUTED).size(11.0));
+                ui.add_space(8.0);
+                ui.label("Optimization profile");
+                egui::ComboBox::from_id_salt("stratagem-profile")
+                    .selected_text(&self.settings.optimization_profile)
+                    .show_ui(ui, |ui| {
+                        for profile in ["auto", "roleplay", "coding", "creative", "general"] {
+                            ui.selectable_value(&mut self.settings.optimization_profile, profile.to_owned(), profile);
+                        }
+                    });
+                ui.add_space(10.0);
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Save settings").clicked() { self.save_settings(); }
+                    if ui.button("Restart bridge to apply").clicked() { self.restart_bridge(); }
+                });
+                ui.label(RichText::new("Changes take effect when the bridge is started or restarted.").color(AMBER).size(11.0));
+            });
+
+        ui.add_space(12.0);
+        egui::Frame::group(ui.style())
+            .fill(CARD)
+            .stroke(Stroke::new(1.0, BORDER))
+            .inner_margin(egui::Margin::same(14))
+            .show(ui, |ui| {
+                ui.heading("Prompt inspector");
+                ui.label(RichText::new("Test how Stratagem classifies a prompt and what supplemental guidance it would add. This preview is sent only to your local bridge.").color(MUTED).size(12.0));
+                ui.add_space(8.0);
+                ui.add(egui::TextEdit::multiline(&mut self.prompt_preview).desired_rows(6).desired_width(f32::INFINITY).hint_text("Paste a prompt or describe the task you want to inspect…"));
+                ui.horizontal(|ui| {
+                    if ui.button("Analyze prompt").clicked() { self.run_prompt_preview(); }
+                    if ui.button("Clear").clicked() {
+                        self.prompt_preview.clear();
+                        if let Ok(mut value) = self.prompt_preview_result.lock() {
+                            *value = "Enter a prompt and run a local preview.".to_owned();
+                        }
+                    }
+                });
+                ui.separator();
+                ui.label("Analysis result");
+                let preview = self.prompt_preview_result.lock().map(|value| value.clone()).unwrap_or_else(|_| "Preview unavailable.".to_owned());
+                egui::Frame::group(ui.style())
+                    .fill(Color32::from_rgb(8, 12, 18))
+                    .inner_margin(egui::Margin::same(10))
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(preview).monospace().size(12.0));
+                    });
+            });
+    }
+
     fn settings_page(&mut self, ui: &mut egui::Ui) {
         ui.heading(RichText::new("Configuration").size(24.0).strong());
         ui.label(RichText::new("Configure the local executables, gateway URLs, and bridge authentication.").color(MUTED));
@@ -1289,6 +1433,7 @@ impl eframe::App for StratagemApp {
                         ui.add_space(6.0);
                         for (page, label) in [
                             (Page::Dashboard, "◈  Overview"),
+                            (Page::Intelligence, "✧  Intelligence"),
                             (Page::Settings, "⚙  Settings"),
                             (Page::Activity, "≡  Activity logs"),
                         ] {
@@ -1325,7 +1470,7 @@ impl eframe::App for StratagemApp {
                         }
                         ui.add_space(20.0);
                         ui.separator();
-                        ui.label(RichText::new("0.3.4 · STRATEGIST EDITION").size(9.0).color(MUTED));
+                        ui.label(RichText::new("0.4.0 · INTELLIGENCE EDITION").size(9.0).color(MUTED));
                         ui.label(RichText::new("Local-first. Your hardware.").size(10.0).color(MUTED));
                     });
                 });
@@ -1343,6 +1488,7 @@ impl eframe::App for StratagemApp {
                             ui.vertical(|ui| {
                                 let (title, subtitle) = match self.page {
                                     Page::Dashboard => ("Command center", "System overview and connection controls"),
+                                    Page::Intelligence => ("Intelligence", "Prompt optimization and inspection"),
                                     Page::Settings => ("Settings", "Configure local services and authentication"),
                                     Page::Activity => ("Activity", "Service output and diagnostic history"),
                                 };
@@ -1359,6 +1505,7 @@ impl eframe::App for StratagemApp {
                         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                             match self.page {
                                 Page::Dashboard => self.dashboard(ui),
+                                Page::Intelligence => self.intelligence_page(ui),
                                 Page::Settings => self.settings_page(ui),
                                 Page::Activity => self.activity_page(ui),
                             }
