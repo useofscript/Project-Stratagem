@@ -125,7 +125,7 @@ function selectContext(messages, maxRecent = CONFIG.recentMessages, maxChars = C
   const toolCallMessages = conversation.filter(message =>
     message.role === "assistant" &&
     Array.isArray(message.tool_calls) &&
-    message.tool_calls.some(call => retainedToolIds.has(call.id))
+    message.tool_calls.some(call => call && retainedToolIds.has(call.id))
   );
   for (const message of toolCallMessages) retained.add(message);
 
