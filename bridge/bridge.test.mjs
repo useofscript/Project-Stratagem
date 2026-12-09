@@ -179,3 +179,23 @@ test("context selection retains a tool call when its result falls inside the rec
   assert.ok(selected.some(message => message.tool_calls?.some(call => call.id === "call-1")));
   assert.ok(selected.some(message => message.role === "tool" && message.tool_call_id === "call-1"));
 });
+
+
+test("context selection keeps all results for a retained multi-tool call", () => {
+  const messages = [
+    { role: "system", content: "system" },
+    { role: "user", content: "initial" },
+    {
+      role: "assistant",
+      content: "calling tools",
+      tool_calls: [{ id: "call-a" }, { id: "call-b" }]
+    },
+    { role: "tool", tool_call_id: "call-a", content: "result a" },
+    { role: "tool", tool_call_id: "call-b", content: "result b" },
+    { role: "assistant", content: "final answer" }
+  ];
+  const selected = selectContext(messages, 2, 10000);
+  assert.ok(selected.some(message => message.tool_call_id === "call-a"));
+  assert.ok(selected.some(message => message.tool_call_id === "call-b"));
+  assert.ok(selected.some(message => message.tool_calls?.length === 2));
+});
