@@ -112,7 +112,8 @@ function selectContext(messages, maxRecent = CONFIG.recentMessages, maxChars = C
     m && typeof m === "object" && !Array.isArray(m) && typeof m.role === "string"
   );
   const instructions = validMessages.filter(m => ["system", "developer"].includes(m.role));
-  const conversation = validMessages.filter(m => !["system", "developer"].includes(m.role));
+  const instructionSet = new Set(instructions);
+  const conversation = validMessages.filter(m => !instructionSet.has(m));
   const firstUser = conversation.find(m => m.role === "user");
   const recent = conversation.slice(-maxRecent);
   const retained = new Set(recent);
@@ -138,14 +139,16 @@ function selectContext(messages, maxRecent = CONFIG.recentMessages, maxChars = C
   );
   for (const message of retainedToolMessages) retained.add(message);
 
-  const selected = [...instructions, ...conversation.filter(message => retained.has(message))];
+  const selected = validMessages.filter(message =>
+    instructionSet.has(message) || retained.has(message)
+  );
   const protectedMessages = new Set([
     firstUser, conversation.at(-1), ...toolCallMessages, ...retainedToolMessages
   ]);
   const charCount = () => selected.reduce((sum, m) => sum + textForAnalysis(m.content).length, 0);
   while (charCount() > maxChars) {
-    const removable = selected.findIndex((message, index) =>
-      index >= instructions.length && !protectedMessages.has(message)
+    const removable = selected.findIndex(message =>
+      !instructionSet.has(message) && !protectedMessages.has(message)
     );
     if (removable < 0) break;
     selected.splice(removable, 1);
