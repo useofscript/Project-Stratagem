@@ -62,13 +62,21 @@ test("guidance is inserted after system/developer instructions", () => {
   assert.equal(result[3].content, "hello");
 });
 
-test("target defaults preserve caller values and enable streaming by default", () => {
-  const payload = { model: "local-model", options: { temperature: 0.4, num_ctx: 4096 } };
+test("target defaults use supported OpenAI fields and preserve client values", () => {
+  const payload = { model: "local-model", temperature: 0.4, top_p: 0.7, stream: false };
   applyTargetDefaults(payload);
-  assert.equal(payload.stream, true);
-  assert.equal(payload.options.temperature, 0.4);
-  assert.equal(payload.options.num_ctx, 4096);
-  assert.ok(payload.keep_alive);
+  assert.equal(payload.stream, false);
+  assert.equal(payload.temperature, 0.4);
+  assert.equal(payload.top_p, 0.7);
+  assert.equal(payload.keep_alive, undefined);
+  assert.equal(payload.options, undefined);
+
+  const defaults = { model: "local-model" };
+  applyTargetDefaults(defaults);
+  assert.equal(defaults.stream, true);
+  assert.equal(defaults.temperature, 0.8);
+  assert.equal(defaults.top_p, 0.9);
+  assert.equal(defaults.options, undefined);
 });
 
 
@@ -116,11 +124,12 @@ test("target context management can be disabled without changing the request", (
   assert.equal(payload.messages.length, 12);
 });
 
-test("target generation rejects malformed options instead of spreading them", () => {
-  assert.throws(
-    () => applyTargetDefaults({ model: "local-model", options: ["unexpected"] }),
-    error => error.statusCode === 400
-  );
+test("target defaults do not inject unsupported Ollama native options", () => {
+  const payload = { model: "local-model" };
+  applyTargetDefaults(payload);
+  assert.equal("options" in payload, false);
+  assert.equal("num_ctx" in payload, false);
+  assert.equal("keep_alive" in payload, false);
 });
 
 test("absolute-form request URLs cannot redirect the bridge away from Ollama", () => {
