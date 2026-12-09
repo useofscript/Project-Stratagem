@@ -1,8 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import {
   addGuidance, applyTargetDefaults, applyContextManagement, detect, normalizeText,
-  selectContext, textForAnalysis, upstreamUrl, createRateLimiter
+  selectContext, textForAnalysis, upstreamUrl, createRateLimiter, waitForDrainOrClose
 } from "./bridge.mjs";
 
 test("context selection preserves system instructions and first user turn", () => {
@@ -217,4 +218,23 @@ test("context selection preserves the original order of late system and develope
     "later developer instruction",
     "latest user turn"
   ]);
+});
+
+
+test("stream backpressure wait resolves when the client disconnects", async () => {
+  const response = new EventEmitter();
+  response.destroyed = false;
+  response.writableEnded = false;
+  const waiting = waitForDrainOrClose(response);
+  response.emit("close");
+  assert.equal(await waiting, false);
+});
+
+test("stream backpressure wait resolves when the response drains", async () => {
+  const response = new EventEmitter();
+  response.destroyed = false;
+  response.writableEnded = false;
+  const waiting = waitForDrainOrClose(response);
+  response.emit("drain");
+  assert.equal(await waiting, true);
 });
