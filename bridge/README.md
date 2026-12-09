@@ -1,0 +1,66 @@
+# Stratagem Intelligence bridge
+
+## Runtime configuration
+
+All settings are optional environment variables. Defaults are shown below.
+
+| Variable | Default | Purpose |
+|---|---:|---|
+| \`OLLAMA_URL\` | \`http://127.0.0.1:11434\` | Ollama origin. Keep Ollama bound to loopback unless deliberately using a protected remote host. |
+| \`BRIDGE_PORT\` | \`11435\` | Local bridge port. |
+| \`BRIDGE_TOKEN\` | required | Shared secret for all bridge endpoints, including health and runtime configuration. |
+| \`STRATAGEM_OPTIMIZE\` | \`true\` | Enable local prompt analysis. |
+| \`STRATAGEM_OPTIMIZER_MODEL\` | \`qwen3.5:9b\` | Installed Ollama model used for prompt analysis. |
+| \`STRATAGEM_PROFILE\` | \`auto\` | auto, roleplay, coding, creative, or general. |
+| \`STRATAGEM_FAST_MODE\` | \`false\` | Skip optimizer inference. |
+| \`OLLAMA_NUM_CTX\` | \`8192\` | Requested target context window. Confirm the model supports it with \`ollama show MODEL\`. |
+| \`OLLAMA_KEEP_ALIVE\` | \`10m\` | Keep model resident between requests. |
+| \`STRATAGEM_MAX_RECENT_MESSAGES\` | \`24\` | Recent user/assistant messages retained, in addition to system/developer instructions and the first user message. |
+| \`STRATAGEM_MAX_CONTEXT_CHARS\` | \`60000\` | Approximate character budget for retained history; whole middle messages are dropped. |
+| \`STRATAGEM_OPTIMIZER_TIMEOUT_MS\` | \`15000\` | Optimizer response timeout. |
+| \`OLLAMA_REQUEST_TIMEOUT_MS\` | \`600000\` | Target request/stream timeout. |
+| \`STRATAGEM_CONTENT_ADAPTER\` | \`none\` | \`html\` strips HTML markup from text message parts. Disabled by default to avoid damaging character cards and Markdown. |
+| \`OLLAMA_THINKING_MODE\` | \`default\` | \`default\`, \`off\`, or \`on\`; sends Ollama's \`think\` option when explicitly set. |
+| \`TARGET_TEMPERATURE\` | \`0.8\` | Default target sampling temperature. |
+| \`TARGET_TOP_P\` | \`0.9\` | Default target top-p. |
+| \`TARGET_TOP_K\` | \`40\` | Default target top-k. |
+| \`TARGET_REPEAT_PENALTY\` | \`1.1\` | Default target repeat penalty. |
+| \`OPTIMIZER_TEMPERATURE\` | \`0.1\` | Optimizer sampling temperature. |
+| \`OPTIMIZER_TOP_P\` | \`0.9\` | Optimizer top-p. |
+| \`OPTIMIZER_TOP_K\` | \`40\` | Optimizer top-k. |
+| \`OPTIMIZER_REPEAT_PENALTY\` | \`1.1\` | Optimizer repeat penalty. |
+
+The target request preserves client-supplied sampling values and fills only missing values. Streaming defaults to true when omitted; an explicit client \`stream: false\` is respected. Ollama's Node fetch implementation uses persistent connection pooling by default. The bridge forwards response chunks as they arrive and does not buffer the complete generation.
+
+## Context policy
+
+The bridge preserves every system/developer message and the first user message, then retains the most recent configured user/assistant messages. If the approximate character budget is exceeded, it drops complete middle messages before recent turns; it never slices a message in half. This is a conservative character-based budget, not a tokenizer. Set the budget below the model's context capacity to leave room for the response and model-specific overhead.
+
+\`num_ctx\` is a requested Ollama runtime option, not proof of the model's actual supported context length. Check each model with \`ollama show MODEL\`; some model families and quantizations have different limits.
+
+## Runtime controls
+
+All routes require \`X-Bridge-Token\`.
+
+- \`GET /health\`: live Ollama availability without exposing internal URLs or model names.
+- \`GET /intelligence/config\`: current non-secret runtime settings.
+- \`POST /intelligence/config\`: change supported settings without restarting. Optimizer model changes are accepted only if the model is present in Ollama's model list. Example body: \`{"optimizer_model":"qwen3.5:9b","profile":"roleplay","fast_mode":false,"num_ctx":8192}\`.
+- \`GET /intelligence/metrics\`: aggregate request counts, latency, time-to-first-byte, optimizer cache use, and circuit-breaker state. No prompts or tokens are logged.
+- \`POST /intelligence/preview\`: classify and preview supplemental guidance.
+
+For a one-request bypass, send \`X-Stratagem-Bypass: true\`. Send \`X-Stratagem-Optimize: false\` to skip analysis for a request. \`STRATAGEM_FAST_MODE=true\` disables optimizer inference globally. Very short user messages also skip optimizer inference.
+
+## Reliability and security
+
+- Bridge binds to \`127.0.0.1\`; the default Ollama origin is loopback.
+- Only GET \`/v1/models\`, GET \`/api/tags\`, and POST \`/v1/chat/completions\` are proxied.
+- The bridge retries temporary upstream HTTP 502/503/504 responses and connection failures before a response begins. It never retries after streaming starts.
+- Client disconnects cancel upstream work. Stream timeouts apply until the stream completes.
+- Optimizer failure is fail-open for generation, with a circuit breaker and a bounded analysis cache.
+- SSE stream interruptions are returned as structured error events when possible.
+- Do not publish the bridge port directly. Expose only the authenticated middleman through a tunnel, and separately verify that the Worker enforces its own client authentication, path allowlist, and rate limits.
+- Keep Ollama bound to localhost. Do not set \`OLLAMA_HOST=0.0.0.0\` for a local-only installation.
+
+## Formatting adapters
+
+The default adapter is \`none\`. The optional \`html\` adapter removes script/style blocks and HTML tags from text parts and decodes common entities. It does not modify image/audio payloads. Enable it only for a client known to wrap message text in HTML; test character cards and code examples before enabling it.

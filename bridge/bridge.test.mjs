@@ -1,0 +1,71 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  addGuidance, applyTargetDefaults, detect, normalizeText,
+  selectContext, textForAnalysis
+} from "./bridge.mjs";
+
+test("context selection preserves system instructions and first user turn", () => {
+  const messages = [
+    { role: "system", content: "Character card and scenario" },
+    { role: "user", content: "First user message" },
+    ...Array.from({ length: 10 }, (_, i) => ({ role: i % 2 ? "assistant" : "user", content: "Turn " + i }))
+  ];
+  const selected = selectContext(messages, 4, 10000);
+  assert.equal(selected[0].content, "Character card and scenario");
+  assert.ok(selected.some(m => m.content === "First user message"));
+  assert.ok(selected.some(m => m.content === "Turn 9"));
+  assert.ok(!selected.some(m => m.content === "Turn 2"));
+});
+
+test("context selection removes whole middle messages rather than truncating them", () => {
+  const messages = [
+    { role: "system", content: "system" },
+    { role: "user", content: "first" },
+    { role: "assistant", content: "middle".repeat(100) },
+    { role: "user", content: "recent" }
+  ];
+  const selected = selectContext(messages, 4, 80);
+  assert.deepEqual(selected.map(m => m.content), ["system", "first", "recent"]);
+});
+
+test("roleplay and coding profiles are detected", () => {
+  assert.equal(detect([{ role: "system", content: "Character card for roleplay {{char}}" }]), "roleplay");
+  assert.equal(detect([{ role: "user", content: "Help debug this Rust stack trace" }]), "coding");
+});
+
+test("HTML adapter removes tags but retains text and line breaks", () => {
+  assert.equal(normalizeText("<p>Hello <b>world</b></p><script>bad()</script>", "html"), "Hello world");
+  assert.equal(normalizeText("**markdown**", "none"), "**markdown**");
+});
+
+test("multimodal analysis keeps text and replaces non-text parts with safe markers", () => {
+  const text = textForAnalysis([
+    { type: "text", text: "Describe this" },
+    { type: "image_url", image_url: { url: "data:image/png;base64,secret" } }
+  ]);
+  assert.match(text, /Describe this/);
+  assert.match(text, /\[image omitted/);
+  assert.doesNotMatch(text, /base64/);
+});
+
+test("guidance is inserted after system/developer instructions", () => {
+  const messages = [
+    { role: "system", content: "system" },
+    { role: "developer", content: "developer" },
+    { role: "user", content: "hello" }
+  ];
+  const result = addGuidance(messages, "Stay in character");
+  assert.equal(result[2].role, "system");
+  assert.match(result[2].content, /Stay in character/);
+  assert.equal(result[3].content, "hello");
+});
+
+test("target defaults preserve caller values and enable streaming by default", () => {
+  const payload = { model: "local-model", options: { temperature: 0.4, num_ctx: 4096 } };
+  applyTargetDefaults(payload);
+  assert.equal(payload.stream, true);
+  assert.equal(payload.options.temperature, 0.4);
+  assert.equal(payload.options.num_ctx, 4096);
+  assert.ok(payload.keep_alive);
+});

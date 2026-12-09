@@ -25,6 +25,9 @@ jobs:
       - name: Validate bundled bridge syntax
         run: node --check bridge/bridge.mjs
 
+      - name: Run bridge regression tests
+        run: node --test bridge/*.test.mjs
+
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
 

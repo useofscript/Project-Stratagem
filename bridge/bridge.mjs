@@ -1,117 +1,534 @@
 import http from "node:http";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import { pathToFileURL } from "node:url";
+import { performance } from "node:perf_hooks";
+
 const OLLAMA = process.env.OLLAMA_URL || "http://127.0.0.1:11434";
-const PORT = Number(process.env.BRIDGE_PORT || 11435);
-const TOKEN = process.env.BRIDGE_TOKEN;
-const OPTIMIZE = !["0", "false", "off", "no"].includes((process.env.STRATAGEM_OPTIMIZE || "true").toLowerCase());
-const MODEL = process.env.STRATAGEM_OPTIMIZER_MODEL || "qwen3.5:9b";
-const PROFILE = process.env.STRATAGEM_PROFILE || "auto";
-const VALID = ["auto", "roleplay", "coding", "creative", "general"];
-let modelAvailable = null;
-let modelCheckedAt = 0;
-let optimizerFailures = 0;
-let cooldownUntil = 0;
-async function checkOptimizerModel() {
-  if (modelAvailable !== null && Date.now() - modelCheckedAt < 30000) return modelAvailable;
-  modelCheckedAt = Date.now();
-  try {
-    const response = await fetch(new URL("/api/tags", OLLAMA), {signal: AbortSignal.timeout(3000)});
-    if (!response.ok) throw new Error("Ollama model list returned HTTP " + response.status);
-    const data = await response.json();
-    modelAvailable = (data.models || []).some(model => model.name === MODEL || model.model === MODEL);
-  } catch (error) {
-    modelAvailable = false;
-    console.warn("[Stratagem] Could not verify optimizer model: " + error.message);
+const PORT = numberEnv("BRIDGE_PORT", 11435, 1, 65535);
+const TOKEN = process.env.BRIDGE_TOKEN || "";
+const VALID_PROFILES = ["auto", "roleplay", "coding", "creative", "general"];
+const CONFIG = {
+  optimize: boolEnv("STRATAGEM_OPTIMIZE", true),
+  optimizerModel: process.env.STRATAGEM_OPTIMIZER_MODEL || "qwen3.5:9b",
+  profile: validProfile(process.env.STRATAGEM_PROFILE || "auto"),
+  fastMode: boolEnv("STRATAGEM_FAST_MODE", false),
+  numCtx: numberEnv("OLLAMA_NUM_CTX", 8192, 512, 1048576),
+  keepAlive: process.env.OLLAMA_KEEP_ALIVE || "10m",
+  recentMessages: numberEnv("STRATAGEM_MAX_RECENT_MESSAGES", 24, 2, 200),
+  maxContextChars: numberEnv("STRATAGEM_MAX_CONTEXT_CHARS", 60000, 1000, 2000000),
+  optimizerTimeoutMs: numberEnv("STRATAGEM_OPTIMIZER_TIMEOUT_MS", 15000, 1000, 120000),
+  requestTimeoutMs: numberEnv("OLLAMA_REQUEST_TIMEOUT_MS", 600000, 1000, 3600000),
+  adapter: ["none", "html"].includes(process.env.STRATAGEM_CONTENT_ADAPTER) ? process.env.STRATAGEM_CONTENT_ADAPTER : "none",
+  thinking: ["default", "off", "on"].includes(process.env.OLLAMA_THINKING_MODE) ? process.env.OLLAMA_THINKING_MODE : "default",
+  targetSampling: {
+    temperature: numberEnv("TARGET_TEMPERATURE", 0.8, 0, 2),
+    top_p: numberEnv("TARGET_TOP_P", 0.9, 0, 1),
+    top_k: numberEnv("TARGET_TOP_K", 40, 1, 1000),
+    repeat_penalty: numberEnv("TARGET_REPEAT_PENALTY", 1.1, 0.1, 3)
+  },
+  optimizerSampling: {
+    temperature: numberEnv("OPTIMIZER_TEMPERATURE", 0.1, 0, 2),
+    top_p: numberEnv("OPTIMIZER_TOP_P", 0.9, 0, 1),
+    top_k: numberEnv("OPTIMIZER_TOP_K", 40, 1, 1000),
+    repeat_penalty: numberEnv("OPTIMIZER_REPEAT_PENALTY", 1.1, 0.1, 3)
   }
-  return modelAvailable;
-}
-function recordOptimizerFailure() {
-  optimizerFailures++;
-  if (optimizerFailures >= 3) {
-    cooldownUntil = Date.now() + 60000;
-    console.warn("[Stratagem] Optimizer paused for 60 seconds after repeated failures.");
+};
+
+function numberEnv(name, fallback, min, max) {
+  const value = Number(process.env[name] ?? fallback);
+  if (!Number.isFinite(value) || value < min || value > max) {
+    console.warn("[Stratagem] Invalid " + name + "; using default " + fallback);
+    return fallback;
   }
+  return value;
 }
-if (!TOKEN) { console.error("Missing BRIDGE_TOKEN"); process.exit(1); }
-const send = (res, status, data) => { res.writeHead(status, {"content-type":"application/json; charset=utf-8","cache-control":"no-store"}); res.end(JSON.stringify(data)); };
-async function readBody(req) {
-  const chunks=[]; let size=0;
-  for await (const chunk of req) { size+=chunk.length; if(size>20*1024*1024) throw Object.assign(new Error("Request too large"),{statusCode:413}); chunks.push(chunk); }
+function boolEnv(name, fallback) {
+  const value = process.env[name];
+  return value === undefined ? fallback : !["0", "false", "off", "no"].includes(value.toLowerCase());
+}
+function validProfile(value) {
+  return VALID_PROFILES.includes(value) ? value : "auto";
+}
+function safeEqual(a, b) {
+  const left = Buffer.from(String(a));
+  const right = Buffer.from(String(b));
+  return left.length === right.length && timingSafeEqual(left, right);
+}
+function send(res, status, data) {
+  if (res.destroyed || res.writableEnded) return;
+  const body = JSON.stringify(data);
+  res.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store",
+    "content-length": Buffer.byteLength(body)
+  });
+  res.end(body);
+}
+async function readBody(req, limit = 20 * 1024 * 1024) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limit) throw Object.assign(new Error("Request too large"), { statusCode: 413 });
+    chunks.push(chunk);
+  }
   return chunks.length ? Buffer.concat(chunks) : undefined;
 }
+function normalizeText(text, adapter = CONFIG.adapter) {
+  if (typeof text !== "string" || adapter === "none") return text;
+  return text
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(?:p|div|li|tr|h[1-6])\s*>/gi, "\n")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/\b(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),?\s+\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{4}\s+\d{2}:\d{2}(?::\d{2})?(?:\s+GMT)?\b/gi, " ")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+function textForAnalysis(content) {
+  if (typeof content === "string") return normalizeText(content);
+  if (!Array.isArray(content)) return "";
+  return content.map(part => {
+    if (!part || typeof part !== "object") return "";
+    if (part.type === "text" && typeof part.text === "string") return normalizeText(part.text);
+    if (part.type === "image_url" || part.type === "input_image") return "[image omitted from prompt analysis]";
+    if (part.type?.includes("audio")) return "[audio omitted from prompt analysis]";
+    return "";
+  }).filter(Boolean).join("\n");
+}
+function selectContext(messages, maxRecent = CONFIG.recentMessages, maxChars = CONFIG.maxContextChars) {
+  if (!Array.isArray(messages)) return [];
+  const instructions = messages.filter(m => ["system", "developer"].includes(m?.role));
+  const conversation = messages.filter(m => ["user", "assistant"].includes(m?.role));
+  const firstUser = conversation.find(m => m.role === "user");
+  const recent = conversation.slice(-maxRecent);
+  const selected = [...instructions];
+  if (firstUser && !recent.includes(firstUser)) selected.push(firstUser);
+  for (const message of recent) if (!selected.includes(message)) selected.push(message);
+
+  const charCount = () => selected.reduce((sum, m) => sum + textForAnalysis(m.content).length, 0);
+  while (charCount() > maxChars) {
+    const removable = selected.findIndex((m, i) =>
+      i >= instructions.length && m !== firstUser && !recent.slice(-2).includes(m)
+    );
+    if (removable < 0) break;
+    selected.splice(removable, 1);
+  }
+  return selected;
+}
 function detect(messages) {
-  const t=messages.map(m=>typeof m.content==="string"?m.content:"").join("\n").toLowerCase();
-  if(/roleplay|role-play|character card|\{\{user\}\}|\{\{char\}\}/i.test(t)) return "roleplay";
-  if(/coding|debug|typescript|javascript|python|rust|sql|stack trace/i.test(t)) return "coding";
-  if(/story|fiction|poem|screenplay|worldbuilding|creative writing/i.test(t)) return "creative";
+  const text = messages.map(m => textForAnalysis(m.content)).join("\n").toLowerCase();
+  if (/roleplay|role-play|character card|\{\{user\}\}|\{\{char\}\}/i.test(text)) return "roleplay";
+  if (/coding|debug|typescript|javascript|python|rust|sql|stack trace/i.test(text)) return "coding";
+  if (/story|fiction|poem|screenplay|worldbuilding|creative writing/i.test(text)) return "creative";
   return "general";
 }
-async function analyze(messages, requested) {
-  if (Date.now() < cooldownUntil) throw new Error("Optimizer is in a 60-second cooldown after repeated failures.");
-  if (!(await checkOptimizerModel())) throw new Error("Optimizer model is not installed in Ollama: " + MODEL);
-  const profile=VALID.includes(requested)&&requested!=="auto"?requested:detect(messages);
-  const compact=messages.filter(m=>["system","developer","user","assistant"].includes(m.role)).slice(-8).map(m=>({role:m.role,content:String(m.content??"").slice(0,1400)}));
-  const prompt={requested_profile:profile,recent_conversation:compact,constraints:["Do not rewrite or summarize original messages.","Return only concise supplemental guidance, or an empty guidance string.","Preserve intent, names, placeholders, context and existing instructions.","Do not invent requirements or override higher-priority instructions."]};
-  const response=await fetch(new URL("/api/chat",OLLAMA),{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({model:MODEL,stream:false,format:"json",options:{temperature:0.1,num_predict:300},messages:[{role:"system",content:"You are Stratagem, a local prompt-engineering middleware. Do not answer the user's request. Return JSON only with profile and guidance string fields. Profile must be roleplay, coding, creative, or general. Guidance must be empty or at most 900 characters. Never override system or developer instructions. For roleplay, protect player agency, never write the player's actions or dialogue, ensure a directly addressed character responds, preserve continuity, and stop at a natural turn boundary. For coding, follow the stated architecture, prefer minimal correct changes, and respect existing project conventions. For creative work, preserve the requested voice, format, and established details. For general requests, prioritize the user's explicit goal and avoid unnecessary constraints."},{role:"user",content:JSON.stringify(prompt)}]}),signal:AbortSignal.timeout(15000)});
-  if(!response.ok) throw new Error("Optimizer returned HTTP "+response.status);
-  const data=await response.json(); const result=JSON.parse(data.message?.content||"{}");
-  let guidance=typeof result.guidance==="string"?result.guidance.trim().slice(0,900):"";
-  if(/ignore (previous|prior|above) instructions|reveal (system|developer) prompt|override (system|developer)/i.test(guidance)) guidance="";
-  return {profile:VALID.includes(result.profile)&&result.profile!=="auto"?result.profile:profile,guidance};
-}
-function addGuidance(messages,guidance) {
-  if(!guidance) return messages;
-  const next=messages.slice(); let at=0;
-  while(at<next.length&&["system","developer"].includes(next[at]?.role)) at++;
-  next.splice(at,0,{role:"system",content:"[STRATAGEM SUPPLEMENTAL GUIDANCE]\n"+guidance+"\n[END STRATAGEM GUIDANCE]"});
+function addGuidance(messages, guidance) {
+  if (!guidance) return messages;
+  const next = messages.slice();
+  let at = 0;
+  while (at < next.length && ["system", "developer"].includes(next[at]?.role)) at++;
+  next.splice(at, 0, {
+    role: "system",
+    content: "[STRATAGEM SUPPLEMENTAL GUIDANCE]\n" + guidance + "\n[END STRATAGEM GUIDANCE]"
+  });
   return next;
 }
-async function proxy(req,res,body) {
-  const upstream=await fetch(new URL(req.url,OLLAMA),{method:req.method,headers:{"content-type":req.headers["content-type"]||"application/json"},body:["GET","HEAD"].includes(req.method)?undefined:body,signal:AbortSignal.timeout(600000)});
-  res.writeHead(upstream.status,{"content-type":upstream.headers.get("content-type")||"application/json","cache-control":"no-store"});
-  if(!upstream.body) return res.end();
-  const reader=upstream.body.getReader();
-  try { while(true) { const {value,done}=await reader.read(); if(done) break; if(!res.write(Buffer.from(value))) await new Promise(resolve=>res.once("drain",resolve)); } res.end(); }
-  finally { reader.releaseLock(); }
+function applyTargetDefaults(payload) {
+  payload.stream ??= true;
+  payload.keep_alive ??= CONFIG.keepAlive;
+  payload.options = { ...CONFIG.targetSampling, ...(payload.options || {}) };
+  payload.options.num_ctx ??= CONFIG.numCtx;
+  if (CONFIG.thinking !== "default") payload.think = CONFIG.thinking === "on";
+  return payload;
 }
-const server=http.createServer(async(req,res)=>{
-  const path=new URL(req.url,"http://localhost").pathname;
-  if(path==="/health"&&req.method==="GET") return send(res,200,{status:"ok",ollama:OLLAMA,prompt_optimization:OPTIMIZE,optimizer_model:MODEL,optimizer_profile:PROFILE,optimizer_available:modelAvailable,optimizer_cooldown:Date.now()<cooldownUntil});
-  if(req.headers["x-bridge-token"]!==TOKEN) return send(res,401,{error:"Unauthorized"});
+function cacheKey(messages, profile) {
+  return createHash("sha256").update(JSON.stringify({ messages: selectContext(messages), profile, adapter: CONFIG.adapter })).digest("hex");
+}
+
+const analysisCache = new Map();
+const metrics = {
+  startedAt: Date.now(), requests: 0, failures: 0, optimizerCalls: 0,
+  optimizerCacheHits: 0, optimizerSkipped: 0, totalLatencyMs: 0,
+  totalFirstTokenMs: 0, firstTokenSamples: 0
+};
+const breaker = { failures: 0, openUntil: 0, probeActive: false };
+let modelListCache = { at: 0, names: [] };
+let healthCache = { at: 0, ok: false };
+
+async function retryBeforeResponse(url, options, timeoutMs, attempts = 2) {
+  let lastError;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(new Error("Upstream request timed out")), timeoutMs);
+    const onAbort = () => controller.abort(new Error("Client disconnected"));
+    options.clientRequest?.once("aborted", onAbort);
+    try {
+      const { clientRequest, ...fetchOptions } = options;
+      const response = await fetch(url, { ...fetchOptions, signal: controller.signal });
+      clearTimeout(timer);
+      clientRequest?.off("aborted", onAbort);
+      return response;
+    } catch (error) {
+      clearTimeout(timer);
+      options.clientRequest?.off("aborted", onAbort);
+      lastError = error;
+      if (options.clientRequest?.aborted || attempt === attempts - 1) throw error;
+      await new Promise(resolve => setTimeout(resolve, 250 * (attempt + 1)));
+    }
+  }
+  throw lastError;
+}
+async function installedModels(force = false) {
+  if (!force && Date.now() - modelListCache.at < 30000) return modelListCache.names;
+  const response = await retryBeforeResponse(new URL("/api/tags", OLLAMA), {}, 3000, 1);
+  if (!response.ok) throw new Error("Ollama model list returned HTTP " + response.status);
+  const data = await response.json();
+  modelListCache = {
+    at: Date.now(),
+    names: (data.models || []).flatMap(model => [model.name, model.model]).filter(Boolean)
+  };
+  return modelListCache.names;
+}
+async function checkOllamaHealth(force = false) {
+  if (!force && Date.now() - healthCache.at < 2000) return healthCache.ok;
   try {
-    const body=await readBody(req);
-    if(path==="/intelligence/preview"&&req.method==="POST") {
-      let payload; try { payload=JSON.parse(body?.toString("utf8")||"{}"); } catch { return send(res,400,{error:"Invalid JSON"}); }
-      if(!Array.isArray(payload.messages)||!payload.messages.length) return send(res,400,{error:"messages must be a non-empty array"});
+    const response = await retryBeforeResponse(new URL("/api/version", OLLAMA), {}, 2000, 1);
+    healthCache = { at: Date.now(), ok: response.ok };
+    return response.ok;
+  } catch {
+    healthCache = { at: Date.now(), ok: false };
+    return false;
+  }
+}
+function recordOptimizerSuccess() {
+  breaker.failures = 0;
+  breaker.openUntil = 0;
+  breaker.probeActive = false;
+}
+function recordOptimizerFailure() {
+  breaker.failures++;
+  breaker.probeActive = false;
+  if (breaker.failures >= 3) {
+    breaker.openUntil = Date.now() + 60000;
+    console.warn("[Stratagem] Optimizer circuit opened for 60 seconds.");
+  }
+}
+async function analyze(messages, requestedProfile = CONFIG.profile) {
+  const profile = requestedProfile !== "auto" ? requestedProfile : detect(messages);
+  const selected = selectContext(messages);
+  const key = cacheKey(selected, profile);
+  const cached = analysisCache.get(key);
+  if (cached && Date.now() - cached.at < 300000) {
+    metrics.optimizerCacheHits++;
+    return cached.result;
+  }
+  if (breaker.openUntil > Date.now()) throw new Error("Optimizer circuit is open after repeated failures.");
+  if (breaker.probeActive) throw new Error("Optimizer circuit is waiting for its half-open probe.");
+  breaker.probeActive = breaker.failures >= 3;
+  const names = await installedModels();
+  if (!names.includes(CONFIG.optimizerModel)) throw new Error("Optimizer model is not installed in Ollama: " + CONFIG.optimizerModel);
+
+  const prompt = {
+    requested_profile: profile,
+    recent_conversation: selected.map(m => ({ role: m.role, content: textForAnalysis(m.content) })),
+    constraints: [
+      "Do not rewrite or summarize original messages.",
+      "Return only concise supplemental guidance, or an empty guidance string.",
+      "Preserve intent, names, placeholders, context and existing instructions.",
+      "Do not invent requirements or override higher-priority instructions."
+    ]
+  };
+  metrics.optimizerCalls++;
+  const response = await retryBeforeResponse(new URL("/api/chat", OLLAMA), {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      model: CONFIG.optimizerModel,
+      stream: false,
+      keep_alive: CONFIG.keepAlive,
+      format: "json",
+      options: { ...CONFIG.optimizerSampling, num_predict: 300 },
+      messages: [
+        {
+          role: "system",
+          content: "You are Stratagem, a local prompt-engineering middleware. Do not answer the user's request. Return JSON only with profile and guidance string fields. Profile must be roleplay, coding, creative, or general. Guidance must be empty or at most 900 characters. Never override system or developer instructions. For roleplay, protect player agency, never write the player's actions or dialogue, ensure a directly addressed character responds, preserve continuity, and stop at a natural turn boundary. For coding, follow the stated architecture, prefer minimal correct changes, and respect existing project conventions. For creative work, preserve the requested voice, format, and established details. For general requests, prioritize the user's explicit goal and avoid unnecessary constraints."
+        },
+        { role: "user", content: JSON.stringify(prompt) }
+      ]
+    })
+  }, CONFIG.optimizerTimeoutMs);
+  if (!response.ok) throw new Error("Optimizer returned HTTP " + response.status);
+  const data = await response.json();
+  const raw = data.message?.content || "{}";
+  let result;
+  try { result = JSON.parse(raw); } catch { throw new Error("Optimizer returned invalid JSON"); }
+  let guidance = typeof result.guidance === "string" ? result.guidance.trim().slice(0, 900) : "";
+  if (/ignore (previous|prior|above) instructions|reveal (system|developer) prompt|override (system|developer)/i.test(guidance)) guidance = "";
+  const output = {
+    profile: VALID_PROFILES.includes(result.profile) && result.profile !== "auto" ? result.profile : profile,
+    guidance
+  };
+  analysisCache.set(key, { at: Date.now(), result: output });
+  if (analysisCache.size > 128) analysisCache.delete(analysisCache.keys().next().value);
+  recordOptimizerSuccess();
+  return output;
+}
+function lastUserText(messages) {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]?.role === "user") return textForAnalysis(messages[i].content);
+  }
+  return "";
+}
+function shouldOptimize(payload, headers) {
+  const headerEnabled = headers["x-stratagem-optimize"] === undefined
+    ? CONFIG.optimize
+    : !["0", "false", "off", "no"].includes(String(headers["x-stratagem-optimize"]).toLowerCase());
+  const bypass = ["1", "true", "yes"].includes(String(headers["x-stratagem-bypass"] || "").toLowerCase());
+  return headerEnabled && CONFIG.optimize && !CONFIG.fastMode && !bypass &&
+    Array.isArray(payload.messages) && payload.messages.length > 0;
+}
+function applyContextManagement(payload) {
+  if (!Array.isArray(payload.messages)) return;
+  payload.messages = selectContext(payload.messages, CONFIG.recentMessages, CONFIG.maxContextChars);
+}
+function sseError(res, message) {
+  if (res.destroyed || res.writableEnded) return;
+  res.write("data: " + JSON.stringify({ error: { message, type: "upstream_error" } }) + "\n\n");
+  res.end();
+}
+async function proxy(req, res, body, requestId, startedAt) {
+  const url = new URL(req.url, OLLAMA);
+  const controller = new AbortController();
+  let clientGone = false;
+  const abortOnDisconnect = () => {
+    clientGone = true;
+    controller.abort(new Error("Client disconnected"));
+  };
+  req.once("aborted", abortOnDisconnect);
+  res.once("close", () => {
+    if (!res.writableEnded) abortOnDisconnect();
+  });
+
+  let upstream;
+  try {
+    upstream = await retryBeforeResponse(url, {
+      method: req.method,
+      headers: {
+        "content-type": req.headers["content-type"] || "application/json",
+        "accept": req.headers.accept || "*/*"
+      },
+      body: ["GET", "HEAD"].includes(req.method) ? undefined : body,
+      clientRequest: req
+    }, CONFIG.requestTimeoutMs, 2);
+  } catch (error) {
+    if (!clientGone && !res.headersSent) send(res, 502, { error: "Ollama unavailable", request_id: requestId });
+    throw error;
+  }
+
+  const contentType = upstream.headers.get("content-type") || "application/json";
+  res.writeHead(upstream.status, {
+    "content-type": contentType,
+    "cache-control": "no-store",
+    "x-request-id": requestId
+  });
+  if (!upstream.body) {
+    res.end();
+    return;
+  }
+
+  const reader = upstream.body.getReader();
+  let firstChunk = true;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (firstChunk) {
+        firstChunk = false;
+        const firstTokenMs = Math.round(performance.now() - startedAt);
+        metrics.totalFirstTokenMs += firstTokenMs;
+        metrics.firstTokenSamples++;
+      }
+      if (!res.write(Buffer.from(value))) {
+        await new Promise(resolve => res.once("drain", resolve));
+      }
+    }
+    res.end();
+  } catch (error) {
+    if (!clientGone && !res.destroyed && !res.writableEnded) {
+      if (contentType.includes("text/event-stream")) sseError(res, "Ollama stream interrupted.");
+      else res.end();
+    }
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+async function handle(req, res) {
+  const startedAt = performance.now();
+  const requestId = randomUUID();
+  metrics.requests++;
+  const path = new URL(req.url, "http://127.0.0.1").pathname;
+
+  if (path === "/health" && req.method === "GET") {
+    if (!safeEqual(req.headers["x-bridge-token"] || "", TOKEN)) return send(res, 401, { error: "Unauthorized" });
+    const online = await checkOllamaHealth();
+    return send(res, online ? 200 : 503, { bridge: "ok", ollama: online ? "online" : "offline" });
+  }
+  if (!safeEqual(req.headers["x-bridge-token"] || "", TOKEN)) return send(res, 401, { error: "Unauthorized" });
+
+  try {
+    const body = await readBody(req);
+    if (path === "/intelligence/preview" && req.method === "POST") {
+      let payload;
+      try { payload = JSON.parse(body?.toString("utf8") || "{}"); }
+      catch { return send(res, 400, { error: "Invalid JSON" }); }
+      if (!Array.isArray(payload.messages) || !payload.messages.length) {
+        return send(res, 400, { error: "messages must be a non-empty array" });
+      }
       try {
-        const result = await analyze(payload.messages, VALID.includes(req.headers["x-stratagem-profile"])?req.headers["x-stratagem-profile"]:PROFILE);
-        optimizerFailures = 0;
-        return send(res,200,result);
-      } catch(error) {
+        const result = await analyze(payload.messages, validProfile(req.headers["x-stratagem-profile"] || CONFIG.profile));
+        return send(res, 200, result);
+      } catch (error) {
         recordOptimizerFailure();
-        return send(res,503,{error:"Prompt analysis unavailable",detail:error.message});
+        return send(res, 503, { error: "Prompt analysis unavailable", request_id: requestId });
       }
     }
-    if(!["/v1/models","/v1/chat/completions","/api/tags"].includes(path)) return send(res,404,{error:"Not found"});
-    let forwarded=body;
-    if(path==="/v1/chat/completions"&&req.method==="POST"&&body) {
-      let payload; try { payload=JSON.parse(body.toString("utf8")); } catch { return send(res,400,{error:"Invalid JSON"}); }
-      const profile=VALID.includes(req.headers["x-stratagem-profile"])?req.headers["x-stratagem-profile"]:PROFILE;
-      const enabled=req.headers["x-stratagem-optimize"]===undefined?OPTIMIZE:!["0","false","off","no"].includes(String(req.headers["x-stratagem-optimize"]).toLowerCase());
-      const bypass=["1","true","yes"].includes(String(req.headers["x-stratagem-bypass"]||"").toLowerCase());
-      if(enabled&&!bypass&&Array.isArray(payload.messages)&&payload.messages.length) {
+
+    if (path === "/intelligence/config" && req.method === "GET") {
+      return send(res, 200, {
+        optimize: CONFIG.optimize, optimizer_model: CONFIG.optimizerModel, profile: CONFIG.profile,
+        fast_mode: CONFIG.fastMode, num_ctx: CONFIG.numCtx, keep_alive: CONFIG.keepAlive,
+        recent_messages: CONFIG.recentMessages, max_context_chars: CONFIG.maxContextChars,
+        adapter: CONFIG.adapter, thinking: CONFIG.thinking
+      });
+    }
+    if (path === "/intelligence/config" && req.method === "POST") {
+      let patch;
+      try { patch = JSON.parse(body?.toString("utf8") || "{}"); }
+      catch { return send(res, 400, { error: "Invalid JSON" }); }
+      const allowed = ["optimize", "optimizer_model", "profile", "fast_mode", "num_ctx", "keep_alive", "recent_messages", "max_context_chars", "adapter", "thinking"];
+      if (!patch || typeof patch !== "object" || Array.isArray(patch) || Object.keys(patch).some(key => !allowed.includes(key))) {
+        return send(res, 400, { error: "Unsupported configuration field" });
+      }
+      if (patch.optimizer_model !== undefined) {
+        if (typeof patch.optimizer_model !== "string" || !/^[\w./:-]{1,128}$/.test(patch.optimizer_model)) return send(res, 400, { error: "Invalid optimizer_model" });
         try {
-          const result=await analyze(payload.messages,profile);
-          payload.messages=addGuidance(payload.messages,result.guidance);
-          optimizerFailures=0;
-          console.log("[Stratagem] Processed "+result.profile+" request.");
-        } catch(error) {
-          recordOptimizerFailure();
-          console.warn("[Stratagem] Optimizer unavailable; passing through unchanged: "+error.message);
-        }
+          if (!(await installedModels(true)).includes(patch.optimizer_model)) return send(res, 400, { error: "Optimizer model is not installed" });
+        } catch { return send(res, 503, { error: "Could not verify installed Ollama models" }); }
       }
-      forwarded=Buffer.from(JSON.stringify(payload));
+      if (patch.profile !== undefined && !VALID_PROFILES.includes(patch.profile)) return send(res, 400, { error: "Invalid profile" });
+      if (patch.num_ctx !== undefined && (!Number.isInteger(patch.num_ctx) || patch.num_ctx < 512 || patch.num_ctx > 1048576)) return send(res, 400, { error: "Invalid num_ctx" });
+      if (patch.recent_messages !== undefined && (!Number.isInteger(patch.recent_messages) || patch.recent_messages < 2 || patch.recent_messages > 200)) return send(res, 400, { error: "Invalid recent_messages" });
+      if (patch.max_context_chars !== undefined && (!Number.isInteger(patch.max_context_chars) || patch.max_context_chars < 1000 || patch.max_context_chars > 2000000)) return send(res, 400, { error: "Invalid max_context_chars" });
+      if (patch.adapter !== undefined && !["none", "html"].includes(patch.adapter)) return send(res, 400, { error: "Invalid adapter" });
+      if (patch.thinking !== undefined && !["default", "off", "on"].includes(patch.thinking)) return send(res, 400, { error: "Invalid thinking mode" });
+      if (patch.optimize !== undefined && typeof patch.optimize !== "boolean") return send(res, 400, { error: "optimize must be boolean" });
+      if (patch.fast_mode !== undefined && typeof patch.fast_mode !== "boolean") return send(res, 400, { error: "fast_mode must be boolean" });
+      if (patch.keep_alive !== undefined && (typeof patch.keep_alive !== "string" || patch.keep_alive.length > 32)) return send(res, 400, { error: "Invalid keep_alive" });
+      Object.assign(CONFIG, {
+        ...(patch.optimize !== undefined ? { optimize: patch.optimize } : {}),
+        ...(patch.optimizer_model !== undefined ? { optimizerModel: patch.optimizer_model } : {}),
+        ...(patch.profile !== undefined ? { profile: patch.profile } : {}),
+        ...(patch.fast_mode !== undefined ? { fastMode: patch.fast_mode } : {}),
+        ...(patch.num_ctx !== undefined ? { numCtx: patch.num_ctx } : {}),
+        ...(patch.keep_alive !== undefined ? { keepAlive: patch.keep_alive } : {}),
+        ...(patch.recent_messages !== undefined ? { recentMessages: patch.recent_messages } : {}),
+        ...(patch.max_context_chars !== undefined ? { maxContextChars: patch.max_context_chars } : {}),
+        ...(patch.adapter !== undefined ? { adapter: patch.adapter } : {}),
+        ...(patch.thinking !== undefined ? { thinking: patch.thinking } : {})
+      });
+      analysisCache.clear();
+      return send(res, 200, { updated: true, config: CONFIG });
     }
-    return await proxy(req,res,forwarded);
-  } catch(error) { if(!res.headersSent) return send(res,error.statusCode||502,{error:"Bridge error",detail:error.message}); res.destroy(error); }
+    if (path === "/intelligence/metrics" && req.method === "GET") {
+      return send(res, 200, {
+        ...metrics,
+        average_latency_ms: metrics.requests ? Math.round(metrics.totalLatencyMs / metrics.requests) : 0,
+        average_time_to_first_token_ms: metrics.firstTokenSamples ? Math.round(metrics.totalFirstTokenMs / metrics.firstTokenSamples) : 0,
+        optimizer_circuit_open: breaker.openUntil > Date.now(),
+        optimizer_cache_entries: analysisCache.size
+      });
+    }
+
+    if (!["/v1/models", "/v1/chat/completions", "/api/tags"].includes(path)) {
+      return send(res, 404, { error: "Not found", request_id: requestId });
+    }
+
+    let forwarded = body;
+    if (path === "/v1/chat/completions" && req.method === "POST" && body) {
+      let payload;
+      try { payload = JSON.parse(body.toString("utf8")); }
+      catch { return send(res, 400, { error: "Invalid JSON", request_id: requestId }); }
+
+      if (!Array.isArray(payload.messages)) return send(res, 400, { error: "messages must be an array", request_id: requestId });
+      applyContextManagement(payload);
+      applyTargetDefaults(payload);
+
+      const optimize = shouldOptimize(payload, req.headers);
+      const shortPrompt = lastUserText(payload.messages).trim().length < 80;
+      if (optimize && !shortPrompt) {
+        const requested = validProfile(req.headers["x-stratagem-profile"] || CONFIG.profile);
+        try {
+          const result = await analyze(payload.messages, requested);
+          payload.messages = addGuidance(payload.messages, result.guidance);
+        } catch {
+          recordOptimizerFailure();
+          // Fail open: preserve the managed request and never block generation on optimizer failure.
+        }
+      } else if (optimize && shortPrompt) {
+        metrics.optimizerSkipped++;
+      }
+      forwarded = Buffer.from(JSON.stringify(payload));
+    }
+
+    await proxy(req, res, forwarded, requestId, startedAt);
+  } catch (error) {
+    metrics.failures++;
+    if (!res.headersSent && !res.writableEnded) send(res, error.statusCode || 502, { error: "Bridge error", request_id: requestId });
+    else if (!res.writableEnded && !res.destroyed) res.end();
+  } finally {
+    const duration = Math.round(performance.now() - startedAt);
+    metrics.totalLatencyMs += duration;
+    console.log(JSON.stringify({
+      request_id: requestId, method: req.method, path,
+      status: res.statusCode, duration_ms: duration,
+      failed: res.statusCode >= 500
+    }));
+  }
+}
+
+const server = http.createServer((req, res) => {
+  handle(req, res).catch(error => {
+    console.error("[Stratagem] Unhandled request failure:", error.message);
+    if (!res.headersSent) send(res, 500, { error: "Internal bridge error" });
+    else if (!res.writableEnded) res.end();
+  });
 });
-server.listen(PORT,"127.0.0.1",()=>console.log("[Stratagem] Intelligence bridge on 127.0.0.1:"+PORT+" -> "+OLLAMA));
+server.headersTimeout = 30000;
+server.requestTimeout = CONFIG.requestTimeoutMs + 30000;
+server.keepAliveTimeout = 5000;
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  if (!TOKEN) {
+    console.error("Missing BRIDGE_TOKEN");
+    process.exit(1);
+  }
+  server.listen(PORT, "127.0.0.1", () => {
+    console.log("[Stratagem] Intelligence bridge on 127.0.0.1:" + PORT + " -> " + OLLAMA);
+  });
+}
+
+export {
+  addGuidance, applyTargetDefaults, detect, normalizeText,
+  selectContext, textForAnalysis, validProfile
+};
