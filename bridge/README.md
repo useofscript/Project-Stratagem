@@ -34,7 +34,7 @@ The target request preserves client-supplied sampling values and fills only miss
 
 ## Context policy
 
-The bridge preserves every system/developer message and the first user message, then retains the most recent configured user/assistant messages. If the approximate character budget is exceeded, it drops complete middle messages before recent turns; it never slices a message in half. This is a conservative character-based budget, not a tokenizer. Set the budget below the model's context capacity to leave room for the response and model-specific overhead.
+When context management is enabled (the default), the bridge preserves every system/developer message and the first user message, then retains the most recent configured messages. Tool-call messages and their retained tool results stay together. If the approximate character budget is exceeded, it drops complete older messages before the newest turn; it never slices a message in half. The target-history budget is capped at roughly three characters per requested context token and is also used for optimizer analysis. This is a conservative character-based estimate, not a tokenizer. Set `STRATAGEM_MANAGE_CONTEXT=false` to forward the full target history.
 
 \`num_ctx\` is a requested Ollama runtime option, not proof of the model's actual supported context length. Check each model with \`ollama show MODEL\`; some model families and quantizations have different limits.
 
@@ -55,7 +55,9 @@ For a one-request bypass, send \`X-Stratagem-Bypass: true\`. Send \`X-Stratagem-
 - Bridge binds to \`127.0.0.1\`; the default Ollama origin is loopback.
 - Only GET \`/v1/models\`, GET \`/api/tags\`, and POST \`/v1/chat/completions\` are proxied.
 - The bridge retries temporary upstream HTTP 502/503/504 responses and connection failures before a response begins. It never retries after streaming starts.
-- Client disconnects cancel upstream work. Stream timeouts apply until the stream completes.
+- Client disconnects cancel target-generation upstream work. Stream timeouts apply until the stream completes.
+- Authenticated requests are limited to 120 per minute by default, with a configurable concurrent-request ceiling and a 20 MiB body limit.
+- After three optimizer failures, optimizer analysis is paused for 60 seconds; target generation continues without supplemental guidance.
 - Optimizer failure is fail-open for generation, with a circuit breaker and a bounded analysis cache.
 - SSE stream interruptions are returned as structured error events when possible.
 - Do not publish the bridge port directly. Expose only the authenticated middleman through a tunnel, and separately verify that the Worker enforces its own client authentication, path allowlist, and rate limits.
