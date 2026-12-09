@@ -145,6 +145,10 @@ function addGuidance(messages, guidance) {
 function applyTargetDefaults(payload, contextLimit = null) {
   payload.stream ??= true;
   payload.keep_alive ??= CONFIG.keepAlive;
+  if (payload.options !== undefined && payload.options !== null &&
+      (typeof payload.options !== "object" || Array.isArray(payload.options))) {
+    throw Object.assign(new Error("options must be an object"), { statusCode: 400 });
+  }
   payload.options = { ...CONFIG.targetSampling, ...(payload.options || {}) };
   const requestedContext = payload.options.num_ctx ?? CONFIG.numCtx;
   payload.options.num_ctx = contextLimit ? Math.min(requestedContext, contextLimit) : requestedContext;
@@ -267,7 +271,11 @@ async function analyze(messages, requestedProfile = CONFIG.profile) {
     return cached.result;
   }
   if (breaker.openUntil > Date.now()) throw new Error("Optimizer circuit is open after repeated failures.");
-  if (breaker.probeActive) throw new Error("Optimizer circuit is waiting for its half-open probe.");
+  if (breaker.probeActive) {
+    throw Object.assign(new Error("Optimizer circuit is waiting for its half-open probe."), {
+      code: "OPTIMIZER_CIRCUIT_BUSY"
+    });
+  }
   breaker.probeActive = breaker.failures >= 3;
   const names = await installedModels();
   if (!names.includes(CONFIG.optimizerModel)) throw new Error("Optimizer model is not installed in Ollama: " + CONFIG.optimizerModel);
@@ -343,11 +351,8 @@ function normalizeMessageContent(content) {
   );
   return content;
 }
-function applyContextManagement(payload) {
-  if (!Array.isArray(payload.messages)) return;
-  payload.messages = selectContext(payload.messages, CONFIG.recentMessages, CONFIG.maxContextChars)
-    .map(message => ({ ...message, content: normalizeMessageContent(message.content) }));
-}
+// Context selection is intentionally limited to optimizer analysis. The target model
+// receives the client's complete message history, including tool and multimodal turns.
 function sseError(res, message) {
   if (res.destroyed || res.writableEnded) return;
   res.write("data: " + JSON.stringify({ error: { message, type: "upstream_error" } }) + "\n\n");
@@ -355,7 +360,9 @@ function sseError(res, message) {
 }
 async function proxy(req, res, body, requestId, startedAt) {
   const upstreamStartedAt = performance.now();
-  const url = new URL(req.url, OLLAMA);
+  // Never let an absolute-form request URL replace the configured Ollama origin.
+  const requestUrl = new URL(req.url, "http://127.0.0.1");
+  const url = new URL(requestUrl.pathname + requestUrl.search, OLLAMA);
   const controller = new AbortController();
   const streamTimeout = setTimeout(() => controller.abort(new Error("Ollama request timed out")), CONFIG.requestTimeoutMs);
   let clientGone = false;
@@ -472,7 +479,7 @@ async function handle(req, res) {
         const result = await analyze(payload.messages, validProfile(req.headers["x-stratagem-profile"] || CONFIG.profile));
         return send(res, 200, result);
       } catch (error) {
-        recordOptimizerFailure();
+        if (error.code !== "OPTIMIZER_CIRCUIT_BUSY") recordOptimizerFailure();
         return send(res, 503, { error: "Prompt analysis unavailable", request_id: requestId });
       }
     }
@@ -507,7 +514,11 @@ async function handle(req, res) {
       if (patch.thinking !== undefined && !["default", "off", "on"].includes(patch.thinking)) return send(res, 400, { error: "Invalid thinking mode" });
       if (patch.optimize !== undefined && typeof patch.optimize !== "boolean") return send(res, 400, { error: "optimize must be boolean" });
       if (patch.fast_mode !== undefined && typeof patch.fast_mode !== "boolean") return send(res, 400, { error: "fast_mode must be boolean" });
-      if (patch.keep_alive !== undefined && (typeof patch.keep_alive !== "string" || patch.keep_alive.length > 32)) return send(res, 400, { error: "Invalid keep_alive" });
+      if (patch.keep_alive !== undefined && (
+        typeof patch.keep_alive !== "string" ||
+        patch.keep_alive.length > 32 ||
+        !/^(?:-1|0|[0-9]+(?:ms|s|m|h))$/.test(patch.keep_alive)
+      )) return send(res, 400, { error: "Invalid keep_alive" });
       Object.assign(CONFIG, {
         ...(patch.optimize !== undefined ? { optimize: patch.optimize } : {}),
         ...(patch.optimizer_model !== undefined ? { optimizerModel: patch.optimizer_model } : {}),
@@ -552,7 +563,8 @@ async function handle(req, res) {
       catch { return send(res, 400, { error: "Invalid JSON", request_id: requestId }); }
 
       if (!Array.isArray(payload.messages)) return send(res, 400, { error: "messages must be an array", request_id: requestId });
-      applyContextManagement(payload);
+      // Do not truncate or normalize the target conversation. Context selection is
+      // used only to build the optimizer's compact analysis prompt.
       const contextLimit = await getModelContextLimit(payload.model);
       applyTargetDefaults(payload, contextLimit);
 
@@ -563,9 +575,9 @@ async function handle(req, res) {
         try {
           const result = await analyze(payload.messages, requested);
           payload.messages = addGuidance(payload.messages, result.guidance);
-        } catch {
-          recordOptimizerFailure();
-          // Fail open: preserve the managed request and never block generation on optimizer failure.
+        } catch (error) {
+          if (error.code !== "OPTIMIZER_CIRCUIT_BUSY") recordOptimizerFailure();
+          // Fail open: preserve the complete client request if optimization is unavailable.
         }
       } else if (optimize && shortPrompt) {
         metrics.optimizerSkipped++;
@@ -618,5 +630,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
 
 export {
   addGuidance, applyTargetDefaults, detect, normalizeText,
-  selectContext, textForAnalysis, validProfile
+  selectContext, textForAnalysis, validProfile, shouldOptimize
 };
