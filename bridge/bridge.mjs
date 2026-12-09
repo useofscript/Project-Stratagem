@@ -163,6 +163,37 @@ async function transcribeAudio(audio) {
   const result = await response.json();
   return typeof result.text === "string" ? normalizeText(result.text) : null;
 }
+async function transcribeMessageAudio(messages, transcriber = transcribeAudio, enabled = Boolean(CONFIG.asrUrl)) {
+  const output = messages.map(message => ({
+    ...message,
+    ...(Array.isArray(message.content)
+      ? { content: message.content.map(part => part && typeof part === "object" ? { ...part } : part) }
+      : {})
+  }));
+  for (const message of output) {
+    if (!Array.isArray(message.content)) continue;
+    for (let index = 0; index < message.content.length; index++) {
+      const part = message.content[index];
+      if (!part || typeof part !== "object" || !String(part.type || "").includes("audio")) continue;
+      const audio = audioDataFromPart(part);
+      if (!audio) {
+        throw Object.assign(new Error("Unsupported or invalid audio payload. Send base64 input_audio data in a supported format."), { statusCode: 400 });
+      }
+      if (!enabled) {
+        throw Object.assign(new Error("Ollama does not accept audio input on this endpoint. Configure STRATAGEM_ASR_URL to a local OpenAI-compatible transcription service."), { statusCode: 400 });
+      }
+      const transcript = await transcriber(audio);
+      if (!transcript) {
+        throw Object.assign(new Error("Local audio transcription returned no text."), { statusCode: 422 });
+      }
+      message.content[index] = {
+        type: "text",
+        text: "[Transcribed audio]\n" + transcript
+      };
+    }
+  }
+  return output;
+}
 async function buildMultimodalAnalysis(messages) {
   const images = [];
   const transcripts = [];
@@ -777,6 +808,11 @@ async function handle(req, res) {
       catch { return send(res, 400, { error: "Invalid JSON", request_id: requestId }); }
 
       if (!Array.isArray(payload.messages)) return send(res, 400, { error: "messages must be an array", request_id: requestId });
+      try {
+        payload.messages = await transcribeMessageAudio(payload.messages);
+      } catch (error) {
+        return send(res, error.statusCode || 400, { error: error.message, request_id: requestId });
+      }
       const contextLimit = await getModelContextLimit(payload.model);
       applyTargetDefaults(payload);
       // The OpenAI-compatible endpoint cannot set num_ctx per request. Use the
@@ -851,5 +887,5 @@ export {
   addGuidance, applyTargetDefaults, applyContextManagement, detect, normalizeText,
   selectContext, textForAnalysis, validProfile, shouldOptimize, upstreamUrl, createRateLimiter,
   waitForDrainOrClose, imageDataFromPart, audioDataFromPart, isLocalAsrUrl,
-  buildMultimodalAnalysis
+  buildMultimodalAnalysis, transcribeMessageAudio
 };
