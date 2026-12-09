@@ -1,4 +1,4 @@
-const DEFAULT_ORIGINS = ["https://clank.world"];
+const DEFAULT_ORIGINS = ["https://clank.world", "https://www.clank.world"];
 const MAX_BODY_BYTES = 20 * 1024 * 1024;
 const DEFAULT_UPSTREAM_TIMEOUT_MS = 600000;
 const ALLOWED_ROUTES = new Map([
