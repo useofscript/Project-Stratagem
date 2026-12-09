@@ -129,10 +129,16 @@ function selectContext(messages, maxRecent = CONFIG.recentMessages, maxChars = C
   );
   for (const message of toolCallMessages) retained.add(message);
 
-  const selected = [...instructions, ...conversation.filter(message => retained.has(message))];
-  const retainedToolMessages = recent.filter(message =>
-    message.role === "tool" && message.tool_call_id && retainedToolIds.has(message.tool_call_id)
+  // Retain every result belonging to a retained assistant tool-call group.
+  const retainedToolCallIds = new Set(toolCallMessages.flatMap(message =>
+    message.tool_calls.map(call => call?.id).filter(Boolean)
+  ));
+  const retainedToolMessages = conversation.filter(message =>
+    message.role === "tool" && retainedToolCallIds.has(message.tool_call_id)
   );
+  for (const message of retainedToolMessages) retained.add(message);
+
+  const selected = [...instructions, ...conversation.filter(message => retained.has(message))];
   const protectedMessages = new Set([
     firstUser, conversation.at(-1), ...toolCallMessages, ...retainedToolMessages
   ]);
