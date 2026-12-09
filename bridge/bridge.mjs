@@ -166,23 +166,29 @@ let healthCache = { at: 0, ok: false };
 
 async function retryBeforeResponse(url, options, timeoutMs, attempts = 2) {
   let lastError;
+  const { clientRequest, externalSignal, ...fetchOptions } = options;
   for (let attempt = 0; attempt < attempts; attempt++) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(new Error("Upstream request timed out")), timeoutMs);
     const onAbort = () => controller.abort(new Error("Client disconnected"));
-    options.clientRequest?.once("aborted", onAbort);
+    const onExternalAbort = () => controller.abort(externalSignal.reason || new Error("Request cancelled"));
+    clientRequest?.once("aborted", onAbort);
+    externalSignal?.addEventListener("abort", onExternalAbort, { once: true });
     try {
-      const { clientRequest, ...fetchOptions } = options;
       const response = await fetch(url, { ...fetchOptions, signal: controller.signal });
-      clearTimeout(timer);
-      clientRequest?.off("aborted", onAbort);
+      if ([502, 503, 504].includes(response.status) && attempt < attempts - 1) {
+        await response.body?.cancel();
+        throw new Error("Temporary Ollama HTTP " + response.status);
+      }
       return response;
     } catch (error) {
-      clearTimeout(timer);
-      options.clientRequest?.off("aborted", onAbort);
       lastError = error;
-      if (options.clientRequest?.aborted || attempt === attempts - 1) throw error;
+      if (clientRequest?.aborted || externalSignal?.aborted || attempt === attempts - 1) throw error;
       await new Promise(resolve => setTimeout(resolve, 250 * (attempt + 1)));
+    } finally {
+      clearTimeout(timer);
+      clientRequest?.off("aborted", onAbort);
+      externalSignal?.removeEventListener("abort", onExternalAbort);
     }
   }
   throw lastError;
@@ -296,9 +302,19 @@ function shouldOptimize(payload, headers) {
   return headerEnabled && CONFIG.optimize && !CONFIG.fastMode && !bypass &&
     Array.isArray(payload.messages) && payload.messages.length > 0;
 }
+function normalizeMessageContent(content) {
+  if (typeof content === "string") return normalizeText(content);
+  if (Array.isArray(content)) return content.map(part =>
+    part && typeof part === "object" && part.type === "text" && typeof part.text === "string"
+      ? { ...part, text: normalizeText(part.text) }
+      : part
+  );
+  return content;
+}
 function applyContextManagement(payload) {
   if (!Array.isArray(payload.messages)) return;
-  payload.messages = selectContext(payload.messages, CONFIG.recentMessages, CONFIG.maxContextChars);
+  payload.messages = selectContext(payload.messages, CONFIG.recentMessages, CONFIG.maxContextChars)
+    .map(message => ({ ...message, content: normalizeMessageContent(message.content) }));
 }
 function sseError(res, message) {
   if (res.destroyed || res.writableEnded) return;
@@ -308,6 +324,7 @@ function sseError(res, message) {
 async function proxy(req, res, body, requestId, startedAt) {
   const url = new URL(req.url, OLLAMA);
   const controller = new AbortController();
+  const streamTimeout = setTimeout(() => controller.abort(new Error("Ollama request timed out")), CONFIG.requestTimeoutMs);
   let clientGone = false;
   const abortOnDisconnect = () => {
     clientGone = true;
@@ -327,7 +344,8 @@ async function proxy(req, res, body, requestId, startedAt) {
         "accept": req.headers.accept || "*/*"
       },
       body: ["GET", "HEAD"].includes(req.method) ? undefined : body,
-      clientRequest: req
+      clientRequest: req,
+      externalSignal: controller.signal
     }, CONFIG.requestTimeoutMs, 2);
   } catch (error) {
     if (!clientGone && !res.headersSent) send(res, 502, { error: "Ollama unavailable", request_id: requestId });
@@ -369,6 +387,7 @@ async function proxy(req, res, body, requestId, startedAt) {
     }
     throw error;
   } finally {
+    clearTimeout(streamTimeout);
     reader.releaseLock();
   }
 }
@@ -460,9 +479,11 @@ async function handle(req, res) {
       });
     }
 
-    if (!["/v1/models", "/v1/chat/completions", "/api/tags"].includes(path)) {
-      return send(res, 404, { error: "Not found", request_id: requestId });
-    }
+    const allowedMethod =
+      (path === "/v1/models" && req.method === "GET") ||
+      (path === "/api/tags" && req.method === "GET") ||
+      (path === "/v1/chat/completions" && req.method === "POST");
+    if (!allowedMethod) return send(res, 404, { error: "Not found", request_id: requestId });
 
     let forwarded = body;
     if (path === "/v1/chat/completions" && req.method === "POST" && body) {
