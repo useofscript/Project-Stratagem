@@ -31,7 +31,7 @@ test("CORS only reflects configured origins", () => {
 
 test("bridge upstream URL must use HTTPS and contain no credentials or path prefix", () => {
   assert.equal(isValidBridgeUrl("https://tunnel.example"), true);
-  assert.equal(isValidBridgeUrl("http://127.0.0.1:11435"), true);
+  assert.equal(isValidBridgeUrl("http://127.0.0.1:11435"), false);
   assert.equal(isValidBridgeUrl("http://example.com"), false);
   assert.equal(isValidBridgeUrl("https://user:pass@tunnel.example"), false);
   assert.equal(isValidBridgeUrl("https://tunnel.example/private"), false);
