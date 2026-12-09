@@ -13,10 +13,12 @@ All settings are optional environment variables. Defaults are shown below.
 | \`STRATAGEM_OPTIMIZER_MODEL\` | \`qwen3.5:9b\` | Installed Ollama model used for prompt analysis. |
 | \`STRATAGEM_PROFILE\` | \`auto\` | auto, roleplay, coding, creative, or general. |
 | \`STRATAGEM_FAST_MODE\` | \`false\` | Skip optimizer inference. |
-| \`OLLAMA_NUM_CTX\` | \`8192\` | Requested target context window. Confirm the model supports it with \`ollama show MODEL\`. |
+| \`STRATAGEM_MANAGE_CONTEXT\` | \`true\` | Apply bounded first-and-recent history selection to target requests. |
+| \`OLLAMA_NUM_CTX\` | \`8192\` | Requested target context window, clamped to the model's reported limit. |
+| \`OPTIMIZER_NUM_CTX\` | \`8192\` | Requested optimizer context window, also clamped to its model's reported limit. |
 | \`OLLAMA_KEEP_ALIVE\` | \`10m\` | Keep model resident between requests. |
 | \`STRATAGEM_MAX_RECENT_MESSAGES\` | \`24\` | Recent user/assistant messages retained, in addition to system/developer instructions and the first user message. |
-| \`STRATAGEM_MAX_CONTEXT_CHARS\` | \`60000\` | Approximate character budget for retained history; whole middle messages are dropped. |
+| \`STRATAGEM_MAX_CONTEXT_CHARS\` | \`24000\` | Maximum approximate character budget; also capped at roughly three characters per requested context token. |
 | \`STRATAGEM_OPTIMIZER_TIMEOUT_MS\` | \`15000\` | Optimizer response timeout. |
 | \`OLLAMA_REQUEST_TIMEOUT_MS\` | \`600000\` | Target request/stream timeout. |
 | \`STRATAGEM_CONTENT_ADAPTER\` | \`none\` | \`html\` strips HTML markup from text message parts. Disabled by default to avoid damaging character cards and Markdown. |
@@ -29,6 +31,8 @@ All settings are optional environment variables. Defaults are shown below.
 | \`OPTIMIZER_TOP_P\` | \`0.9\` | Optimizer top-p. |
 | \`OPTIMIZER_TOP_K\` | \`40\` | Optimizer top-k. |
 | \`OPTIMIZER_REPEAT_PENALTY\` | \`1.1\` | Optimizer repeat penalty. |
+| \`BRIDGE_MAX_CONCURRENT_REQUESTS\` | \`8\` | Maximum concurrent requests. |
+| \`BRIDGE_RATE_LIMIT_PER_MINUTE\` | \`120\` | Authenticated requests allowed per minute. |
 
 The target request preserves client-supplied sampling values and fills only missing values. Streaming defaults to true when omitted; an explicit client \`stream: false\` is respected. Ollama's Node fetch implementation uses persistent connection pooling by default. The bridge forwards response chunks as they arrive and does not buffer the complete generation.
 
@@ -44,7 +48,7 @@ All routes require \`X-Bridge-Token\`.
 
 - \`GET /health\`: live Ollama availability without exposing internal URLs or model names.
 - \`GET /intelligence/config\`: current non-secret runtime settings.
-- \`POST /intelligence/config\`: change supported settings without restarting. Optimizer model changes are accepted only if the model is present in Ollama's model list. Example body: \`{"optimizer_model":"qwen3.5:9b","profile":"roleplay","fast_mode":false,"num_ctx":8192}\`.
+- \`POST /intelligence/config\`: change supported settings without restarting. Optimizer model changes are accepted only if the model is present in Ollama's model list. Example body: \`{"optimizer_model":"qwen3.5:9b","profile":"roleplay","fast_mode":false,"num_ctx":8192,"optimizer_num_ctx":8192}\`.
 - \`GET /intelligence/metrics\`: aggregate request counts, latency, time-to-first-byte, optimizer cache use, and circuit-breaker state. No prompts or tokens are logged.
 - \`POST /intelligence/preview\`: classify and preview supplemental guidance.
 
@@ -56,6 +60,8 @@ For a one-request bypass, send \`X-Stratagem-Bypass: true\`. Send \`X-Stratagem-
 - Only GET \`/v1/models\`, GET \`/api/tags\`, and POST \`/v1/chat/completions\` are proxied.
 - The bridge retries temporary upstream HTTP 502/503/504 responses and connection failures before a response begins. It never retries after streaming starts.
 - Client disconnects cancel target-generation upstream work. Stream timeouts apply until the stream completes.
+- Authenticated requests are limited to 120 per minute by default, with a configurable concurrent-request ceiling and a 20 MiB body limit.
+- After three optimizer failures, optimizer analysis is paused for 60 seconds; target generation continues without supplemental guidance.
 - Authenticated requests are limited to 120 per minute by default, with a configurable concurrent-request ceiling and a 20 MiB body limit.
 - After three optimizer failures, optimizer analysis is paused for 60 seconds; target generation continues without supplemental guidance.
 - Optimizer failure is fail-open for generation, with a circuit breaker and a bounded analysis cache.
