@@ -9,7 +9,7 @@ This Worker is the public OpenAI-compatible edge for the local Stratagem bridge.
 | `API_KEY` | Secret | Client-facing bearer credential. |
 | `BRIDGE_TOKEN` | Secret | Shared with the local bridge's `BRIDGE_TOKEN`; never exposed to clients. |
 | `BRIDGE_URL` | Text | HTTPS origin for the active Cloudflare Tunnel. Do not use a temporary Quick Tunnel for a permanent deployment. |
-| `ALLOWED_ORIGINS` | Text | Comma-separated browser origins allowed by CORS. Defaults to `https://clank.world`. |
+| `ALLOWED_ORIGINS` | Text | Comma-separated browser origins allowed by CORS. Defaults to `https://clank.world` and `https://www.clank.world`. |
 | `RATE_LIMITER` | Rate limit | 120 authenticated requests per API key per 60 seconds, per Cloudflare location. |
 | `AUTH_FAILURE_LIMITER` | Rate limit | 20 failed authentication attempts per client IP per 60 seconds, per Cloudflare location. |
 
