@@ -141,6 +141,12 @@ function selectContext(messages, maxRecent = CONFIG.recentMessages, maxChars = C
   }
   return selected;
 }
+function applyContextManagement(payload, enabled = CONFIG.manageContext, maxRecent = CONFIG.recentMessages, maxChars = CONFIG.maxContextChars) {
+  if (!enabled || !Array.isArray(payload.messages)) return payload;
+  payload.messages = selectContext(payload.messages, maxRecent, maxChars);
+  return payload;
+}
+
 function detect(messages) {
   const text = messages.map(m => textForAnalysis(m.content)).join("\n").toLowerCase();
   if (/roleplay|role-play|character card|\{\{user\}\}|\{\{char\}\}/i.test(text)) return "roleplay";
@@ -594,9 +600,7 @@ async function handle(req, res) {
       catch { return send(res, 400, { error: "Invalid JSON", request_id: requestId }); }
 
       if (!Array.isArray(payload.messages)) return send(res, 400, { error: "messages must be an array", request_id: requestId });
-      if (CONFIG.manageContext) {
-        payload.messages = selectContext(payload.messages, CONFIG.recentMessages, CONFIG.maxContextChars);
-      }
+      applyContextManagement(payload);
       const contextLimit = await getModelContextLimit(payload.model);
       applyTargetDefaults(payload, contextLimit);
 
@@ -661,6 +665,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
 }
 
 export {
-  addGuidance, applyTargetDefaults, detect, normalizeText,
+  addGuidance, applyTargetDefaults, applyContextManagement, detect, normalizeText,
   selectContext, textForAnalysis, validProfile, shouldOptimize, upstreamUrl, createRateLimiter
 };
