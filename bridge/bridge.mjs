@@ -13,7 +13,11 @@ const CONFIG = {
   profile: validProfile(process.env.STRATAGEM_PROFILE || "auto"),
   fastMode: boolEnv("STRATAGEM_FAST_MODE", false),
   manageContext: boolEnv("STRATAGEM_MANAGE_CONTEXT", true),
-  numCtx: numberEnv("OLLAMA_NUM_CTX", 8192, 512, 1048576),
+  targetContextBudget: numberEnv(
+    "STRATAGEM_TARGET_CONTEXT_TOKENS",
+    numberEnv("OLLAMA_NUM_CTX", 8192, 512, 1048576),
+    512, 1048576
+  ),
   optimizerNumCtx: numberEnv("OPTIMIZER_NUM_CTX", 8192, 512, 1048576),
   keepAlive: process.env.OLLAMA_KEEP_ALIVE || "10m",
   recentMessages: numberEnv("STRATAGEM_MAX_RECENT_MESSAGES", 24, 2, 200),
@@ -24,9 +28,7 @@ const CONFIG = {
   thinking: ["default", "off", "on"].includes(process.env.OLLAMA_THINKING_MODE) ? process.env.OLLAMA_THINKING_MODE : "default",
   targetSampling: {
     temperature: numberEnv("TARGET_TEMPERATURE", 0.8, 0, 2),
-    top_p: numberEnv("TARGET_TOP_P", 0.9, 0, 1),
-    top_k: numberEnv("TARGET_TOP_K", 40, 1, 1000),
-    repeat_penalty: numberEnv("TARGET_REPEAT_PENALTY", 1.1, 0.1, 3)
+    top_p: numberEnv("TARGET_TOP_P", 0.9, 0, 1)
   },
   optimizerSampling: {
     temperature: numberEnv("OPTIMIZER_TEMPERATURE", 0.1, 0, 2),
@@ -180,17 +182,17 @@ function addGuidance(messages, guidance) {
   });
   return next;
 }
-function applyTargetDefaults(payload, contextLimit = null) {
+function applyTargetDefaults(payload) {
   payload.stream ??= true;
-  payload.keep_alive ??= CONFIG.keepAlive;
-  if (payload.options !== undefined && payload.options !== null &&
-      (typeof payload.options !== "object" || Array.isArray(payload.options))) {
-    throw Object.assign(new Error("options must be an object"), { statusCode: 400 });
+  payload.temperature ??= CONFIG.targetSampling.temperature;
+  payload.top_p ??= CONFIG.targetSampling.top_p;
+  if (
+    CONFIG.thinking !== "default" &&
+    payload.reasoning_effort === undefined &&
+    payload.reasoning?.effort === undefined
+  ) {
+    payload.reasoning_effort = CONFIG.thinking === "on" ? "high" : "none";
   }
-  payload.options = { ...CONFIG.targetSampling, ...(payload.options || {}) };
-  const requestedContext = payload.options.num_ctx ?? CONFIG.numCtx;
-  payload.options.num_ctx = contextLimit ? Math.min(requestedContext, contextLimit) : requestedContext;
-  if (CONFIG.thinking !== "default") payload.think = CONFIG.thinking === "on";
   return payload;
 }
 async function getModelContextLimit(model) {
@@ -557,7 +559,8 @@ async function handle(req, res) {
       return send(res, 200, {
         optimize: CONFIG.optimize, optimizer_model: CONFIG.optimizerModel, profile: CONFIG.profile,
         fast_mode: CONFIG.fastMode, manage_context: CONFIG.manageContext,
-        num_ctx: CONFIG.numCtx, optimizer_num_ctx: CONFIG.optimizerNumCtx, keep_alive: CONFIG.keepAlive,
+        target_context_budget: CONFIG.targetContextBudget,
+        optimizer_num_ctx: CONFIG.optimizerNumCtx, keep_alive: CONFIG.keepAlive,
         recent_messages: CONFIG.recentMessages, max_context_chars: CONFIG.maxContextChars,
         adapter: CONFIG.adapter, thinking: CONFIG.thinking
       });
@@ -566,7 +569,7 @@ async function handle(req, res) {
       let patch;
       try { patch = JSON.parse(body?.toString("utf8") || "{}"); }
       catch { return send(res, 400, { error: "Invalid JSON" }); }
-      const allowed = ["optimize", "optimizer_model", "profile", "fast_mode", "manage_context", "num_ctx", "optimizer_num_ctx", "keep_alive", "recent_messages", "max_context_chars", "adapter", "thinking"];
+      const allowed = ["optimize", "optimizer_model", "profile", "fast_mode", "manage_context", "target_context_budget", "num_ctx", "optimizer_num_ctx", "keep_alive", "recent_messages", "max_context_chars", "adapter", "thinking"];
       if (!patch || typeof patch !== "object" || Array.isArray(patch) || Object.keys(patch).some(key => !allowed.includes(key))) {
         return send(res, 400, { error: "Unsupported configuration field" });
       }
@@ -577,6 +580,7 @@ async function handle(req, res) {
         } catch { return send(res, 503, { error: "Could not verify installed Ollama models" }); }
       }
       if (patch.profile !== undefined && !VALID_PROFILES.includes(patch.profile)) return send(res, 400, { error: "Invalid profile" });
+      if (patch.target_context_budget !== undefined && (!Number.isInteger(patch.target_context_budget) || patch.target_context_budget < 512 || patch.target_context_budget > 1048576)) return send(res, 400, { error: "Invalid target_context_budget" });
       if (patch.num_ctx !== undefined && (!Number.isInteger(patch.num_ctx) || patch.num_ctx < 512 || patch.num_ctx > 1048576)) return send(res, 400, { error: "Invalid num_ctx" });
       if (patch.optimizer_num_ctx !== undefined && (!Number.isInteger(patch.optimizer_num_ctx) || patch.optimizer_num_ctx < 512 || patch.optimizer_num_ctx > 1048576)) return send(res, 400, { error: "Invalid optimizer_num_ctx" });
       if (patch.recent_messages !== undefined && (!Number.isInteger(patch.recent_messages) || patch.recent_messages < 2 || patch.recent_messages > 200)) return send(res, 400, { error: "Invalid recent_messages" });
@@ -597,7 +601,9 @@ async function handle(req, res) {
         ...(patch.profile !== undefined ? { profile: patch.profile } : {}),
         ...(patch.fast_mode !== undefined ? { fastMode: patch.fast_mode } : {}),
         ...(patch.manage_context !== undefined ? { manageContext: patch.manage_context } : {}),
-        ...(patch.num_ctx !== undefined ? { numCtx: patch.num_ctx } : {}),
+        ...((patch.target_context_budget ?? patch.num_ctx) !== undefined
+          ? { targetContextBudget: patch.target_context_budget ?? patch.num_ctx }
+          : {}),
         ...(patch.optimizer_num_ctx !== undefined ? { optimizerNumCtx: patch.optimizer_num_ctx } : {}),
         ...(patch.keep_alive !== undefined ? { keepAlive: patch.keep_alive } : {}),
         ...(patch.recent_messages !== undefined ? { recentMessages: patch.recent_messages } : {}),
@@ -638,10 +644,13 @@ async function handle(req, res) {
 
       if (!Array.isArray(payload.messages)) return send(res, 400, { error: "messages must be an array", request_id: requestId });
       const contextLimit = await getModelContextLimit(payload.model);
-      applyTargetDefaults(payload, contextLimit);
-      // Approximate three characters per token to keep the retained history below
-      // the configured context window, leaving room for message framing and output.
-      const contextCharBudget = Math.min(CONFIG.maxContextChars, payload.options.num_ctx * 3);
+      applyTargetDefaults(payload);
+      // The OpenAI-compatible endpoint cannot set num_ctx per request. Use the
+      // model's reported architecture limit only to bound the bridge's retained history.
+      const targetContextTokens = contextLimit
+        ? Math.min(CONFIG.targetContextBudget, contextLimit)
+        : CONFIG.targetContextBudget;
+      const contextCharBudget = Math.min(CONFIG.maxContextChars, targetContextTokens * 3);
       applyContextManagement(payload, CONFIG.manageContext, CONFIG.recentMessages, contextCharBudget);
 
       const optimize = shouldOptimize(payload, req.headers);
