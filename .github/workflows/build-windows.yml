@@ -33,6 +33,12 @@ jobs:
       - name: Run bridge regression tests
         run: node --test bridge/bridge.test.mjs
 
+      - name: Validate Cloudflare Worker syntax
+        run: node --check worker/index.mjs
+
+      - name: Run Cloudflare Worker security tests
+        run: node --test worker/index.test.mjs
+
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
 
