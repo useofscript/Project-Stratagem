@@ -45,7 +45,7 @@ Prompt analysis is sent only to the configured local Ollama endpoint. The bridge
 
 By default, the bridge applies bounded context selection to target requests. It retains all system/developer instructions, the first user turn, recent messages, and assistant tool-call messages associated with retained tool results. Older middle turns may be dropped to satisfy the configured message and character budgets. Set `STRATAGEM_MANAGE_CONTEXT=false` to disable target-history selection. The content of retained messages, including multimodal parts, is forwarded unchanged; optimizer analysis represents image and audio parts with safe placeholders.
 
-The target model defaults to an 8,192-token context request and a 10-minute keep-alive. When Ollama reports a smaller model context limit, the bridge clamps the requested context to that limit. Client-supplied generation options take precedence over the bridge's target sampling defaults.
+The target model defaults to an 8,192-token context request and a 10-minute keep-alive. When Ollama reports a smaller model context limit, the bridge clamps the requested context to that limit. The retained history character budget is also capped at approximately three characters per requested context token, leaving room for message framing and output. Client-supplied generation options take precedence over the bridge's target sampling defaults.
 
 ### Runtime endpoints
 
@@ -72,7 +72,7 @@ The optimizer caches matching analyses for five minutes (up to 128 entries), ski
 | `OLLAMA_NUM_CTX` | `8192` | Default target context request |
 | `OLLAMA_KEEP_ALIVE` | `10m` | Model keep-alive duration |
 | `STRATAGEM_MAX_RECENT_MESSAGES` | `24` | Recent messages retained for target context and optimizer analysis |
-| `STRATAGEM_MAX_CONTEXT_CHARS` | `60000` | Context character budget for target history and optimizer analysis |
+| `STRATAGEM_MAX_CONTEXT_CHARS` | `24000` | Maximum context character budget for target history and optimizer analysis |
 | `STRATAGEM_OPTIMIZER_TIMEOUT_MS` | `15000` | Optimizer request timeout |
 | `OLLAMA_REQUEST_TIMEOUT_MS` | `600000` | Target generation timeout |
 | `STRATAGEM_CONTENT_ADAPTER` | `none` | Optional HTML cleanup for optimizer analysis only |
