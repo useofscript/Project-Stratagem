@@ -20,6 +20,9 @@ All settings are optional environment variables. Defaults are shown below.
 | \`STRATAGEM_MAX_RECENT_MESSAGES\` | \`24\` | Recent user/assistant messages retained, in addition to system/developer instructions and the first user message. |
 | \`STRATAGEM_MAX_CONTEXT_CHARS\` | \`24000\` | Maximum approximate character budget; also capped at roughly three characters per requested context token. |
 | \`STRATAGEM_OPTIMIZER_TIMEOUT_MS\` | \`15000\` | Optimizer response timeout. |
+| \`STRATAGEM_ASR_URL\` | unset | Local OpenAI-compatible transcription service; bridge calls \`/v1/audio/transcriptions\`. |
+| \`STRATAGEM_ASR_TOKEN\` | unset | Optional bearer token for the local ASR service. |
+| \`STRATAGEM_ASR_MODEL\` | \`whisper-1\` | Model name sent to the ASR service. |
 | \`OLLAMA_REQUEST_TIMEOUT_MS\` | \`600000\` | Target request/stream timeout. |
 | \`STRATAGEM_CONTENT_ADAPTER\` | \`none\` | \`html\` strips HTML markup from text message parts. Disabled by default to avoid damaging character cards and Markdown. |
 | \`OLLAMA_THINKING_MODE\` | \`default\` | Maps to \`reasoning_effort\` (\`high\` or \`none\`) for supported OpenAI-compatible models. |
@@ -77,6 +80,6 @@ The default adapter is \`none\`. The optional \`html\` adapter removes script/st
 - Base64 image data URLs in OpenAI `image_url` or `input_image` parts are decoded and passed to the native Ollama `/api/chat` optimizer as `images`. The default limit is four images and 8 MiB total; each image is limited to 5 MiB. Remote image URLs are not fetched.
 - Set `STRATAGEM_OPTIMIZER_VISION=false` to disable optimizer vision. Use a vision-capable optimizer model. Unsupported vision models fail open; target generation still receives the original request.
 - Audio payloads are transcribed only when `STRATAGEM_ASR_URL` points to a local OpenAI-compatible `/v1/audio/transcriptions` endpoint. The URL must resolve to localhost, 127.0.0.1, or ::1; remote ASR is intentionally rejected. Optional settings: `STRATAGEM_ASR_TOKEN` and `STRATAGEM_ASR_MODEL`.
-- Without a local ASR endpoint, the optimizer receives an explicit unavailable marker. The original audio remains in the target request.
+- The target Ollama endpoint does not accept audio payloads. When local ASR is configured, the bridge replaces audio parts with transcript text before forwarding. Without ASR, audio requests receive HTTP 400 with setup guidance rather than an unsupported payload being passed through.
 
 The Cloudflare Worker source and security deployment guide are in `worker/`. It enforces exact-origin CORS, bearer auth, strict route allowlisting, request-size and timeout limits, safe upstream routing, and optional Cloudflare Rate Limiting bindings.
