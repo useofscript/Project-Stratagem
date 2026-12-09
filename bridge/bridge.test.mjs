@@ -328,3 +328,18 @@ test("audio requests fail clearly when no local ASR endpoint is configured", asy
     error => error.statusCode === 400 && /STRATAGEM_ASR_URL/.test(error.message)
   );
 });
+
+
+test("audio requests report a service error when configured local ASR is unavailable", async () => {
+  const messages = [{
+    role: "user",
+    content: [{
+      type: "input_audio",
+      input_audio: { data: Buffer.from("audio").toString("base64"), format: "wav" }
+    }]
+  }];
+  await assert.rejects(
+    () => transcribeMessageAudio(messages, async () => { throw new Error("connection refused"); }, true),
+    error => error.statusCode === 503 && /transcription service is unavailable/.test(error.message)
+  );
+});
