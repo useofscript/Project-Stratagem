@@ -4,7 +4,7 @@ import { EventEmitter } from "node:events";
 import {
   addGuidance, applyTargetDefaults, applyContextManagement, detect, normalizeText,
   selectContext, textForAnalysis, upstreamUrl, createRateLimiter, waitForDrainOrClose,
-  imageDataFromPart, audioDataFromPart, isLocalAsrUrl, buildMultimodalAnalysis
+  imageDataFromPart, audioDataFromPart, isLocalAsrUrl, buildMultimodalAnalysis, transcribeMessageAudio
 } from "./bridge.mjs";
 
 test("context selection preserves system instructions and first user turn", () => {
@@ -296,4 +296,35 @@ test("multimodal optimizer payload attaches images and labels audio as unavailab
   assert.deepEqual(result.images, [base64]);
   assert.match(result.conversation[0].content, /image 1 attached/);
   assert.match(result.conversation[0].content, /configure a local OpenAI-compatible ASR endpoint/);
+});
+
+
+test("target audio is transcribed to text before forwarding to Ollama", async () => {
+  const original = [{
+    role: "user",
+    content: [{
+      type: "input_audio",
+      input_audio: { data: Buffer.from("audio").toString("base64"), format: "wav" }
+    }]
+  }];
+  const result = await transcribeMessageAudio(original, async () => "Turn left at the next street.", true);
+  assert.deepEqual(result[0].content, [{
+    type: "text",
+    text: "[Transcribed audio]\nTurn left at the next street."
+  }]);
+  assert.equal(original[0].content[0].type, "input_audio");
+});
+
+test("audio requests fail clearly when no local ASR endpoint is configured", async () => {
+  const messages = [{
+    role: "user",
+    content: [{
+      type: "input_audio",
+      input_audio: { data: Buffer.from("audio").toString("base64"), format: "wav" }
+    }]
+  }];
+  await assert.rejects(
+    () => transcribeMessageAudio(messages, async () => "never called", false),
+    error => error.statusCode === 400 && /STRATAGEM_ASR_URL/.test(error.message)
+  );
 });
