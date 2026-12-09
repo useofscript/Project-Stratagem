@@ -182,7 +182,12 @@ async function transcribeMessageAudio(messages, transcriber = transcribeAudio, e
       if (!enabled) {
         throw Object.assign(new Error("Ollama does not accept audio input on this endpoint. Configure STRATAGEM_ASR_URL to a local OpenAI-compatible transcription service."), { statusCode: 400 });
       }
-      const transcript = await transcriber(audio);
+      let transcript;
+      try {
+        transcript = await transcriber(audio);
+      } catch {
+        throw Object.assign(new Error("Local audio transcription service is unavailable."), { statusCode: 503 });
+      }
       if (!transcript) {
         throw Object.assign(new Error("Local audio transcription returned no text."), { statusCode: 422 });
       }
