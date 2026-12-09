@@ -734,7 +734,7 @@ async function handle(req, res) {
         optimizer_num_ctx: CONFIG.optimizerNumCtx, keep_alive: CONFIG.keepAlive,
         recent_messages: CONFIG.recentMessages, max_context_chars: CONFIG.maxContextChars,
         adapter: CONFIG.adapter, thinking: CONFIG.thinking,
-        vision_analysis: CONFIG.visionAnalysis, audio_transcription: Boolean(CONFIG.asrUrl)
+        vision_analysis: CONFIG.visionAnalysis, audio_transcription: Boolean(CONFIG.asrUrl && isLocalAsrUrl(CONFIG.asrUrl))
       });
     }
     if (path === "/intelligence/config" && req.method === "POST") {
