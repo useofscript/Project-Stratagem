@@ -24,7 +24,22 @@ The app includes a redesigned command center, sidebar navigation, service-health
 - [Ollama](https://ollama.com/download)
 - [Node.js](https://nodejs.org/)
 - [Cloudflare Tunnel / cloudflared](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/)
-- Your existing `bridge.mjs` gateway script
+- The bundled Stratagem Intelligence bridge (installable from the Intelligence page)
+
+## Stratagem Intelligence (0.4.0)
+
+The repository includes the bundled middleware at `bridge/bridge.mjs`. In the desktop app, open **Intelligence** to enable or disable prompt optimization, choose the local Ollama optimizer model, select an automatic or fixed profile, and inspect a prompt before using it.
+
+To install or update the bridge, use **Install bundled bridge (backup existing)** on the Intelligence page. If a bridge already exists at the configured path, Stratagem creates a numbered backup before replacing it. Then choose **Restart bridge to apply**. The optimizer model must already be installed in Ollama; the default is `qwen3.5:9b`.
+
+Profiles:
+- `auto`: infer roleplay, coding, creative, or general from the request.
+- `roleplay`: prioritize character consistency, player agency, and turn-taking.
+- `coding`: prioritize explicit requirements, correctness, and minimal changes.
+- `creative`: prioritize the requested voice, format, and creative constraints.
+- `general`: avoid a specialized task profile.
+
+Prompt analysis is sent only to the configured local Ollama endpoint. The bridge adds only supplemental guidance; it does not rewrite or remove original messages or generation parameters. If analysis is unavailable, the original request is forwarded. The authenticated local `/intelligence/preview` endpoint is used by the desktop Prompt Inspector.
 
 ## Clipboard support
 
