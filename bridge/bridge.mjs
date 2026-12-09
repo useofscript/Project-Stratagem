@@ -89,6 +89,7 @@ function normalizeText(text, adapter = CONFIG.adapter) {
     .replace(/&quot;/gi, '"')
     .replace(/&#39;|&apos;/gi, "'")
     .replace(/\b(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),?\s+\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{4}\s+\d{2}:\d{2}(?::\d{2})?(?:\s+GMT)?\b/gi, " ")
+    .replace(/[ \t]{2,}/g, " ")
     .replace(/[ \t]+\n/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
@@ -117,7 +118,7 @@ function selectContext(messages, maxRecent = CONFIG.recentMessages, maxChars = C
   const charCount = () => selected.reduce((sum, m) => sum + textForAnalysis(m.content).length, 0);
   while (charCount() > maxChars) {
     const removable = selected.findIndex((m, i) =>
-      i >= instructions.length && m !== firstUser && !recent.slice(-2).includes(m)
+      i >= instructions.length && m !== firstUser && !recent.slice(-1).includes(m)
     );
     if (removable < 0) break;
     selected.splice(removable, 1);
