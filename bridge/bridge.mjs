@@ -142,19 +142,43 @@ function addGuidance(messages, guidance) {
   });
   return next;
 }
-function applyTargetDefaults(payload) {
+function applyTargetDefaults(payload, contextLimit = null) {
   payload.stream ??= true;
   payload.keep_alive ??= CONFIG.keepAlive;
   payload.options = { ...CONFIG.targetSampling, ...(payload.options || {}) };
-  payload.options.num_ctx ??= CONFIG.numCtx;
+  const requestedContext = payload.options.num_ctx ?? CONFIG.numCtx;
+  payload.options.num_ctx = contextLimit ? Math.min(requestedContext, contextLimit) : requestedContext;
   if (CONFIG.thinking !== "default") payload.think = CONFIG.thinking === "on";
   return payload;
+}
+async function getModelContextLimit(model) {
+  if (typeof model !== "string" || !model) return null;
+  const cached = modelContextCache.get(model);
+  if (cached && Date.now() - cached.at < 300000) return cached.limit;
+  try {
+    const response = await retryBeforeResponse(new URL("/api/show", OLLAMA), {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: model })
+    }, 3000, 1);
+    if (!response.ok) return null;
+    const data = await response.json();
+    const values = Object.entries(data.model_info || {})
+      .filter(([key, value]) => /context_length$/i.test(key) && Number.isFinite(Number(value)))
+      .map(([, value]) => Number(value));
+    const limit = values.length ? Math.max(...values) : null;
+    modelContextCache.set(model, { at: Date.now(), limit });
+    return limit;
+  } catch {
+    return null;
+  }
 }
 function cacheKey(messages, profile) {
   return createHash("sha256").update(JSON.stringify({ messages: selectContext(messages), profile, adapter: CONFIG.adapter })).digest("hex");
 }
 
 const analysisCache = new Map();
+const modelContextCache = new Map();
 const metrics = {
   startedAt: Date.now(), requests: 0, failures: 0, optimizerCalls: 0,
   optimizerCacheHits: 0, optimizerSkipped: 0, totalLatencyMs: 0,
@@ -175,7 +199,8 @@ async function retryBeforeResponse(url, options, timeoutMs, attempts = 2) {
     clientRequest?.once("aborted", onAbort);
     externalSignal?.addEventListener("abort", onExternalAbort, { once: true });
     try {
-      const response = await fetch(url, { ...fetchOptions, signal: controller.signal });
+      const combinedSignal = externalSignal ? AbortSignal.any([controller.signal, externalSignal]) : controller.signal;
+      const response = await fetch(url, { ...fetchOptions, signal: combinedSignal });
       if ([502, 503, 504].includes(response.status) && attempt < attempts - 1) {
         await response.body?.cancel();
         throw new Error("Temporary Ollama HTTP " + response.status);
@@ -493,7 +518,8 @@ async function handle(req, res) {
 
       if (!Array.isArray(payload.messages)) return send(res, 400, { error: "messages must be an array", request_id: requestId });
       applyContextManagement(payload);
-      applyTargetDefaults(payload);
+      const contextLimit = await getModelContextLimit(payload.model);
+      applyTargetDefaults(payload, contextLimit);
 
       const optimize = shouldOptimize(payload, req.headers);
       const shortPrompt = lastUserText(payload.messages).trim().length < 80;
