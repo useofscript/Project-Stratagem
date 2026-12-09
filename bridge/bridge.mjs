@@ -16,7 +16,7 @@ const CONFIG = {
   numCtx: numberEnv("OLLAMA_NUM_CTX", 8192, 512, 1048576),
   keepAlive: process.env.OLLAMA_KEEP_ALIVE || "10m",
   recentMessages: numberEnv("STRATAGEM_MAX_RECENT_MESSAGES", 24, 2, 200),
-  maxContextChars: numberEnv("STRATAGEM_MAX_CONTEXT_CHARS", 60000, 1000, 2000000),
+  maxContextChars: numberEnv("STRATAGEM_MAX_CONTEXT_CHARS", 24000, 1000, 2000000),
   optimizerTimeoutMs: numberEnv("STRATAGEM_OPTIMIZER_TIMEOUT_MS", 15000, 1000, 120000),
   requestTimeoutMs: numberEnv("OLLAMA_REQUEST_TIMEOUT_MS", 600000, 1000, 3600000),
   adapter: ["none", "html"].includes(process.env.STRATAGEM_CONTENT_ADAPTER) ? process.env.STRATAGEM_CONTENT_ADAPTER : "none",
@@ -600,9 +600,12 @@ async function handle(req, res) {
       catch { return send(res, 400, { error: "Invalid JSON", request_id: requestId }); }
 
       if (!Array.isArray(payload.messages)) return send(res, 400, { error: "messages must be an array", request_id: requestId });
-      applyContextManagement(payload);
       const contextLimit = await getModelContextLimit(payload.model);
       applyTargetDefaults(payload, contextLimit);
+      // Approximate three characters per token to keep the retained history below
+      // the configured context window, leaving room for message framing and output.
+      const contextCharBudget = Math.min(CONFIG.maxContextChars, payload.options.num_ctx * 3);
+      applyContextManagement(payload, CONFIG.manageContext, CONFIG.recentMessages, contextCharBudget);
 
       const optimize = shouldOptimize(payload, req.headers);
       const shortPrompt = lastUserText(payload.messages).trim().length < 80;
