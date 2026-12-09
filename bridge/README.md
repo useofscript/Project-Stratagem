@@ -38,7 +38,7 @@ The OpenAI-compatible target request fills only the supported \`temperature\` an
 
 When context management is enabled (the default), the bridge preserves every system/developer message in its original position and the first user message, then retains the most recent configured messages. Assistant tool-call messages are retained with all corresponding tool results, including multi-tool calls. If the approximate character budget is exceeded, it drops complete older messages before the newest turn; it never slices a message in half. The target-history budget is capped at roughly three characters per requested context token and is also used for optimizer analysis. This is a conservative character-based estimate, not a tokenizer. Set `STRATAGEM_MANAGE_CONTEXT=false` to forward the full target history.
 
-\`num_ctx\` is a requested Ollama runtime option, not proof of the model's actual supported context length. Check each model with \`ollama show MODEL\`; some model families and quantizations have different limits.
+The target context budget controls only which history the bridge retains; it does not set Ollama's runtime context. The OpenAI-compatible endpoint does not expose per-request \`num_ctx\` or \`keep_alive\`. To raise the actual target context, configure \`OLLAMA_CONTEXT_LENGTH\` in the Ollama server environment or create a Modelfile with \`PARAMETER num_ctx\`. The bridge reads the model's reported architecture limit to avoid budgeting history beyond that maximum.
 
 ## Runtime controls
 
@@ -46,7 +46,7 @@ All routes require \`X-Bridge-Token\`.
 
 - \`GET /health\`: live Ollama availability without exposing internal URLs or model names.
 - \`GET /intelligence/config\`: current non-secret runtime settings.
-- \`POST /intelligence/config\`: change supported settings without restarting. Optimizer model changes are accepted only if the model is present in Ollama's model list. Example body: \`{"optimizer_model":"qwen3.5:9b","profile":"roleplay","fast_mode":false,"num_ctx":8192,"optimizer_num_ctx":8192}\`.
+- \`POST /intelligence/config\`: change supported settings without restarting. Optimizer model changes are accepted only if the model is present in Ollama's model list. Example body: \`{"optimizer_model":"qwen3.5:9b","profile":"roleplay","fast_mode":false,"target_context_budget":8192,"optimizer_num_ctx":8192}\`.
 - \`GET /intelligence/metrics\`: aggregate request counts, latency, time-to-first-byte, optimizer cache use, and circuit-breaker state. No prompts or tokens are logged.
 - \`POST /intelligence/preview\`: classify and preview supplemental guidance.
 
