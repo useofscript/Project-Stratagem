@@ -143,7 +143,10 @@ function isLocalAsrUrl(value) {
   }
 }
 async function transcribeAudio(audio) {
-  if (!CONFIG.asrUrl || !isLocalAsrUrl(CONFIG.asrUrl)) return null;
+  if (!CONFIG.asrUrl) return null;
+  if (!isLocalAsrUrl(CONFIG.asrUrl)) {
+    throw Object.assign(new Error("STRATAGEM_ASR_URL must point to localhost, 127.0.0.1, or ::1."), { statusCode: 400 });
+  }
   const endpoint = new URL("/v1/audio/transcriptions", CONFIG.asrUrl);
   const form = new FormData();
   const mime = audio.format === "mp3" || audio.format === "mpeg" || audio.format === "mpga"
@@ -185,7 +188,8 @@ async function transcribeMessageAudio(messages, transcriber = transcribeAudio, e
       let transcript;
       try {
         transcript = await transcriber(audio);
-      } catch {
+      } catch (error) {
+        if (error.statusCode) throw error;
         throw Object.assign(new Error("Local audio transcription service is unavailable."), { statusCode: 503 });
       }
       if (!transcript) {
