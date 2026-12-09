@@ -102,6 +102,12 @@ function normalizeText(text, adapter = CONFIG.adapter) {
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 }
+function decodeBase64Data(value) {
+  if (typeof value !== "string" || !/^[A-Za-z0-9+/]+={0,2}$/.test(value)) return null;
+  const bytes = Buffer.from(value, "base64");
+  if (!bytes.length || bytes.toString("base64").replace(/=+$/, "") !== value.replace(/=+$/, "")) return null;
+  return bytes;
+}
 function imageDataFromPart(part) {
   const candidate = part?.type === "image_url"
     ? (typeof part.image_url === "string" ? part.image_url : part.image_url?.url)
@@ -112,8 +118,8 @@ function imageDataFromPart(part) {
   const match = candidate.match(/^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=\r\n]+)$/i);
   if (!match) return null;
   const data = match[2].replace(/\s/g, "");
-  const bytes = Buffer.from(data, "base64");
-  if (!bytes.length || bytes.length > 5 * 1024 * 1024) return null;
+  const bytes = decodeBase64Data(data);
+  if (!bytes || bytes.length > 5 * 1024 * 1024) return null;
   return { mime: match[1].toLowerCase(), data: bytes.toString("base64"), bytes: bytes.length };
 }
 function audioDataFromPart(part) {
@@ -122,8 +128,8 @@ function audioDataFromPart(part) {
   const data = typeof input.data === "string" ? input.data : null;
   const format = typeof input.format === "string" ? input.format.toLowerCase() : "wav";
   if (!data || !/^(wav|mp3|m4a|webm|mp4|mpeg|mpga)$/.test(format)) return null;
-  const bytes = Buffer.from(data, "base64");
-  if (!bytes.length || bytes.length > 10 * 1024 * 1024) return null;
+  const bytes = decodeBase64Data(data);
+  if (!bytes || bytes.length > 10 * 1024 * 1024) return null;
   return { data: bytes, format, bytes: bytes.length };
 }
 function isLocalAsrUrl(value) {
