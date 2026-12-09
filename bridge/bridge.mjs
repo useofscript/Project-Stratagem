@@ -342,15 +342,6 @@ function shouldOptimize(payload, headers) {
   return headerEnabled && CONFIG.optimize && !CONFIG.fastMode && !bypass &&
     Array.isArray(payload.messages) && payload.messages.length > 0;
 }
-function normalizeMessageContent(content) {
-  if (typeof content === "string") return normalizeText(content);
-  if (Array.isArray(content)) return content.map(part =>
-    part && typeof part === "object" && part.type === "text" && typeof part.text === "string"
-      ? { ...part, text: normalizeText(part.text) }
-      : part
-  );
-  return content;
-}
 // Context selection is intentionally limited to optimizer analysis. The target model
 // receives the client's complete message history, including tool and multimodal turns.
 function sseError(res, message) {
