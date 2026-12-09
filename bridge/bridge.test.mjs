@@ -41,13 +41,13 @@ test("HTML adapter removes tags but retains text and line breaks", () => {
   assert.equal(normalizeText("**markdown**", "none"), "**markdown**");
 });
 
-test("multimodal analysis keeps text and replaces non-text parts with safe markers", () => {
+test("text-only analysis marks multimodal inputs without exposing payloads", () => {
   const text = textForAnalysis([
     { type: "text", text: "Describe this" },
     { type: "image_url", image_url: { url: "data:image/png;base64,secret" } }
   ]);
   assert.match(text, /Describe this/);
-  assert.match(text, /\[image omitted/);
+  assert.match(text, /\[image attached or unavailable\]/);
   assert.doesNotMatch(text, /base64/);
 });
 
