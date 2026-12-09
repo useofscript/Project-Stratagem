@@ -402,6 +402,20 @@ function sseError(res, message) {
   res.write("data: " + JSON.stringify({ error: { message, type: "upstream_error" } }) + "\n\n");
   res.end();
 }
+function waitForDrainOrClose(res) {
+  if (res.destroyed || res.writableEnded) return Promise.resolve(false);
+  return new Promise(resolve => {
+    const finish = writable => {
+      res.off("drain", onDrain);
+      res.off("close", onClose);
+      resolve(writable);
+    };
+    const onDrain = () => finish(true);
+    const onClose = () => finish(false);
+    res.once("drain", onDrain);
+    res.once("close", onClose);
+  });
+}
 function upstreamUrl(requestTarget, base = OLLAMA) {
   // Never let an absolute-form request URL replace the configured Ollama origin.
   const requestUrl = new URL(requestTarget, "http://127.0.0.1");
@@ -485,7 +499,7 @@ async function proxy(req, res, body, requestId, startedAt) {
         }
       }
       if (!res.write(Buffer.from(value))) {
-        await new Promise(resolve => res.once("drain", resolve));
+        if (!(await waitForDrainOrClose(res))) return;
       }
     }
     res.end();
@@ -683,5 +697,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
 
 export {
   addGuidance, applyTargetDefaults, applyContextManagement, detect, normalizeText,
-  selectContext, textForAnalysis, validProfile, shouldOptimize, upstreamUrl, createRateLimiter
+  selectContext, textForAnalysis, validProfile, shouldOptimize, upstreamUrl, createRateLimiter,
+  waitForDrainOrClose
 };
