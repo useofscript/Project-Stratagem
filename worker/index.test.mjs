@@ -62,3 +62,63 @@ test("unauthorized requests are rejected", async () => {
   });
   assert.equal(response.status, 401);
 });
+
+
+test("authenticated proxy strips client credentials and injects only the bridge token", async () => {
+  const originalFetch = globalThis.fetch;
+  let captured;
+  globalThis.fetch = async (url, options) => {
+    captured = { url: String(url), headers: options.headers };
+    return new Response("proxied", { status: 200, headers: { "content-type": "text/plain", "set-cookie": "must-not-leak" } });
+  };
+  try {
+    const response = await gateway.fetch(new Request("https://gateway.example/v1/models", {
+      headers: {
+        Authorization: "Bearer " + key,
+        Origin: "https://clank.world",
+        "X-Bridge-Token": "attacker-controlled",
+        Cookie: "session=private"
+      }
+    }), {
+      API_KEY: key,
+      BRIDGE_TOKEN: "bridge-secret",
+      BRIDGE_URL: "https://bridge.example",
+      RATE_LIMITER: { limit: async () => ({ success: true }) }
+    });
+    assert.equal(response.status, 200);
+    assert.equal(await response.text(), "proxied");
+    assert.equal(captured.url, "https://bridge.example/v1/models");
+    assert.equal(captured.headers.get("authorization"), null);
+    assert.equal(captured.headers.get("cookie"), null);
+    assert.equal(captured.headers.get("x-bridge-token"), "bridge-secret");
+    assert.equal(response.headers.get("set-cookie"), null);
+    assert.equal(response.headers.get("Access-Control-Allow-Origin"), "https://clank.world");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("Cloudflare rate-limit bindings reject requests when the key quota is exhausted", async () => {
+  const response = await gateway.fetch(new Request("https://gateway.example/v1/models", {
+    headers: { Authorization: "Bearer " + key }
+  }), {
+    API_KEY: key,
+    BRIDGE_TOKEN: "bridge-secret",
+    BRIDGE_URL: "https://bridge.example",
+    RATE_LIMITER: { limit: async () => ({ success: false }) }
+  });
+  assert.equal(response.status, 429);
+});
+
+test("preflight is allowed only for a supported API route and an allowed origin", async () => {
+  const allowed = await gateway.fetch(new Request("https://gateway.example/v1/chat/completions", {
+    method: "OPTIONS",
+    headers: { Origin: "https://clank.world" }
+  }), {});
+  const unknown = await gateway.fetch(new Request("https://gateway.example/admin", {
+    method: "OPTIONS",
+    headers: { Origin: "https://clank.world" }
+  }), {});
+  assert.equal(allowed.status, 204);
+  assert.equal(unknown.status, 404);
+});
