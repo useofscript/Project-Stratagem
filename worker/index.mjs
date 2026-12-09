@@ -103,18 +103,23 @@ function errorResponse(message, status, headers) {
   return json({ error: { message, type: status === 401 ? "authentication_error" : "gateway_error" } }, status, headers);
 }
 
-async function applyRateLimit(env, key, fallbackState) {
-  if (env.RATE_LIMITER && typeof env.RATE_LIMITER.limit === "function") {
-    const result = await env.RATE_LIMITER.limit({ key });
+async function applyRateLimit(binding, key, fallbackState, limit = 60) {
+  if (binding && typeof binding.limit === "function") {
+    const result = await binding.limit({ key });
     return result.success === true;
   }
   const now = Date.now();
+  if (fallbackState.size > 10000) {
+    for (const [entry, value] of fallbackState) {
+      if (now - value.startedAt >= 60000) fallbackState.delete(entry);
+    }
+  }
   const previous = fallbackState.get(key);
   if (!previous || now - previous.startedAt >= 60000) {
     fallbackState.set(key, { startedAt: now, count: 1 });
     return true;
   }
-  if (previous.count >= 60) return false;
+  if (previous.count >= limit) return false;
   previous.count++;
   return true;
 }
@@ -188,6 +193,7 @@ export default {
     }
 
     if (request.method === "OPTIONS") {
+      if (!ALLOWED_ROUTES.has(url.pathname)) return errorResponse("Not found", 404, cors);
       return new Response(null, { status: 204, headers: cors });
     }
 
@@ -196,18 +202,18 @@ export default {
     }
 
     const auth = request.headers.get("Authorization") || "";
-    const expected = typeof env.API_KEY === "string" && env.API_KEY.length >= 32
+    const expected = typeof env.API_KEY === "string" && env.API_KEY.length > 0
       ? "Bearer " + env.API_KEY
       : "";
     if (!expected || !constantTimeEqual(auth, expected)) {
       const ip = request.headers.get("CF-Connecting-IP") || "unknown";
-      const allowed = await applyRateLimit(env, "auth:" + ip, fallbackRateState);
+      const allowed = await applyRateLimit(env.AUTH_FAILURE_LIMITER, "auth:" + ip, fallbackRateState, 20);
       if (!allowed) return errorResponse("Too many authentication failures.", 429, cors);
       return errorResponse("Unauthorized", 401, cors);
     }
 
     const apiKeyHash = await digestKey(env.API_KEY);
-    const allowed = await applyRateLimit(env, "api:" + apiKeyHash, fallbackRateState);
+    const allowed = await applyRateLimit(env.RATE_LIMITER, "api:" + apiKeyHash, fallbackRateState, 60);
     if (!allowed) return errorResponse("Rate limit exceeded.", 429, cors);
 
     return proxy(request, env, cors);
