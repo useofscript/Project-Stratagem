@@ -51,9 +51,7 @@ function constantTimeEqual(actual, expected) {
 function isValidBridgeUrl(value) {
   try {
     const url = new URL(value);
-    const localHttp = url.protocol === "http:" &&
-      ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
-    return (url.protocol === "https:" || localHttp) &&
+    return url.protocol === "https:" &&
       !url.username && !url.password && !url.search && !url.hash &&
       (url.pathname === "/" || url.pathname === "");
   } catch {
@@ -174,7 +172,8 @@ async function proxy(request, env, cors) {
     if (value) responseHeaders.set(name, value);
   }
   responseHeaders.set("cache-control", "no-store");
-  return new Response(upstream.body, {
+  const responseBody = [204, 205, 304].includes(upstream.status) ? null : upstream.body;
+  return new Response(responseBody, {
     status: upstream.status,
     statusText: upstream.statusText,
     headers: responseHeaders
