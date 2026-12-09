@@ -623,6 +623,45 @@ impl StratagemApp {
         );
     }
 
+    fn install_bundled_bridge(&mut self) {
+        let script = PathBuf::from(self.settings.bridge_path.trim());
+        if script.as_os_str().is_empty() {
+            self.saved_message = "Set the bridge.mjs path in Settings first.".to_owned();
+            return;
+        }
+        let Some(parent) = script.parent() else {
+            self.saved_message = "The configured bridge path has no parent directory.".to_owned();
+            return;
+        };
+        if let Err(error) = fs::create_dir_all(parent) {
+            self.saved_message = format!("Could not create bridge directory: {error}");
+            return;
+        }
+        if script.exists() {
+            let mut backup = script.with_extension("mjs.backup");
+            let mut suffix = 1;
+            while backup.exists() {
+                backup = script.with_extension(format!("mjs.backup.{suffix}"));
+                suffix += 1;
+            }
+            if let Err(error) = fs::copy(&script, &backup) {
+                self.saved_message = format!("Could not back up existing bridge: {error}");
+                return;
+            }
+            self.log(format!("Backed up existing bridge to {}.", backup.display()));
+        }
+        match fs::write(&script, include_str!("../bridge/bridge.mjs")) {
+            Ok(()) => {
+                self.saved_message = "Bundled Stratagem Intelligence bridge installed. Restart the bridge to apply it.".to_owned();
+                self.log(format!("Installed bundled Intelligence bridge at {}.", script.display()));
+            }
+            Err(error) => {
+                self.saved_message = format!("Could not install bundled bridge: {error}");
+                self.log(&self.saved_message);
+            }
+        }
+    }
+
     fn run_prompt_preview(&mut self) {
         let prompt = self.prompt_preview.trim().to_owned();
         if prompt.is_empty() {
@@ -1176,6 +1215,7 @@ foreach ($ownerPid in $owners) {
                 ui.add_space(10.0);
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("Save settings").clicked() { self.save_settings(); }
+                    if ui.button("Install bundled bridge (backup existing)").clicked() { self.install_bundled_bridge(); }
                     if ui.button("Restart bridge to apply").clicked() { self.restart_bridge(); }
                 });
                 ui.label(RichText::new("Changes take effect when the bridge is started or restarted.").color(AMBER).size(11.0));
