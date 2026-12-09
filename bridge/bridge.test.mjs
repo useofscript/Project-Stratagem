@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  addGuidance, applyTargetDefaults, detect, normalizeText,
+  addGuidance, applyTargetDefaults, applyContextManagement, detect, normalizeText,
   selectContext, textForAnalysis, upstreamUrl, createRateLimiter
 } from "./bridge.mjs";
 
@@ -85,7 +85,7 @@ test("history selection retains tool messages in the recent window", () => {
 });
 
 
-test("target request keeps the complete original conversation history", () => {
+test("target context management keeps instructions, first user turn, and recent history", () => {
   const messages = [
     { role: "system", content: "Character card" },
     { role: "user", content: "Opening scene" },
@@ -94,11 +94,25 @@ test("target request keeps the complete original conversation history", () => {
       content: "Turn " + index
     }))
   ];
-  const original = structuredClone(messages);
   const payload = { model: "local-model", messages };
-  applyTargetDefaults(payload);
-  assert.deepEqual(payload.messages, original);
-  assert.equal(payload.messages.length, 42);
+  applyContextManagement(payload, true, 4, 10000);
+  assert.equal(payload.messages[0].content, "Character card");
+  assert.ok(payload.messages.some(message => message.content === "Opening scene"));
+  assert.ok(payload.messages.some(message => message.content === "Turn 39"));
+  assert.ok(!payload.messages.some(message => message.content === "Turn 0"));
+  assert.ok(!payload.messages.some(message => message.content === "Turn 20"));
+});
+
+test("target context management can be disabled without changing the request", () => {
+  const messages = [
+    { role: "system", content: "Instructions" },
+    { role: "user", content: "First" },
+    ...Array.from({ length: 10 }, (_, index) => ({ role: "assistant", content: "Turn " + index }))
+  ];
+  const payload = { messages };
+  applyContextManagement(payload, false, 2, 10000);
+  assert.equal(payload.messages, messages);
+  assert.equal(payload.messages.length, 12);
 });
 
 test("target generation rejects malformed options instead of spreading them", () => {
