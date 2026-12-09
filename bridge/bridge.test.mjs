@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   addGuidance, applyTargetDefaults, detect, normalizeText,
-  selectContext, textForAnalysis, upstreamUrl
+  selectContext, textForAnalysis, upstreamUrl, createRateLimiter
 } from "./bridge.mjs";
 
 test("context selection preserves system instructions and first user turn", () => {
@@ -139,4 +139,15 @@ test("optimizer context selection ignores malformed entries without mutating cal
     "Valid user message"
   ]);
   assert.deepEqual(messages, original);
+});
+
+
+test("authenticated request rate limiter resets after its window", () => {
+  let now = 1000;
+  const allow = createRateLimiter(2, 60000, () => now);
+  assert.equal(allow(), true);
+  assert.equal(allow(), true);
+  assert.equal(allow(), false);
+  now += 60000;
+  assert.equal(allow(), true);
 });
