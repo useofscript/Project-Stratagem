@@ -107,7 +107,7 @@ function textForAnalysis(content) {
 function selectContext(messages, maxRecent = CONFIG.recentMessages, maxChars = CONFIG.maxContextChars) {
   if (!Array.isArray(messages)) return [];
   const instructions = messages.filter(m => ["system", "developer"].includes(m?.role));
-  const conversation = messages.filter(m => ["user", "assistant"].includes(m?.role));
+  const conversation = messages.filter(m => !["system", "developer"].includes(m?.role));
   const firstUser = conversation.find(m => m.role === "user");
   const recent = conversation.slice(-maxRecent);
   const selected = [...instructions];
@@ -182,9 +182,12 @@ const modelContextCache = new Map();
 const metrics = {
   startedAt: Date.now(), requests: 0, failures: 0, optimizerCalls: 0,
   optimizerCacheHits: 0, optimizerSkipped: 0, totalLatencyMs: 0,
-  totalFirstTokenMs: 0, firstTokenSamples: 0
+  totalFirstTokenMs: 0, firstTokenSamples: 0,
+  promptTokens: 0, completionTokens: 0, usageSamples: 0
 };
 const breaker = { failures: 0, openUntil: 0, probeActive: false };
+const MAX_CONCURRENT_REQUESTS = numberEnv("BRIDGE_MAX_CONCURRENT_REQUESTS", 8, 1, 128);
+let activeRequests = 0;
 let modelListCache = { at: 0, names: [] };
 let healthCache = { at: 0, ok: false };
 
@@ -392,6 +395,7 @@ async function proxy(req, res, body, requestId, startedAt) {
 
   const reader = upstream.body.getReader();
   let firstChunk = true;
+  let sseUsageBuffer = "";
   try {
     while (true) {
       const { value, done } = await reader.read();
@@ -401,6 +405,24 @@ async function proxy(req, res, body, requestId, startedAt) {
         const firstTokenMs = Math.round(performance.now() - startedAt);
         metrics.totalFirstTokenMs += firstTokenMs;
         metrics.firstTokenSamples++;
+      }
+      if (contentType.includes("text/event-stream")) {
+        sseUsageBuffer += Buffer.from(value).toString("utf8");
+        const lines = sseUsageBuffer.split("\n");
+        sseUsageBuffer = lines.pop() || "";
+        for (const line of lines) {
+          if (!line.startsWith("data:")) continue;
+          const data = line.slice(5).trim();
+          if (!data || data === "[DONE]") continue;
+          try {
+            const usage = JSON.parse(data).usage;
+            if (usage) {
+              metrics.promptTokens += Number(usage.prompt_tokens || 0);
+              metrics.completionTokens += Number(usage.completion_tokens || 0);
+              metrics.usageSamples++;
+            }
+          } catch { /* Partial or non-JSON SSE events are ignored for metrics. */ }
+        }
       }
       if (!res.write(Buffer.from(value))) {
         await new Promise(resolve => res.once("drain", resolve));
@@ -500,7 +522,12 @@ async function handle(req, res) {
       return send(res, 200, {
         ...metrics,
         average_latency_ms: metrics.requests ? Math.round(metrics.totalLatencyMs / metrics.requests) : 0,
-        average_time_to_first_token_ms: metrics.firstTokenSamples ? Math.round(metrics.totalFirstTokenMs / metrics.firstTokenSamples) : 0,
+        average_time_to_first_chunk_ms: metrics.firstTokenSamples ? Math.round(metrics.totalFirstTokenMs / metrics.firstTokenSamples) : 0,
+        prompt_tokens: metrics.promptTokens,
+        completion_tokens: metrics.completionTokens,
+        usage_samples: metrics.usageSamples,
+        active_requests: activeRequests,
+        max_concurrent_requests: MAX_CONCURRENT_REQUESTS,
         optimizer_circuit_open: breaker.openUntil > Date.now(),
         optimizer_cache_entries: analysisCache.size
       });
@@ -557,10 +584,16 @@ async function handle(req, res) {
 }
 
 const server = http.createServer((req, res) => {
+  if (activeRequests >= MAX_CONCURRENT_REQUESTS) {
+    return send(res, 429, { error: "Bridge is at its concurrent request limit" });
+  }
+  activeRequests++;
   handle(req, res).catch(error => {
     console.error("[Stratagem] Unhandled request failure:", error.message);
     if (!res.headersSent) send(res, 500, { error: "Internal bridge error" });
     else if (!res.writableEnded) res.end();
+  }).finally(() => {
+    activeRequests = Math.max(0, activeRequests - 1);
   });
 });
 server.headersTimeout = 30000;
