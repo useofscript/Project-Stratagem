@@ -199,3 +199,22 @@ test("context selection keeps all results for a retained multi-tool call", () =>
   assert.ok(selected.some(message => message.tool_call_id === "call-b"));
   assert.ok(selected.some(message => message.tool_calls?.length === 2));
 });
+
+
+test("context selection preserves the original order of late system and developer messages", () => {
+  const messages = [
+    { role: "system", content: "initial system" },
+    { role: "user", content: "first user" },
+    { role: "assistant", content: "old middle turn" },
+    { role: "developer", content: "later developer instruction" },
+    { role: "assistant", content: "recent turn" },
+    { role: "user", content: "latest user turn" }
+  ];
+  const selected = selectContext(messages, 1, 10000);
+  assert.deepEqual(selected.map(message => message.content), [
+    "initial system",
+    "first user",
+    "later developer instruction",
+    "latest user turn"
+  ]);
+});
