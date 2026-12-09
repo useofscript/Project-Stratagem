@@ -2,7 +2,7 @@
 
 **Current release line: 0.4.0 · Intelligence Edition**
 
-Stratagem includes an optional local prompt-intelligence layer. The desktop app configures the bridge optimizer, model, and request profile, and provides a local prompt inspector. The optimizer uses Ollama locally, adds only supplemental guidance, and falls back to unchanged passthrough if analysis is unavailable. The target model and its generation settings remain controlled by the client.
+Stratagem includes an optional local prompt-intelligence layer. The desktop app configures the bridge optimizer, model, and request profile, and provides a local prompt inspector. The optimizer uses Ollama locally and adds only supplemental guidance. If analysis is unavailable, generation continues without that guidance; configured target context management and generation defaults still apply. Client-supplied generation settings take precedence.
 
 Project Stratagem is a native Windows desktop control panel for the local Ollama gateway stack. The interface and process manager are written in Rust and rendered with eframe/egui. It is a real desktop executable, not a browser-based dashboard or a Python wrapper.
 
@@ -39,7 +39,7 @@ Profiles:
 - `creative`: prioritize the requested voice, format, and creative constraints.
 - `general`: avoid a specialized task profile.
 
-Prompt analysis is sent only to the configured local Ollama endpoint. The bridge adds only supplemental guidance; it does not rewrite or remove original messages or generation parameters. If analysis is unavailable, the original request is forwarded. The authenticated local `/intelligence/preview` endpoint is used by the desktop Prompt Inspector.
+Prompt analysis is sent only to the configured local Ollama endpoint. The bridge does not rewrite retained message content or client-supplied generation parameters. By default, it removes older middle turns when applying bounded target context selection; set `STRATAGEM_MANAGE_CONTEXT=false` to forward the full target history. If optimizer analysis is unavailable, generation continues without supplemental guidance while the configured context and target defaults remain active. The authenticated local `/intelligence/preview` endpoint is used by the desktop Prompt Inspector.
 
 ## Bridge reliability, context, and tuning
 
