@@ -4,7 +4,8 @@ import { EventEmitter } from "node:events";
 import {
   addGuidance, applyTargetDefaults, applyContextManagement, detect, normalizeText,
   selectContext, textForAnalysis, upstreamUrl, createRateLimiter, waitForDrainOrClose,
-  imageDataFromPart, audioDataFromPart, isLocalAsrUrl, buildMultimodalAnalysis, transcribeMessageAudio
+  imageDataFromPart, audioDataFromPart, isLocalAsrUrl, buildMultimodalAnalysis, transcribeMessageAudio,
+  publicConfig
 } from "./bridge.mjs";
 
 test("context selection preserves system instructions and first user turn", () => {
@@ -342,4 +343,30 @@ test("audio requests report a service error when configured local ASR is unavail
     () => transcribeMessageAudio(messages, async () => { throw new Error("connection refused"); }, true),
     error => error.statusCode === 503 && /transcription service is unavailable/.test(error.message)
   );
+});
+
+
+test("public Intelligence configuration never exposes local ASR credentials or endpoint details", () => {
+  const config = {
+    optimize: true,
+    optimizerModel: "qwen3.5:9b",
+    profile: "auto",
+    fastMode: false,
+    manageContext: true,
+    targetContextBudget: 8192,
+    optimizerNumCtx: 8192,
+    keepAlive: "10m",
+    recentMessages: 24,
+    maxContextChars: 24000,
+    adapter: "none",
+    thinking: "default",
+    visionAnalysis: true,
+    asrUrl: "http://127.0.0.1:9000",
+    asrToken: "must-never-be-returned"
+  };
+  const result = publicConfig(config);
+  assert.equal(result.audio_transcription, true);
+  assert.equal("asrToken" in result, false);
+  assert.equal("asrUrl" in result, false);
+  assert.equal(JSON.stringify(result).includes("must-never-be-returned"), false);
 });
