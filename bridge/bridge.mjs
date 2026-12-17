@@ -132,6 +132,25 @@ function audioDataFromPart(part) {
   if (!bytes || bytes.length > 10 * 1024 * 1024) return null;
   return { data: bytes, format, bytes: bytes.length };
 }
+function publicConfig(config = CONFIG) {
+  return {
+    optimize: config.optimize,
+    optimizer_model: config.optimizerModel,
+    profile: config.profile,
+    fast_mode: config.fastMode,
+    manage_context: config.manageContext,
+    target_context_budget: config.targetContextBudget,
+    optimizer_num_ctx: config.optimizerNumCtx,
+    keep_alive: config.keepAlive,
+    recent_messages: config.recentMessages,
+    max_context_chars: config.maxContextChars,
+    adapter: config.adapter,
+    thinking: config.thinking,
+    vision_analysis: config.visionAnalysis,
+    audio_transcription: Boolean(config.asrUrl && isLocalAsrUrl(config.asrUrl))
+  };
+}
+
 function isLocalAsrUrl(value) {
   try {
     const url = new URL(value);
@@ -727,15 +746,7 @@ async function handle(req, res) {
     }
 
     if (path === "/intelligence/config" && req.method === "GET") {
-      return send(res, 200, {
-        optimize: CONFIG.optimize, optimizer_model: CONFIG.optimizerModel, profile: CONFIG.profile,
-        fast_mode: CONFIG.fastMode, manage_context: CONFIG.manageContext,
-        target_context_budget: CONFIG.targetContextBudget,
-        optimizer_num_ctx: CONFIG.optimizerNumCtx, keep_alive: CONFIG.keepAlive,
-        recent_messages: CONFIG.recentMessages, max_context_chars: CONFIG.maxContextChars,
-        adapter: CONFIG.adapter, thinking: CONFIG.thinking,
-        vision_analysis: CONFIG.visionAnalysis, audio_transcription: Boolean(CONFIG.asrUrl && isLocalAsrUrl(CONFIG.asrUrl))
-      });
+      return send(res, 200, publicConfig());
     }
     if (path === "/intelligence/config" && req.method === "POST") {
       let patch;
@@ -786,7 +797,7 @@ async function handle(req, res) {
         ...(patch.vision_analysis !== undefined ? { visionAnalysis: patch.vision_analysis } : {})
       });
       analysisCache.clear();
-      return send(res, 200, { updated: true, config: CONFIG });
+      return send(res, 200, { updated: true, config: publicConfig() });
     }
     if (path === "/intelligence/metrics" && req.method === "GET") {
       return send(res, 200, {
@@ -896,5 +907,5 @@ export {
   addGuidance, applyTargetDefaults, applyContextManagement, detect, normalizeText,
   selectContext, textForAnalysis, validProfile, shouldOptimize, upstreamUrl, createRateLimiter,
   waitForDrainOrClose, imageDataFromPart, audioDataFromPart, isLocalAsrUrl,
-  buildMultimodalAnalysis, transcribeMessageAudio
+  buildMultimodalAnalysis, transcribeMessageAudio, publicConfig
 };
