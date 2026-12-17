@@ -32,11 +32,30 @@ test("context selection removes whole middle messages rather than truncating the
   assert.deepEqual(selected.map(m => m.content), ["system", "first", "recent"]);
 });
 
-test("roleplay and coding profiles are detected", () => {
-  assert.equal(detect([{ role: "system", content: "Character card for roleplay {{char}}" }]), "roleplay");
-  assert.equal(detect([{ role: "user", content: "Help debug this Rust stack trace" }]), "coding");
+test("profile detection uses the latest user request instead of stale conversation topics", () => {
+  assert.equal(detect([
+    { role: "user", content: "Help debug this Rust stack trace" },
+    { role: "assistant", content: "We can fix the Rust issue." },
+    { role: "user", content: "Write a poem about a lighthouse" }
+  ]), "creative");
+  assert.equal(detect([
+    { role: "user", content: "Let's roleplay a fantasy scene" },
+    { role: "assistant", content: "The scene begins." },
+    { role: "user", content: "Help debug this TypeScript error" }
+  ]), "coding");
 });
 
+test("persistent character-card instructions keep the roleplay profile", () => {
+  assert.equal(detect([
+    { role: "system", content: "Character card for roleplay {{char}}" },
+    { role: "user", content: "Continue the scene" }
+  ]), "roleplay");
+});
+
+test("profile detection safely handles malformed and empty message arrays", () => {
+  assert.equal(detect(null), "general");
+  assert.equal(detect([null, "invalid", { role: "assistant", content: "Rust and Python" }]), "general");
+});
 test("HTML adapter removes tags but retains text and line breaks", () => {
   assert.equal(normalizeText("<p>Hello <b>world</b></p><script>bad()</script>", "html"), "Hello world");
   assert.equal(normalizeText("**markdown**", "none"), "**markdown**");
