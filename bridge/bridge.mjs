@@ -346,10 +346,27 @@ function applyContextManagement(payload, enabled = CONFIG.manageContext, maxRece
 }
 
 function detect(messages) {
-  const text = messages.map(m => textForAnalysis(m.content)).join("\n").toLowerCase();
-  if (/roleplay|role-play|character card|\{\{user\}\}|\{\{char\}\}/i.test(text)) return "roleplay";
-  if (/coding|debug|typescript|javascript|python|rust|sql|stack trace/i.test(text)) return "coding";
-  if (/story|fiction|poem|screenplay|worldbuilding|creative writing/i.test(text)) return "creative";
+  if (!Array.isArray(messages)) return "general";
+  const valid = messages.filter(message =>
+    message && typeof message === "object" && !Array.isArray(message) &&
+    typeof message.role === "string"
+  );
+  const persistentText = valid
+    .filter(message => ["system", "developer"].includes(message.role))
+    .map(message => textForAnalysis(message.content))
+    .join("\n")
+    .toLowerCase();
+  const latestUser = [...valid].reverse().find(message => message.role === "user");
+  const requestText = latestUser ? textForAnalysis(latestUser.content).toLowerCase() : "";
+
+  // Persistent character-card instructions remain authoritative for roleplay.
+  if (/roleplay|role-play|character card|\\{\\{user\\}\\}|\\{\\{char\\}\\}/i.test(persistentText)) {
+    return "roleplay";
+  }
+  // Classify from the newest user turn, not stale topics in earlier conversation turns.
+  if (/roleplay|role-play|character card|\\{\\{user\\}\\}|\\{\\{char\\}\\}/i.test(requestText)) return "roleplay";
+  if (/coding|debug|typescript|javascript|python|rust|sql|stack trace/i.test(requestText)) return "coding";
+  if (/story|fiction|poem|screenplay|worldbuilding|creative writing/i.test(requestText)) return "creative";
   return "general";
 }
 function addGuidance(messages, guidance) {
