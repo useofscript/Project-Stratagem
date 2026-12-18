@@ -101,19 +101,25 @@ function errorResponse(message, status, headers) {
   return json({ error: { message, type: status === 401 ? "authentication_error" : "gateway_error" } }, status, headers);
 }
 
+const MAX_FALLBACK_RATE_KEYS = 10000;
+const FALLBACK_RATE_WINDOW_MS = 60000;
+
 async function applyRateLimit(binding, key, fallbackState, limit = 60) {
   if (binding && typeof binding.limit === "function") {
     const result = await binding.limit({ key });
     return result.success === true;
   }
   const now = Date.now();
-  if (fallbackState.size > 10000) {
+  if (fallbackState.size >= MAX_FALLBACK_RATE_KEYS) {
     for (const [entry, value] of fallbackState) {
-      if (now - value.startedAt >= 60000) fallbackState.delete(entry);
+      if (now - value.startedAt >= FALLBACK_RATE_WINDOW_MS) fallbackState.delete(entry);
     }
+    // Keep fallback memory bounded under high-cardinality traffic. Existing
+    // clients retain their counters; new keys fail closed until entries expire.
+    if (fallbackState.size >= MAX_FALLBACK_RATE_KEYS && !fallbackState.has(key)) return false;
   }
   const previous = fallbackState.get(key);
-  if (!previous || now - previous.startedAt >= 60000) {
+  if (!previous || now - previous.startedAt >= FALLBACK_RATE_WINDOW_MS) {
     fallbackState.set(key, { startedAt: now, count: 1 });
     return true;
   }
@@ -227,5 +233,7 @@ export {
   isAllowedOrigin,
   isValidBridgeUrl,
   parseOrigins,
-  readLimitedBody
+  readLimitedBody,
+  applyRateLimit,
+  MAX_FALLBACK_RATE_KEYS
 };
