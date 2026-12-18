@@ -943,5 +943,5 @@ export {
   addGuidance, applyTargetDefaults, applyContextManagement, detect, normalizeText,
   selectContext, textForAnalysis, validProfile, shouldOptimize, upstreamUrl, createRateLimiter,
   waitForDrainOrClose, imageDataFromPart, audioDataFromPart, isLocalAsrUrl,
-  buildMultimodalAnalysis, transcribeMessageAudio, publicConfig, modelContextLimit
+  buildMultimodalAnalysis, transcribeMessageAudio, publicConfig, modelContextLimit, retryBeforeResponse
 };
