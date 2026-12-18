@@ -261,6 +261,42 @@ fn find_executable(name: &str) -> String {
     String::new()
 }
 
+const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;
+const LOG_BACKUPS: usize = 3;
+
+/// Rotate a log before appending when it reaches its size budget.
+/// Retains numbered backups alongside the active log.
+fn rotate_log_file(path: &Path, max_bytes: u64, backups: usize) -> std::io::Result<()> {
+    let size = match fs::metadata(path) {
+        Ok(metadata) => metadata.len(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if size < max_bytes || backups == 0 {
+        return Ok(());
+    }
+
+    let extension = path.extension().and_then(|value| value.to_str()).unwrap_or("log");
+    let oldest = path.with_extension(format!("{extension}.{backups}"));
+    match fs::remove_file(&oldest) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+
+    for index in (1..backups).rev() {
+        let from = path.with_extension(format!("{extension}.{index}"));
+        let to = path.with_extension(format!("{extension}.{}", index + 1));
+        match fs::rename(&from, &to) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+
+    fs::rename(path, path.with_extension(format!("{extension}.1")))
+}
+
 fn push_log(logs: &Arc<Mutex<VecDeque<String>>>, log_path: &Path, message: impl AsRef<str>) {
     let line = format!(
         "[{}] {}",
@@ -273,6 +309,7 @@ fn push_log(logs: &Arc<Mutex<VecDeque<String>>>, log_path: &Path, message: impl 
             entries.pop_front();
         }
     }
+    let _ = rotate_log_file(log_path, MAX_LOG_BYTES, LOG_BACKUPS);
     if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(log_path) {
         let _ = writeln!(file, "{line}");
     }
@@ -516,6 +553,7 @@ impl StratagemApp {
         }
 
         let log_file = self.logs_dir.join(format!("{key}.log"));
+        let _ = rotate_log_file(&log_file, MAX_LOG_BYTES, LOG_BACKUPS);
         let stdout = match OpenOptions::new().create(true).append(true).open(&log_file) {
             Ok(file) => file,
             Err(error) => {
@@ -1596,6 +1634,31 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn activity_log_rotation_keeps_a_bounded_number_of_backups() {
+        let directory = env::temp_dir().join(format!("stratagem-log-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("activity.log");
+        fs::write(&path, "first").unwrap();
+
+        rotate_log_file(&path, 4, 2).unwrap();
+        assert!(!path.exists());
+        assert_eq!(fs::read_to_string(directory.join("activity.log.1")).unwrap(), "first");
+
+        fs::write(&path, "second").unwrap();
+        rotate_log_file(&path, 4, 2).unwrap();
+        assert_eq!(fs::read_to_string(directory.join("activity.log.1")).unwrap(), "second");
+        assert_eq!(fs::read_to_string(directory.join("activity.log.2")).unwrap(), "first");
+
+        fs::write(&path, "third").unwrap();
+        rotate_log_file(&path, 4, 2).unwrap();
+        assert_eq!(fs::read_to_string(directory.join("activity.log.1")).unwrap(), "third");
+        assert_eq!(fs::read_to_string(directory.join("activity.log.2")).unwrap(), "second");
+        assert!(!directory.join("activity.log.3").exists());
+
+        fs::remove_dir_all(directory).unwrap();
+    }
 
     #[test]
     fn base_url_strips_pasted_suffixes() {
