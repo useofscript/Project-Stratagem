@@ -208,31 +208,46 @@ fn http_client(seconds: u64) -> Result<reqwest::blocking::Client, String> {
 /// relative `bridge.mjs` (what you get from `cd folder; node bridge.mjs`).
 fn command_line_runs_bridge(command_line: &str, bridge_path: &str) -> bool {
     let norm = |text: &str| text.replace('/', "\\").to_ascii_lowercase();
-    let line = norm(command_line);
+    let line = command_line.trim_start();
+
+    // The bridge is launched as the first argument after node.exe. Only
+    // inspect that argument, never an arbitrary later option or parameter.
+    let executable_end = if line.starts_with('"') {
+        match line[1..].find('"') {
+            Some(end) => end + 2,
+            None => return false,
+        }
+    } else {
+        match line.find(char::is_whitespace) {
+            Some(end) => end,
+            None => return false,
+        }
+    };
+    let arguments = line[executable_end..].trim_start();
+    let script_argument = if arguments.starts_with('"') {
+        match arguments[1..].find('"') {
+            Some(end) => arguments[1..end + 1].to_owned(),
+            None => return false,
+        }
+    } else {
+        match arguments.split_whitespace().next() {
+            Some(argument) => argument.to_owned(),
+            None => return false,
+        }
+    };
+
+    let script = norm(&script_argument);
     let path = norm(bridge_path);
-    let configured_path_is_argument = !path.is_empty()
-        && line.match_indices(&path).any(|(start, matched)| {
-            let end = start + matched.len();
-            let bytes = line.as_bytes();
-            let before = start == 0 || matches!(bytes[start - 1], b' ' | b'\t' | b'"');
-            let after = end == bytes.len() || matches!(bytes[end], b' ' | b'\t' | b'"');
-            before && after
-        });
-    if configured_path_is_argument {
+    if !path.is_empty() && script == path {
         return true;
     }
+
     let file_name = Path::new(&path.replace('\\', "/"))
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    !file_name.is_empty()
-        && line
-            .split_whitespace()
-            .map(|arg| arg.trim_matches('"'))
-            // Only accept the bare script name or an explicitly relative
-            // launch path here. A different absolute path with the same
-            // filename must not be treated as the configured bridge.
-            .any(|arg| arg == file_name || arg == format!(".\\{file_name}"))
+    !file_name.is_empty() &&
+        (script == file_name || script == format!(".\\{file_name}"))
 }
 
 fn default_bridge_path() -> String {
