@@ -375,7 +375,10 @@ fn local_ollama_endpoint(raw: &str) -> Option<(String, u16)> {
     if url.scheme() != "http" || !url.username().is_empty() || url.password().is_some() {
         return None;
     }
-    let host = url.host_str()?.to_owned();
+    // URL host_str() retains brackets around IPv6 literals (for example,
+    // "[::1]"). Strip those delimiters before parsing and before passing the
+    // host to socket APIs; launch() adds brackets back for OLLAMA_HOST.
+    let host = url.host_str()?.trim_start_matches('[').trim_end_matches(']').to_owned();
     let is_loopback = host.eq_ignore_ascii_case("localhost") ||
         host.parse::<IpAddr>().is_ok_and(|address| address.is_loopback());
     if !is_loopback {
