@@ -5,7 +5,7 @@ import {
   addGuidance, applyTargetDefaults, applyContextManagement, detect, normalizeText,
   selectContext, textForAnalysis, upstreamUrl, createRateLimiter, waitForDrainOrClose,
   imageDataFromPart, audioDataFromPart, isLocalAsrUrl, buildMultimodalAnalysis, transcribeMessageAudio,
-  publicConfig, modelContextLimit
+  publicConfig, modelContextLimit, retryBeforeResponse
 } from "./bridge.mjs";
 
 test("context selection preserves system instructions and first user turn", () => {
@@ -371,6 +371,32 @@ test("audio requests report a service error when configured local ASR is unavail
   );
 });
 
+
+test("request deadline remains active while consuming a stalled JSON response body", async () => {
+  const server = (await import("node:http")).createServer((_request, response) => {
+    response.writeHead(200, { "content-type": "application/json" });
+    response.flushHeaders();
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  try {
+    const address = server.address();
+    const response = await retryBeforeResponse(
+      `http://127.0.0.1:${address.port}/stalled-json`,
+      { externalSignal: AbortSignal.timeout(100) },
+      1000,
+      1
+    );
+    await assert.rejects(() => response.json(), error =>
+      error.name === "TimeoutError" || error.name === "AbortError"
+    );
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
 
 test("model context limit prefers the model architecture over unrelated encoder metadata", () => {
   assert.equal(modelContextLimit({

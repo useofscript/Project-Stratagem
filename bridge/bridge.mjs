@@ -419,7 +419,8 @@ async function getModelContextLimit(model) {
     const response = await retryBeforeResponse(new URL("/api/show", OLLAMA), {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ name: model })
+      body: JSON.stringify({ name: model }),
+      externalSignal: AbortSignal.timeout(3000)
     }, 3000, 1);
     if (!response.ok) return null;
     const data = await response.json();
@@ -497,7 +498,9 @@ async function retryBeforeResponse(url, options, timeoutMs, attempts = 2) {
 }
 async function installedModels(force = false) {
   if (!force && Date.now() - modelListCache.at < 30000) return modelListCache.names;
-  const response = await retryBeforeResponse(new URL("/api/tags", OLLAMA), {}, 3000, 1);
+  const response = await retryBeforeResponse(new URL("/api/tags", OLLAMA), {
+    externalSignal: AbortSignal.timeout(3000)
+  }, 3000, 1);
   if (!response.ok) throw new Error("Ollama model list returned HTTP " + response.status);
   const data = await response.json();
   modelListCache = {
@@ -575,6 +578,7 @@ async function analyze(messages, requestedProfile = CONFIG.profile) {
   const response = await retryBeforeResponse(new URL("/api/chat", OLLAMA), {
     method: "POST",
     headers: { "content-type": "application/json" },
+    externalSignal: AbortSignal.timeout(CONFIG.optimizerTimeoutMs),
     body: JSON.stringify({
       model: CONFIG.optimizerModel,
       stream: false,
@@ -939,5 +943,5 @@ export {
   addGuidance, applyTargetDefaults, applyContextManagement, detect, normalizeText,
   selectContext, textForAnalysis, validProfile, shouldOptimize, upstreamUrl, createRateLimiter,
   waitForDrainOrClose, imageDataFromPart, audioDataFromPart, isLocalAsrUrl,
-  buildMultimodalAnalysis, transcribeMessageAudio, publicConfig, modelContextLimit
+  buildMultimodalAnalysis, transcribeMessageAudio, publicConfig, modelContextLimit, retryBeforeResponse
 };
