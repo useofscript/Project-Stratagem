@@ -360,13 +360,12 @@ function detect(messages) {
   const requestText = latestUser ? textForAnalysis(latestUser.content).toLowerCase() : "";
 
   // Persistent character-card instructions remain authoritative for roleplay.
-  if (/roleplay|role-play|character card|\{\{user\}\}|\{\{char\}\}/i.test(persistentText)) {
-    return "roleplay";
-  }
+  const roleplayPattern = /\b(?:roleplay|role-play|character\s+card)\b|\{\{user\}\}|\{\{char\}\}/i;
+  if (roleplayPattern.test(persistentText)) return "roleplay";
   // Classify from the newest user turn, not stale topics in earlier conversation turns.
-  if (/roleplay|role-play|character card|\{\{user\}\}|\{\{char\}\}/i.test(requestText)) return "roleplay";
-  if (/coding|debug|typescript|javascript|python|rust|sql|stack trace/i.test(requestText)) return "coding";
-  if (/story|fiction|poem|screenplay|worldbuilding|creative writing/i.test(requestText)) return "creative";
+  if (roleplayPattern.test(requestText)) return "roleplay";
+  if (/\b(?:coding|debug(?:ging)?|typescript|javascript|python|rust|sql|stack\s+trace)\b/i.test(requestText)) return "coding";
+  if (/\b(?:story|fiction|poem|screenplay|worldbuilding|creative\s+writing)\b/i.test(requestText)) return "creative";
   return "general";
 }
 function addGuidance(messages, guidance) {

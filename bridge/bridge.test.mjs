@@ -45,6 +45,13 @@ test("profile detection uses the latest user request instead of stale conversati
   ]), "coding");
 });
 
+test("automatic profile keywords do not match incidental substrings", () => {
+  assert.equal(detect([{ role: "user", content: "I'm frustrated with this setup" }]), "general");
+  assert.equal(detect([{ role: "user", content: "Decoding this audio is taking too long" }]), "general");
+  assert.equal(detect([{ role: "user", content: "The thrust of the argument is unclear" }]), "general");
+  assert.equal(detect([{ role: "user", content: "Help me debug this Rust code" }]), "coding");
+});
+
 test("persistent character-card instructions keep the roleplay profile", () => {
   assert.equal(detect([
     { role: "system", content: "Character card for roleplay {{char}}" },
