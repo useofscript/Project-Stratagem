@@ -208,20 +208,46 @@ fn http_client(seconds: u64) -> Result<reqwest::blocking::Client, String> {
 /// relative `bridge.mjs` (what you get from `cd folder; node bridge.mjs`).
 fn command_line_runs_bridge(command_line: &str, bridge_path: &str) -> bool {
     let norm = |text: &str| text.replace('/', "\\").to_ascii_lowercase();
-    let line = norm(command_line);
+    let line = command_line.trim_start();
+
+    // The bridge is launched as the first argument after node.exe. Only
+    // inspect that argument, never an arbitrary later option or parameter.
+    let executable_end = if line.starts_with('"') {
+        match line[1..].find('"') {
+            Some(end) => end + 2,
+            None => return false,
+        }
+    } else {
+        match line.find(char::is_whitespace) {
+            Some(end) => end,
+            None => return false,
+        }
+    };
+    let arguments = line[executable_end..].trim_start();
+    let script_argument = if arguments.starts_with('"') {
+        match arguments[1..].find('"') {
+            Some(end) => arguments[1..end + 1].to_owned(),
+            None => return false,
+        }
+    } else {
+        match arguments.split_whitespace().next() {
+            Some(argument) => argument.to_owned(),
+            None => return false,
+        }
+    };
+
+    let script = norm(&script_argument);
     let path = norm(bridge_path);
-    if !path.is_empty() && line.contains(&path) {
+    if !path.is_empty() && script == path {
         return true;
     }
+
     let file_name = Path::new(&path.replace('\\', "/"))
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    !file_name.is_empty()
-        && line
-            .split_whitespace()
-            .map(|arg| arg.trim_matches('"'))
-            .any(|arg| arg == file_name || arg.ends_with(&format!("\\{file_name}")))
+    !file_name.is_empty() &&
+        (script == file_name || script == format!(".\\{file_name}"))
 }
 
 fn default_bridge_path() -> String {
@@ -1682,6 +1708,11 @@ mod tests {
         assert!(command_line_runs_bridge(r#""C:\Program Files\nodejs\node.exe" C:\users\ro\downloads\ollama-gateway-setup\bridge.mjs"#, configured));
         assert!(command_line_runs_bridge("node bridge.mjs", configured));
         assert!(command_line_runs_bridge(r#"node ".\bridge.mjs""#, configured));
+        assert!(!command_line_runs_bridge(r#"node "C:\Other\bridge.mjs""#, configured));
+        assert!(!command_line_runs_bridge(
+            r#"node other.js --bridge-path "C:\Users\Ro\Downloads\ollama-gateway-setup\bridge.mjs""#,
+            configured
+        ));
         assert!(!command_line_runs_bridge("node server.js", configured));
         assert!(!command_line_runs_bridge("node not-bridge.mjs", configured));
     }
