@@ -210,7 +210,15 @@ fn command_line_runs_bridge(command_line: &str, bridge_path: &str) -> bool {
     let norm = |text: &str| text.replace('/', "\\").to_ascii_lowercase();
     let line = norm(command_line);
     let path = norm(bridge_path);
-    if !path.is_empty() && line.contains(&path) {
+    let configured_path_is_argument = !path.is_empty()
+        && line.match_indices(&path).any(|(start, matched)| {
+            let end = start + matched.len();
+            let bytes = line.as_bytes();
+            let before = start == 0 || matches!(bytes[start - 1], b' ' | b'\\t' | b'"');
+            let after = end == bytes.len() || matches!(bytes[end], b' ' | b'\\t' | b'"');
+            before && after
+        });
+    if configured_path_is_argument {
         return true;
     }
     let file_name = Path::new(&path.replace('\\', "/"))
@@ -1623,6 +1631,10 @@ mod tests {
         assert!(command_line_runs_bridge("node bridge.mjs", configured));
         assert!(command_line_runs_bridge(r#"node ".\bridge.mjs""#, configured));
         assert!(!command_line_runs_bridge(r#"node "C:\Other\bridge.mjs""#, configured));
+        assert!(!command_line_runs_bridge(
+            r#"node other.js --bridge-path "C:\\Users\\Ro\\Downloads\\ollama-gateway-setup\\bridge.mjs""#,
+            configured
+        ));
         assert!(!command_line_runs_bridge("node server.js", configured));
         assert!(!command_line_runs_bridge("node not-bridge.mjs", configured));
     }
