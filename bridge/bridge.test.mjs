@@ -5,7 +5,7 @@ import {
   addGuidance, applyTargetDefaults, applyContextManagement, detect, normalizeText,
   selectContext, textForAnalysis, upstreamUrl, createRateLimiter, waitForDrainOrClose,
   imageDataFromPart, audioDataFromPart, isLocalAsrUrl, buildMultimodalAnalysis, transcribeMessageAudio,
-  publicConfig
+  publicConfig, modelContextLimit
 } from "./bridge.mjs";
 
 test("context selection preserves system instructions and first user turn", () => {
@@ -364,6 +364,23 @@ test("audio requests report a service error when configured local ASR is unavail
   );
 });
 
+
+test("model context limit prefers the model architecture over unrelated encoder metadata", () => {
+  assert.equal(modelContextLimit({
+    "general.architecture": "llama",
+    "llama.context_length": 8192,
+    "clip.vision.context_length": 131072
+  }), 8192);
+});
+
+test("model context limit falls back to available positive metadata", () => {
+  assert.equal(modelContextLimit({
+    "clip.vision.context_length": 4096,
+    "encoder.context_length": 8192
+  }), 8192);
+  assert.equal(modelContextLimit({ "llama.context_length": 0 }), null);
+  assert.equal(modelContextLimit(null), null);
+});
 
 test("public Intelligence configuration never exposes local ASR credentials or endpoint details", () => {
   const config = {

@@ -393,6 +393,25 @@ function applyTargetDefaults(payload) {
   }
   return payload;
 }
+function modelContextLimit(modelInfo) {
+  if (!modelInfo || typeof modelInfo !== "object" || Array.isArray(modelInfo)) return null;
+  const architecture = modelInfo["general.architecture"];
+  if (typeof architecture === "string" && architecture.length > 0) {
+    const architectureLimit = Number(modelInfo[architecture + ".context_length"]);
+    if (Number.isSafeInteger(architectureLimit) && architectureLimit > 0) {
+      return architectureLimit;
+    }
+  }
+  const values = Object.entries(modelInfo)
+    .filter(([key, value]) =>
+      /context_length$/i.test(key) &&
+      Number.isSafeInteger(Number(value)) &&
+      Number(value) > 0
+    )
+    .map(([, value]) => Number(value));
+  return values.length ? Math.max(...values) : null;
+}
+
 async function getModelContextLimit(model) {
   if (typeof model !== "string" || !model) return null;
   const cached = modelContextCache.get(model);
@@ -405,10 +424,7 @@ async function getModelContextLimit(model) {
     }, 3000, 1);
     if (!response.ok) return null;
     const data = await response.json();
-    const values = Object.entries(data.model_info || {})
-      .filter(([key, value]) => /context_length$/i.test(key) && Number.isFinite(Number(value)))
-      .map(([, value]) => Number(value));
-    const limit = values.length ? Math.max(...values) : null;
+    const limit = modelContextLimit(data.model_info);
     modelContextCache.set(model, { at: Date.now(), limit });
     return limit;
   } catch {
@@ -924,5 +940,5 @@ export {
   addGuidance, applyTargetDefaults, applyContextManagement, detect, normalizeText,
   selectContext, textForAnalysis, validProfile, shouldOptimize, upstreamUrl, createRateLimiter,
   waitForDrainOrClose, imageDataFromPart, audioDataFromPart, isLocalAsrUrl,
-  buildMultimodalAnalysis, transcribeMessageAudio, publicConfig
+  buildMultimodalAnalysis, transcribeMessageAudio, publicConfig, modelContextLimit
 };
