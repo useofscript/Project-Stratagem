@@ -221,7 +221,10 @@ fn command_line_runs_bridge(command_line: &str, bridge_path: &str) -> bool {
         && line
             .split_whitespace()
             .map(|arg| arg.trim_matches('"'))
-            .any(|arg| arg == file_name || arg.ends_with(&format!("\\{file_name}")))
+            // Only accept the bare script name or an explicitly relative
+            // launch path here. A different absolute path with the same
+            // filename must not be treated as the configured bridge.
+            .any(|arg| arg == file_name || arg == format!(".\\{file_name}"))
 }
 
 fn default_bridge_path() -> String {
@@ -1619,6 +1622,7 @@ mod tests {
         assert!(command_line_runs_bridge(r#""C:\Program Files\nodejs\node.exe" C:\users\ro\downloads\ollama-gateway-setup\bridge.mjs"#, configured));
         assert!(command_line_runs_bridge("node bridge.mjs", configured));
         assert!(command_line_runs_bridge(r#"node ".\bridge.mjs""#, configured));
+        assert!(!command_line_runs_bridge(r#"node "C:\Other\bridge.mjs""#, configured));
         assert!(!command_line_runs_bridge("node server.js", configured));
         assert!(!command_line_runs_bridge("node not-bridge.mjs", configured));
     }
