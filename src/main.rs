@@ -1271,8 +1271,8 @@ foreach ($ownerPid in $owners) {
             });
         });
         ui.columns(3, |columns| {
-            Self::status_card(&mut columns[0], "Ollama API", if self.ollama_online { "Online" } else { "Offline" }, "Configured local listener (remote: use Test Ollama)", self.ollama_online);
-            Self::status_card(&mut columns[1], "Bridge · 11435", if self.bridge_online { "Online" } else { "Offline" }, "OpenAI-compatible API", self.bridge_online);
+            Self::status_card(&mut columns[0], "Ollama API", if self.ollama_online { "Online" } else { "Offline" }, "Configured local API (remote: use Test Ollama)", self.ollama_online);
+            Self::status_card(&mut columns[1], "Bridge · 11435", if self.bridge_online { "Online" } else { "Offline" }, "Authenticated API check", self.bridge_online);
             Self::status_card(&mut columns[2], "Cloudflare Tunnel", if self.tunnel_running { "Running" } else { "Stopped" }, "Public connection", self.tunnel_running);
         });
 
