@@ -381,7 +381,7 @@ fn local_ollama_endpoint(raw: &str) -> Option<(String, u16)> {
     if !is_loopback {
         return None;
     }
-    Some((host, url.port_or_known_default()?))
+    Some((host, url.port().unwrap_or(11434)))
 }
 
 #[cfg(windows)]
@@ -1696,6 +1696,7 @@ mod tests {
     fn local_ollama_endpoint_accepts_custom_loopback_ports() {
         assert_eq!(local_ollama_endpoint("http://127.0.0.1:11435"), Some(("127.0.0.1".to_owned(), 11435)));
         assert_eq!(local_ollama_endpoint("http://localhost:12345/api"), Some(("localhost".to_owned(), 12345)));
+        assert_eq!(local_ollama_endpoint("http://127.0.0.1"), Some(("127.0.0.1".to_owned(), 11434)));
         assert_eq!(local_ollama_endpoint("http://[::1]:11434"), Some(("::1".to_owned(), 11434)));
     }
 
