@@ -7,7 +7,7 @@ use std::{
     env,
     fs::{self, OpenOptions},
     io::Write,
-    net::{TcpStream, ToSocketAddrs},
+    net::{IpAddr, TcpStream, ToSocketAddrs},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{Arc, Mutex},
@@ -353,14 +353,35 @@ fn chrono_like_time() -> String {
     format!("{hours:02}:{minutes:02}:{seconds:02} UTC")
 }
 
-fn port_is_open(port: u16) -> bool {
-    let address = ("127.0.0.1", port)
+fn endpoint_is_open(host: &str, port: u16) -> bool {
+    let address = (host, port)
         .to_socket_addrs()
         .ok()
         .and_then(|mut addresses| addresses.next());
     address
         .and_then(|address| TcpStream::connect_timeout(&address, Duration::from_millis(180)).ok())
         .is_some()
+}
+
+fn port_is_open(port: u16) -> bool {
+    endpoint_is_open("127.0.0.1", port)
+}
+
+/// Returns a local HTTP Ollama listener only when the configured endpoint is
+/// loopback. Remote endpoints must never cause the app to launch a second
+/// local Ollama server.
+fn local_ollama_endpoint(raw: &str) -> Option<(String, u16)> {
+    let url = reqwest::Url::parse(raw.trim()).ok()?;
+    if url.scheme() != "http" || !url.username().is_empty() || url.password().is_some() {
+        return None;
+    }
+    let host = url.host_str()?.to_owned();
+    let is_loopback = host.eq_ignore_ascii_case("localhost") ||
+        host.parse::<IpAddr>().is_ok_and(|address| address.is_loopback());
+    if !is_loopback {
+        return None;
+    }
+    Some((host, url.port_or_known_default()?))
 }
 
 #[cfg(windows)]
@@ -612,6 +633,11 @@ impl StratagemApp {
                 .env("STRATAGEM_OPTIMIZE", if self.settings.prompt_optimization { "true" } else { "false" })
                 .env("STRATAGEM_OPTIMIZER_MODEL", self.settings.optimizer_model.trim())
                 .env("STRATAGEM_PROFILE", self.settings.optimization_profile.trim());
+        } else if key == "ollama" {
+            if let Some((host, port)) = local_ollama_endpoint(&self.settings.ollama_url) {
+                let bind_host = if host.contains(':') { format!("[{host}]") } else { host };
+                command.env("OLLAMA_HOST", format!("{bind_host}:{port}"));
+            }
         }
         #[cfg(windows)]
         {
@@ -637,8 +663,12 @@ impl StratagemApp {
     }
 
     fn start_ollama(&mut self) {
-        if port_is_open(11434) {
-            self.log("Ollama is already responding on 127.0.0.1:11434; leaving the existing process alone.");
+        let Some((host, port)) = local_ollama_endpoint(&self.settings.ollama_url) else {
+            self.log("The configured Ollama URL is not a local HTTP loopback endpoint. Stratagem will not launch a local Ollama process for a remote or non-loopback server.");
+            return;
+        };
+        if endpoint_is_open(&host, port) {
+            self.log(format!("Ollama is already responding on {host}:{port}; leaving the existing process alone."));
             return;
         }
         let executable = find_executable("ollama");
@@ -1110,7 +1140,8 @@ foreach ($ownerPid in $owners) {
         if self.last_status_check.elapsed() < Duration::from_secs(2) {
             return;
         }
-        self.ollama_online = port_is_open(11434);
+        self.ollama_online = local_ollama_endpoint(&self.settings.ollama_url)
+            .is_some_and(|(host, port)| endpoint_is_open(&host, port));
         self.bridge_online = port_is_open(11435);
         self.tunnel_running = self.process_running("tunnel");
         self.last_status_check = Instant::now();
@@ -1191,7 +1222,7 @@ foreach ($ownerPid in $owners) {
             });
         });
         ui.columns(3, |columns| {
-            Self::status_card(&mut columns[0], "Ollama · 11434", if self.ollama_online { "Online" } else { "Offline" }, "Model server", self.ollama_online);
+            Self::status_card(&mut columns[0], "Ollama API", if self.ollama_online { "Online" } else { "Offline" }, "Configured local listener (remote: use Test Ollama)", self.ollama_online);
             Self::status_card(&mut columns[1], "Bridge · 11435", if self.bridge_online { "Online" } else { "Offline" }, "OpenAI-compatible API", self.bridge_online);
             Self::status_card(&mut columns[2], "Cloudflare Tunnel", if self.tunnel_running { "Running" } else { "Stopped" }, "Public connection", self.tunnel_running);
         });
@@ -1660,6 +1691,21 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_ollama_endpoint_accepts_custom_loopback_ports() {
+        assert_eq!(local_ollama_endpoint("http://127.0.0.1:11435"), Some(("127.0.0.1".to_owned(), 11435)));
+        assert_eq!(local_ollama_endpoint("http://localhost:12345/api"), Some(("localhost".to_owned(), 12345)));
+        assert_eq!(local_ollama_endpoint("http://[::1]:11434"), Some(("::1".to_owned(), 11434)));
+    }
+
+    #[test]
+    fn local_ollama_endpoint_rejects_remote_and_non_http_urls() {
+        assert_eq!(local_ollama_endpoint("https://ollama.example.com"), None);
+        assert_eq!(local_ollama_endpoint("http://192.0.2.10:11434"), None);
+        assert_eq!(local_ollama_endpoint("http://user:pass@127.0.0.1:11434"), None);
+        assert_eq!(local_ollama_endpoint("not a URL"), None);
+    }
 
     #[test]
     fn activity_log_rotation_keeps_a_bounded_number_of_backups() {
