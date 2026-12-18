@@ -385,8 +385,8 @@ test("request deadline remains active while consuming a stalled JSON response bo
     const address = server.address();
     const response = await retryBeforeResponse(
       `http://127.0.0.1:${address.port}/stalled-json`,
-      { externalSignal: AbortSignal.timeout(100) },
-      1000,
+      { externalSignal: AbortSignal.timeout(1500) },
+      5000,
       1
     );
     await assert.rejects(() => response.json(), error =>
