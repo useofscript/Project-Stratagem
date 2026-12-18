@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import gateway, {
-  constantTimeEqual, corsHeaders, isAllowedOrigin, isValidBridgeUrl, readLimitedBody
+  constantTimeEqual, corsHeaders, isAllowedOrigin, isValidBridgeUrl, readLimitedBody,
+  applyRateLimit, MAX_FALLBACK_RATE_KEYS
 } from "./index.mjs";
 
 const key = "a".repeat(64);
@@ -45,6 +46,26 @@ test("request body reader enforces the hard byte limit", async () => {
   const result = await readLimitedBody(request, 2);
   assert.equal(result.ok, false);
   assert.equal(result.status, 413);
+});
+
+test("fallback rate limiter prunes expired keys before admitting new clients", async () => {
+  const state = new Map();
+  for (let i = 0; i < MAX_FALLBACK_RATE_KEYS; i++) {
+    state.set("client:" + i, { startedAt: Date.now() - 61000, count: 1 });
+  }
+  assert.equal(await applyRateLimit(null, "new-client", state), true);
+  assert.equal(state.size, 1);
+  assert.equal(state.has("new-client"), true);
+});
+
+test("fallback rate limiter stays bounded under high-cardinality traffic", async () => {
+  const state = new Map();
+  for (let i = 0; i < MAX_FALLBACK_RATE_KEYS; i++) {
+    state.set("client:" + i, { startedAt: Date.now(), count: 1 });
+  }
+  assert.equal(await applyRateLimit(null, "new-client", state), false);
+  assert.equal(state.size, MAX_FALLBACK_RATE_KEYS);
+  assert.equal(await applyRateLimit(null, "client:0", state), true);
 });
 
 test("public health response contains no backend configuration details", async () => {
