@@ -10,7 +10,10 @@ use std::{
     net::{IpAddr, TcpStream, ToSocketAddrs},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -96,6 +99,8 @@ struct StratagemApp {
     bridge_online: bool,
     tunnel_running: bool,
     last_status_check: Instant,
+    status_check_in_flight: Arc<AtomicBool>,
+    status_result: Arc<Mutex<(bool, bool)>>,
     saved_message: String,
     prompt_preview: String,
     prompt_preview_result: Arc<Mutex<String>>,
@@ -538,6 +543,8 @@ impl StratagemApp {
             bridge_online: false,
             tunnel_running: false,
             last_status_check: Instant::now() - Duration::from_secs(10),
+            status_check_in_flight: Arc::new(AtomicBool::new(false)),
+            status_result: Arc::new(Mutex::new((false, false))),
             saved_message: String::new(),
             prompt_preview: String::new(),
             prompt_preview_result: Arc::new(Mutex::new("Enter a prompt and run a local preview.".to_owned())),
@@ -1140,14 +1147,53 @@ foreach ($ownerPid in $owners) {
     }
 
     fn update_status(&mut self) {
-        if self.last_status_check.elapsed() < Duration::from_secs(2) {
+        if let Ok((ollama, bridge)) = self.status_result.lock().map(|status| *status) {
+            self.ollama_online = ollama;
+            self.bridge_online = bridge;
+        }
+        self.tunnel_running = self.process_running("tunnel");
+
+        if self.last_status_check.elapsed() < Duration::from_secs(2)
+            || self.status_check_in_flight
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+        {
             return;
         }
-        self.ollama_online = local_ollama_endpoint(&self.settings.ollama_url)
-            .is_some_and(|(host, port)| endpoint_is_open(&host, port));
-        self.bridge_online = port_is_open(11435);
-        self.tunnel_running = self.process_running("tunnel");
         self.last_status_check = Instant::now();
+
+        let ollama_url = self.settings.ollama_url.trim().trim_end_matches('/').to_owned();
+        let ollama_is_local = local_ollama_endpoint(&self.settings.ollama_url).is_some();
+        let bridge_token = self.token.trim().to_owned();
+        let status_result = Arc::clone(&self.status_result);
+        let in_flight = Arc::clone(&self.status_check_in_flight);
+
+        // Probe the actual APIs off the UI thread. A TCP listener alone can be
+        // an unrelated process and should not make a service appear healthy.
+        thread::spawn(move || {
+            let client = reqwest::blocking::Client::builder()
+                .timeout(Duration::from_millis(1500))
+                .build();
+            let (ollama_online, bridge_online) = match client {
+                Ok(client) => {
+                    let ollama_online = ollama_is_local && client
+                        .get(format!("{ollama_url}/api/version"))
+                        .send()
+                        .is_ok_and(|response| response.status().is_success());
+                    let bridge_online = !bridge_token.is_empty() && client
+                        .get("http://127.0.0.1:11435/v1/models")
+                        .header("X-Bridge-Token", bridge_token)
+                        .send()
+                        .is_ok_and(|response| response.status().is_success());
+                    (ollama_online, bridge_online)
+                }
+                Err(_) => (false, false),
+            };
+            if let Ok(mut status) = status_result.lock() {
+                *status = (ollama_online, bridge_online);
+            }
+            in_flight.store(false, Ordering::Release);
+        });
     }
 
     fn open_path(path: &Path) {
@@ -1225,8 +1271,8 @@ foreach ($ownerPid in $owners) {
             });
         });
         ui.columns(3, |columns| {
-            Self::status_card(&mut columns[0], "Ollama API", if self.ollama_online { "Online" } else { "Offline" }, "Configured local listener (remote: use Test Ollama)", self.ollama_online);
-            Self::status_card(&mut columns[1], "Bridge · 11435", if self.bridge_online { "Online" } else { "Offline" }, "OpenAI-compatible API", self.bridge_online);
+            Self::status_card(&mut columns[0], "Ollama API", if self.ollama_online { "Online" } else { "Offline" }, "Configured local API (remote: use Test Ollama)", self.ollama_online);
+            Self::status_card(&mut columns[1], "Bridge · 11435", if self.bridge_online { "Online" } else { "Offline" }, "Authenticated API check", self.bridge_online);
             Self::status_card(&mut columns[2], "Cloudflare Tunnel", if self.tunnel_running { "Running" } else { "Stopped" }, "Public connection", self.tunnel_running);
         });
 
