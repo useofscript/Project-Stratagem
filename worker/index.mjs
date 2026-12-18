@@ -103,6 +103,7 @@ function errorResponse(message, status, headers) {
 
 const MAX_FALLBACK_RATE_KEYS = 10000;
 const FALLBACK_RATE_WINDOW_MS = 60000;
+const fallbackSweepTimes = new WeakMap();
 
 async function applyRateLimit(binding, key, fallbackState, limit = 60) {
   if (binding && typeof binding.limit === "function") {
@@ -110,13 +111,17 @@ async function applyRateLimit(binding, key, fallbackState, limit = 60) {
     return result.success === true;
   }
   const now = Date.now();
-  if (fallbackState.size >= MAX_FALLBACK_RATE_KEYS) {
-    for (const [entry, value] of fallbackState) {
-      if (now - value.startedAt >= FALLBACK_RATE_WINDOW_MS) fallbackState.delete(entry);
+  if (fallbackState.size >= MAX_FALLBACK_RATE_KEYS && !fallbackState.has(key)) {
+    const lastSweep = fallbackSweepTimes.get(fallbackState) || 0;
+    if (now - lastSweep >= FALLBACK_RATE_WINDOW_MS) {
+      fallbackSweepTimes.set(fallbackState, now);
+      for (const [entry, value] of fallbackState) {
+        if (now - value.startedAt >= FALLBACK_RATE_WINDOW_MS) fallbackState.delete(entry);
+      }
     }
     // Keep fallback memory bounded under high-cardinality traffic. Existing
     // clients retain their counters; new keys fail closed until entries expire.
-    if (fallbackState.size >= MAX_FALLBACK_RATE_KEYS && !fallbackState.has(key)) return false;
+    if (fallbackState.size >= MAX_FALLBACK_RATE_KEYS) return false;
   }
   const previous = fallbackState.get(key);
   if (!previous || now - previous.startedAt >= FALLBACK_RATE_WINDOW_MS) {
