@@ -214,8 +214,8 @@ fn command_line_runs_bridge(command_line: &str, bridge_path: &str) -> bool {
         && line.match_indices(&path).any(|(start, matched)| {
             let end = start + matched.len();
             let bytes = line.as_bytes();
-            let before = start == 0 || matches!(bytes[start - 1], b' ' | b'\\t' | b'"');
-            let after = end == bytes.len() || matches!(bytes[end], b' ' | b'\\t' | b'"');
+            let before = start == 0 || matches!(bytes[start - 1], b' ' | b'\t' | b'"');
+            let after = end == bytes.len() || matches!(bytes[end], b' ' | b'\t' | b'"');
             before && after
         });
     if configured_path_is_argument {
@@ -1632,7 +1632,7 @@ mod tests {
         assert!(command_line_runs_bridge(r#"node ".\bridge.mjs""#, configured));
         assert!(!command_line_runs_bridge(r#"node "C:\Other\bridge.mjs""#, configured));
         assert!(!command_line_runs_bridge(
-            r#"node other.js --bridge-path "C:\\Users\\Ro\\Downloads\\ollama-gateway-setup\\bridge.mjs""#,
+            r#"node other.js --bridge-path "C:\Users\Ro\Downloads\ollama-gateway-setup\bridge.mjs""#,
             configured
         ));
         assert!(!command_line_runs_bridge("node server.js", configured));
