@@ -100,7 +100,7 @@ struct StratagemApp {
     tunnel_running: bool,
     last_status_check: Instant,
     status_check_in_flight: Arc<AtomicBool>,
-    status_result: Arc<Mutex<(bool, bool)>>,
+    status_result: Arc<Mutex<(bool, bool, Option<bool>)>>,
     saved_message: String,
     prompt_preview: String,
     prompt_preview_result: Arc<Mutex<String>>,
@@ -167,6 +167,20 @@ fn classify(status: reqwest::StatusCode) -> Probe {
         502 | 503 | 504 | 520..=530 => Probe::Unreachable,
         _ => Probe::Other,
     }
+}
+
+/// Checks whether the configured optimizer model is present in an OpenAI-compatible model list.
+/// Both the full model ID and an Ollama-style ID before an optional digest suffix are accepted.
+fn model_list_contains(body: &str, configured: &str) -> bool {
+    let wanted = configured.trim();
+    if wanted.is_empty() { return false; }
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(body) else { return false; };
+    let Some(models) = json.get("data").or_else(|| json.get("models")).and_then(|value| value.as_array()) else { return false; };
+    models.iter().any(|model| {
+        let id = model.get("id").or_else(|| model.get("name")).and_then(|value| value.as_str()).unwrap_or("").trim();
+        id.eq_ignore_ascii_case(wanted)
+            || id.split('@').next().is_some_and(|base| base.eq_ignore_ascii_case(wanted))
+    })
 }
 
 /// Sends GET `{base}/v1/models` with one auth header and returns the
@@ -544,7 +558,7 @@ impl StratagemApp {
             tunnel_running: false,
             last_status_check: Instant::now() - Duration::from_secs(10),
             status_check_in_flight: Arc::new(AtomicBool::new(false)),
-            status_result: Arc::new(Mutex::new((false, false))),
+            status_result: Arc::new(Mutex::new((false, false, None))),
             saved_message: String::new(),
             prompt_preview: String::new(),
             prompt_preview_result: Arc::new(Mutex::new("Enter a prompt and run a local preview.".to_owned())),
@@ -1147,7 +1161,7 @@ foreach ($ownerPid in $owners) {
     }
 
     fn update_status(&mut self) {
-        if let Ok((ollama, bridge)) = self.status_result.lock().map(|status| *status) {
+        if let Ok((ollama, bridge, _)) = self.status_result.lock().map(|status| *status) {
             self.ollama_online = ollama;
             self.bridge_online = bridge;
         }
@@ -1165,6 +1179,7 @@ foreach ($ownerPid in $owners) {
         let ollama_url = self.settings.ollama_url.trim().trim_end_matches('/').to_owned();
         let ollama_is_local = local_ollama_endpoint(&self.settings.ollama_url).is_some();
         let bridge_token = self.token.trim().to_owned();
+        let optimizer_model = self.settings.optimizer_model.trim().to_owned();
         let status_result = Arc::clone(&self.status_result);
         let in_flight = Arc::clone(&self.status_check_in_flight);
 
@@ -1174,23 +1189,26 @@ foreach ($ownerPid in $owners) {
             let client = reqwest::blocking::Client::builder()
                 .timeout(Duration::from_millis(1500))
                 .build();
-            let (ollama_online, bridge_online) = match client {
+            let (ollama_online, bridge_online, optimizer_model_available) = match client {
                 Ok(client) => {
                     let ollama_online = ollama_is_local && client
                         .get(format!("{ollama_url}/api/version"))
                         .send()
                         .is_ok_and(|response| response.status().is_success());
-                    let bridge_online = !bridge_token.is_empty() && client
-                        .get("http://127.0.0.1:11435/v1/models")
-                        .header("X-Bridge-Token", bridge_token)
-                        .send()
-                        .is_ok_and(|response| response.status().is_success());
-                    (ollama_online, bridge_online)
+                    let bridge_response = if bridge_token.is_empty() { None } else {
+                        client.get("http://127.0.0.1:11435/v1/models")
+                            .header("X-Bridge-Token", bridge_token)
+                            .send().ok().filter(|response| response.status().is_success())
+                    };
+                    let bridge_online = bridge_response.is_some();
+                    let optimizer_model_available = bridge_response.and_then(|response| response.text().ok())
+                        .map(|body| model_list_contains(&body, &optimizer_model));
+                    (ollama_online, bridge_online, optimizer_model_available)
                 }
-                Err(_) => (false, false),
+                Err(_) => (false, false, None),
             };
             if let Ok(mut status) = status_result.lock() {
-                *status = (ollama_online, bridge_online);
+                *status = (ollama_online, bridge_online, optimizer_model_available);
             }
             in_flight.store(false, Ordering::Release);
         });
@@ -1274,6 +1292,16 @@ foreach ($ownerPid in $owners) {
             Self::status_card(&mut columns[0], "Ollama API", if self.ollama_online { "Online" } else { "Offline" }, "Configured local API (remote: use Test Ollama)", self.ollama_online);
             Self::status_card(&mut columns[1], "Bridge · 11435", if self.bridge_online { "Online" } else { "Offline" }, "Authenticated API check", self.bridge_online);
             Self::status_card(&mut columns[2], "Cloudflare Tunnel", if self.tunnel_running { "Running" } else { "Stopped" }, "Public connection", self.tunnel_running);
+        });
+        let optimizer_status = self.status_result.lock().map(|status| status.2).unwrap_or(None);
+        let (optimizer_label, optimizer_color) = match optimizer_status {
+            Some(true) => ("Available", GREEN),
+            Some(false) => ("Not found in bridge model list", AMBER),
+            None => ("Unknown · bridge check pending or unavailable", MUTED),
+        };
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Prompt optimizer model:").strong().color(TEXT));
+            ui.label(RichText::new(format!("{} · {optimizer_label}", self.settings.optimizer_model.trim())).color(optimizer_color));
         });
 
         ui.add_space(14.0);
@@ -1811,6 +1839,16 @@ mod tests {
         ));
         assert!(!command_line_runs_bridge("node server.js", configured));
         assert!(!command_line_runs_bridge("node not-bridge.mjs", configured));
+    }
+
+    #[test]
+    fn optimizer_model_detection_handles_openai_and_ollama_lists() {
+        assert!(model_list_contains(r#"{"data":[{"id":"qwen3.5:9b"}]}"#, "qwen3.5:9b"));
+        assert!(model_list_contains(r#"{"models":[{"name":"qwen3.5:9b"}]}"#, "qwen3.5:9b"));
+        assert!(model_list_contains(r#"{"data":[{"id":"qwen3.5:9b@sha256:abc"}]}"#, "qwen3.5:9b"));
+        assert!(!model_list_contains(r#"{"data":[{"id":"llama3:8b"}]}"#, "qwen3.5:9b"));
+        assert!(!model_list_contains("not json", "qwen3.5:9b"));
+        assert!(!model_list_contains(r#"{"data":[]}"#, ""));
     }
 
     #[test]
