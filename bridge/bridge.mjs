@@ -947,8 +947,9 @@ async function handle(req, res) {
       const contextCharBudget = Math.min(CONFIG.maxContextChars, targetContextTokens * 3);
       applyContextManagement(payload, CONFIG.manageContext, CONFIG.recentMessages, contextCharBudget);
 
-      const roleplayProfile = validProfile(req.headers["x-stratagem-profile"] || CONFIG.profile) === "roleplay" ||
-        (CONFIG.profile === "auto" && detect(payload.messages) === "roleplay");
+      const requestedProfile = validProfile(req.headers["x-stratagem-profile"] || CONFIG.profile);
+      const roleplayProfile = requestedProfile === "roleplay" ||
+        (requestedProfile === "auto" && detect(payload.messages) === "roleplay");
       if (CONFIG.compactRoleplayHistory && roleplayProfile) {
         const compacted = compressRoleplayHistory(payload.messages);
         if (compacted.aliases > 0) {
