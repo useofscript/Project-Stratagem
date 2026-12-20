@@ -296,3 +296,17 @@ stratagem-serve --checkpoint .\checkpoints\stratagem-sft --host 127.0.0.1 --port
 The first native server milestone supports non-streaming chat completions.
 It is an experimental API, not evidence that an untrained checkpoint is
 assistant-capable.
+
+
+## Native local inference API
+
+The native inference server loads Stratagem's own checkpoint and exposes an
+OpenAI-compatible local chat API, without requiring Ollama for target
+generation. It also implements a small set of Ollama discovery routes so the
+existing bridge can forward target requests to it. See
+[NATIVE_INFERENCE.md](NATIVE_INFERENCE.md) for setup and limitations.
+
+    stratagem-serve --checkpoint .\checkpoints\stratagem-sft --host 127.0.0.1 --port 11436
+
+For bridge use, set OLLAMA_URL to the native server and
+STRATAGEM_FAST_MODE=true. The optimizer remains an Ollama-only component.
