@@ -31,3 +31,22 @@ def test_bpe_rejects_invalid_merge_references():
 
     with pytest.raises(ValueError, match="not been created"):
         ByteBPETokenizer([bytes([value]) for value in range(256)] + [b"ab"], [(259, 3)])
+
+
+def test_bpe_sft_jsonl_reader_uses_message_content_not_metadata(tmp_path):
+    import json
+
+    from stratagem_model.tokenizer_train import read_sft_jsonl
+
+    path = tmp_path / "train.jsonl"
+    path.write_text(json.dumps({
+        "messages": [
+            {"role": "user", "content": "Write Python."},
+            {"role": "assistant", "content": "print('hello')"},
+        ],
+        "metadata": {"source": "private-source-name", "license": "test-license"},
+    }) + "\\n", encoding="utf-8")
+    corpus = read_sft_jsonl([str(path)])
+    assert "Write Python." in corpus
+    assert "print('hello')" in corpus
+    assert "private-source-name" not in corpus
