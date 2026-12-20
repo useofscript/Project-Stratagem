@@ -171,8 +171,8 @@ def make_handler(model: StratagemLM, tokenizer: Any, model_lock: threading.Lock,
                          "choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
                     ]
                     for chunk in chunks:
-                        self.wfile.write(("data: "+json.dumps(chunk,ensure_ascii=False)+"\\n\\n").encode("utf-8"))
-                    self.wfile.write(b"data: [DONE]\\n\\n")
+                        self.wfile.write(("data: "+json.dumps(chunk,ensure_ascii=False)+"\n\n").encode("utf-8"))
+                    self.wfile.write(b"data: [DONE]\n\n")
                     self.wfile.flush()
                 else:
                     self._json(200, {
