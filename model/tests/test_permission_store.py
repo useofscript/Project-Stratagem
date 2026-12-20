@@ -62,3 +62,11 @@ def test_failed_write_rolls_back_in_memory_state(tmp_path, monkeypatch):
     with pytest.raises(PermissionStoreError):
         store.allow_tool("docs.search")
     assert store.decision_for("docs.search") is None
+
+
+
+def test_boolean_store_version_is_rejected(tmp_path):
+    path = tmp_path / "permissions.json"
+    path.write_text(json.dumps({"version": True, "records": []}), encoding="utf-8")
+    with pytest.raises(PermissionStoreError, match="unsupported or invalid format"):
+        PermissionStore(path)
