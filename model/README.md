@@ -116,3 +116,41 @@ frontier-scale foundation-model pretraining.
 4. Add supervised instruction tuning, preference optimization, and safety tests.
 5. Integrate native Stratagem checkpoints with the desktop/bridge without
    making external model runtimes mandatory.
+
+
+## Sysfix/Fyxa seed corpus
+
+The importer accepts the Sysfix/Fyxa JSONL schema (\`user\`, \`fyxa\`, optional
+\`reward\`) and converts it into a separated UTF-8 text corpus. It is a new,
+standalone Stratagem utility; it does not import Sysfix runtime code or require
+Sysfix to be installed.
+
+\`\`\`powershell
+stratagem-prepare-corpus \`
+  --input C:\path\to\Sysfix\data\corpus_network2.jsonl \`
+  --input C:\path\to\Sysfix\data\corpus_systemd2.jsonl \`
+  --output C:\Users\YOUR_USER\StratagemTraining\corpus.txt
+\`\`\`
+
+The default filter keeps records with reward >= 0.8, removes duplicate
+question/answer pairs, rejects malformed records, and excludes a conservative
+set of destructive/high-disruption command patterns. It writes a
+\`corpus.txt.report.json\` audit report. Review that report and inspect the
+examples before unattended training. \`--allow-risky\` disables the command
+filter and should only be used after manual review.
+
+The current Sysfix repository contains two curated files with 31
+question/answer examples (16 network and 15 systemd). This is useful as a
+domain-specific smoke-test/seed corpus, not enough data to pretrain a capable
+general-purpose model. The importer does not copy those private source files
+into this repository; point it at a local, authorized checkout.
+
+Sysfix's separate runtime feedback file (\`training_signals.jsonl\`) is stored
+locally under the user's Sysfix configuration directory and is not committed
+to Git. It may contain user-entered feedback, so do not export or train on it
+automatically. Any later use should be explicit, reviewed, and scrubbed of
+personal data.
+
+Do not train on private conversations, credentials, personal data, or
+copyrighted corpora without appropriate permission. Keep datasets and
+checkpoints outside Git.
