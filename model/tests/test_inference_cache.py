@@ -28,7 +28,7 @@ def test_cached_decode_rejects_multi_token_increment_and_context_overflow():
     model = StratagemLM(
         ModelConfig(vocab_size=259, context_length=4, d_model=16, n_heads=2, n_layers=1)
     ).eval()
-    _, cache = forward_with_cache(model, torch.tensor([[1, 2, 3]]))
+    _, cache = forward_with_cache(model, torch.tensor([[1, 2, 3, 4]]))
     with pytest.raises(ValueError, match="exactly one"):
         forward_with_cache(model, torch.tensor([[4, 5]]), cache)
     with pytest.raises(ValueError, match="context_length"):
