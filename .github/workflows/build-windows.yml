@@ -3,8 +3,6 @@ name: Build Project Stratagem Windows App
 on:
   workflow_dispatch:
   pull_request:
-    branches:
-      - main
   push:
     tags:
       - "0.*"
