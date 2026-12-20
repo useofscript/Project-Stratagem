@@ -72,6 +72,7 @@ def test_http_server_health_models_auth_and_completion():
         with urllib.request.urlopen(stream_request,timeout=5) as response:
             stream_body = response.read().decode()
         assert "chat.completion.chunk" in stream_body and "data: [DONE]" in stream_body
+        assert "\n\n" in stream_body
     finally:
         server.shutdown()
         server.server_close()
