@@ -10,9 +10,20 @@ from .mcp_client import MCPStdioClient
 class MCPAgentSession:
     """Register one connected MCP server's tools behind a host approval gate."""
 
-    def __init__(self, client: MCPStdioClient, executor: ToolExecutor):
+    def __init__(
+        self,
+        client: MCPStdioClient,
+        executor: ToolExecutor,
+        *,
+        persistent_approval_tools: frozenset[str] = frozenset(),
+    ):
+        if not isinstance(persistent_approval_tools, frozenset) or not all(
+            isinstance(name, str) and name for name in persistent_approval_tools
+        ):
+            raise ValueError("persistent_approval_tools must be a frozenset of non-empty tool names")
         self.client = client
         self.executor = executor
+        self.persistent_approval_tools = persistent_approval_tools
         self._discovered: set[str] = set()
 
     async def discover(self) -> list[dict[str, Any]]:
@@ -42,6 +53,7 @@ class MCPAgentSession:
                     input_schema=schema,
                     handler=invoke,
                     requires_approval=True,
+                    persistent_approval_allowed=name in self.persistent_approval_tools,
                 )
             )
             self._discovered.add(name)
@@ -66,9 +78,19 @@ class MultiMCPAgentSession:
     Every call still passes through the shared executor.
     """
 
-    def __init__(self, clients: dict[str, MCPStdioClient], executor: ToolExecutor):
+    def __init__(
+        self,
+        clients: dict[str, MCPStdioClient],
+        executor: ToolExecutor,
+        *,
+        persistent_approval_tools: frozenset[str] = frozenset(),
+    ):
         import re
 
+        if not isinstance(persistent_approval_tools, frozenset) or not all(
+            isinstance(name, str) and name for name in persistent_approval_tools
+        ):
+            raise ValueError("persistent_approval_tools must be a frozenset of namespaced tool names")
         if not isinstance(clients, dict) or not clients:
             raise ValueError("clients must be a non-empty server-id mapping")
         for server_id, client in clients.items():
@@ -78,6 +100,7 @@ class MultiMCPAgentSession:
                 raise TypeError(f"client for server {server_id!r} must be MCPStdioClient")
         self.clients = dict(clients)
         self.executor = executor
+        self.persistent_approval_tools = persistent_approval_tools
         self._routes: dict[str, tuple[MCPStdioClient, str]] = {}
 
     async def discover(self) -> list[dict[str, Any]]:
@@ -118,6 +141,7 @@ class MultiMCPAgentSession:
                     input_schema=remote["inputSchema"],
                     handler=invoke,
                     requires_approval=True,
+                    persistent_approval_allowed=qualified in self.persistent_approval_tools,
                 )
             )
             self._routes[qualified] = (client, remote_name)
