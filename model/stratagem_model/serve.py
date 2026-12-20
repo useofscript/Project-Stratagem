@@ -151,7 +151,8 @@ def make_handler(model: StratagemLM, tokenizer: Any, model_lock: threading.Lock,
                     self.send_response(200)
                     self.send_header("Content-Type","text/event-stream; charset=utf-8")
                     self.send_header("Cache-Control","no-cache")
-                    self.send_header("Connection","keep-alive")
+                    self.send_header("Connection","close")
+                    self.close_connection = True
                     self.end_headers()
                     chunks = [
                         {"id":completion_id,"object":"chat.completion.chunk","created":created,"model":MODEL_ID,
