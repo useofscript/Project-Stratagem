@@ -157,14 +157,14 @@ Stratagem starts a **Quick Tunnel**, which creates a temporary public URL. It re
 - Settings: `%LOCALAPPDATA%\ProjectStratagem\settings.json`
 - Encrypted token: `%LOCALAPPDATA%\ProjectStratagem\token.dpapi`
 - Application log: `%LOCALAPPDATA%\ProjectStratagem\logs\stratagem.log`
-- Service logs: `ollama.log`, `bridge.log`, and `tunnel.log` in the same logs directory
+- Service logs: `ollama.log`, `native-model.log`, `bridge.log`, and `tunnel.log` in the same logs directory
 
 The token file is protected with Windows DPAPI and is intended to be decrypted by the same Windows user account on the same machine. Do not expect it to be portable between Windows accounts or PCs.
 
 ## Safety behavior
 
-- Stratagem checks whether ports 11434 and 11435 are already responding before starting duplicate services.
-- **Stop All** terminates only child processes that Stratagem itself launched.
+- Stratagem checks whether configured model and bridge ports are already responding before starting duplicate services.
+- **Stop All** terminates only child processes that Stratagem itself launched, including the native model server when managed by the app.
 - Existing Ollama services or bridge processes are not terminated.
 - Service stdout and stderr are written to separate log files so startup failures can be diagnosed.
 
