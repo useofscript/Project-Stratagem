@@ -98,3 +98,42 @@ def test_mcp_session_enforces_executor_allowlist():
         await client.close()
 
     asyncio.run(scenario())
+
+
+def test_multi_server_session_namespaces_duplicate_remote_tool_names():
+    from stratagem_model.mcp_session import MultiMCPAgentSession
+
+    async def scenario():
+        first, _, _ = make_session()
+        second, _, _ = make_session()
+        executor = ToolExecutor(ToolRegistry())
+        session = MultiMCPAgentSession({"docs": first, "code": second}, executor)
+        await first.connect()
+        await second.connect()
+        tools = await session.discover()
+        assert [tool["name"] for tool in tools] == ["docs.test.echo", "code.test.echo"]
+        assert "docs.test.echo" in executor.registry.names()
+        assert "code.test.echo" in executor.registry.names()
+
+        with pytest.raises(ToolRuntimeError, match="approval required"):
+            await session.call(
+                ToolCall("multi_1", "docs.test.echo", {"message": "safe"})
+            )
+        result = await session.call(
+            ToolCall("multi_2", "code.test.echo", {"message": "routed"}),
+            approved=True,
+        )
+        assert result["content"][0]["text"] == "routed"
+        assert executor.audit_log[-1].tool_name == "code.test.echo"
+        await first.close()
+        await second.close()
+
+    asyncio.run(scenario())
+
+
+def test_multi_server_session_rejects_invalid_server_ids():
+    from stratagem_model.mcp_session import MultiMCPAgentSession
+
+    client, executor, _ = make_session()
+    with pytest.raises(ValueError, match="server IDs"):
+        MultiMCPAgentSession({"bad.server.id": client}, executor)
