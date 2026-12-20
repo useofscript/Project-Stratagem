@@ -22,6 +22,7 @@ class ToolDefinition:
     handler: Callable[[dict[str, Any]], Any]
     description: str = ""
     requires_approval: bool = True
+    persistent_approval_allowed: bool = False
 
 
 @dataclass(frozen=True)
@@ -155,6 +156,7 @@ class ToolExecutor:
     denied_tools: frozenset[str] = frozenset()
     max_calls_per_turn: int = 4
     max_result_bytes: int = 1_000_000
+    permission_store: Any | None = None
     audit_log: list[AuditEvent] = field(default_factory=list)
     _executed_this_turn: int = 0
 
@@ -170,6 +172,8 @@ class ToolExecutor:
             raise ToolRuntimeError("tool call name must be a non-empty string")
         if not isinstance(call.arguments, dict):
             raise ToolRuntimeError("tool arguments must be an object")
+        if not isinstance(approved, bool):
+            raise ToolRuntimeError("approval must be a host-supplied boolean")
         tool = self.registry.get(call.name)
         if call.name in self.denied_tools:
             self._audit(call, "denied", "tool is denied by policy")
@@ -177,7 +181,20 @@ class ToolExecutor:
         if self.allowed_tools is not None and call.name not in self.allowed_tools:
             self._audit(call, "denied", "tool is not allowlisted")
             raise ToolRuntimeError(f"tool is not allowlisted: {call.name}")
-        if tool.requires_approval and not approved:
+        stored_decision = None
+        if self.permission_store is not None:
+            try:
+                stored_decision = self.permission_store.decision_for(call.name)
+            except Exception as exc:
+                self._audit(call, "denied", "persistent permission lookup failed")
+                raise ToolRuntimeError("persistent permission lookup failed closed") from exc
+        if stored_decision == "deny":
+            self._audit(call, "denied", "persistent permission denied this tool")
+            raise ToolRuntimeError(f"tool denied by persistent permission: {call.name}")
+        persistent_approval = (
+            stored_decision == "allow" and tool.persistent_approval_allowed
+        )
+        if tool.requires_approval and not approved and not persistent_approval:
             self._audit(call, "approval_required", "handler was not invoked")
             raise ToolRuntimeError(f"approval required for tool: {call.name}")
         if self._executed_this_turn >= self.max_calls_per_turn:
