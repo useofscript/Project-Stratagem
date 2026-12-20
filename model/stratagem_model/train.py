@@ -12,11 +12,12 @@ from .tokenizer import ByteTokenizer
 
 
 def make_batches(tokens: torch.Tensor, batch_size: int, context: int, device: torch.device):
-    usable = tokens.numel() - 1
-    if usable < context + 1:
+    # A batch start must leave room for context input tokens and context targets.
+    max_start = tokens.numel() - context - 1
+    if max_start < 0:
         raise ValueError(f"corpus is too small: need at least {context + 2} encoded tokens")
     while True:
-        starts = torch.randint(0, usable - context, (batch_size,))
+        starts = torch.randint(0, max_start + 1, (batch_size,))
         x = torch.stack([tokens[i : i + context] for i in starts.tolist()])
         y = torch.stack([tokens[i + 1 : i + context + 1] for i in starts.tolist()])
         yield x.to(device), y.to(device)
@@ -41,8 +42,7 @@ def main() -> None:
     torch.manual_seed(args.seed)
     text = Path(args.data).read_text(encoding="utf-8")
     tokenizer = ByteTokenizer()
-    encoded = tokenizer.encode(text)
-    tokens = torch.tensor(encoded, dtype=torch.long)
+    tokens = torch.tensor(tokenizer.encode(text), dtype=torch.long)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     config = ModelConfig(
         vocab_size=tokenizer.vocab_size,
@@ -65,7 +65,8 @@ def main() -> None:
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         optimizer.step()
         if step == 1 or step % 50 == 0 or step == args.steps:
-            print(f"step {step:>6}/{args.steps} | loss {loss.item():.4f} | ppl {math.exp(min(loss.item(), 20)):.2f}")
+            perplexity = math.exp(min(loss.item(), 20))
+            print(f"step {step:>6}/{args.steps} | loss {loss.item():.4f} | ppl {perplexity:.2f}")
 
     output = Path(args.out)
     output.mkdir(parents=True, exist_ok=True)
