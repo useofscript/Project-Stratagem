@@ -113,6 +113,8 @@ def make_handler(model: StratagemLM, tokenizer: Any, model_lock: threading.Lock,
                 try:
                     length = int(self.headers.get("Content-Length","0"))
                     payload = json.loads(self.rfile.read(length)) if 0 < length <= 16384 else {}
+                    if not isinstance(payload, dict):
+                        raise ValueError("request body must be a JSON object")
                     if payload.get("name") != MODEL_ID and payload.get("model") != MODEL_ID:
                         self._json(404, {"error":{"message":"Unknown model","type":"model_not_found"}})
                         return
