@@ -36,8 +36,8 @@ def generate_completion(model: StratagemLM, tokenizer: Any, messages: list[dict[
                         *, max_tokens: int = 128, temperature: float = 0.8) -> tuple[str, int, int]:
     if not isinstance(max_tokens, int) or isinstance(max_tokens, bool) or not 1 <= max_tokens <= 512:
         raise ValueError("max_tokens must be an integer from 1 to 512")
-    if isinstance(temperature, bool) or not isinstance(temperature, (int, float)) or not 0 < temperature <= 2:
-        raise ValueError("temperature must be greater than 0 and at most 2")
+    if isinstance(temperature, bool) or not isinstance(temperature, (int, float)) or not 0 <= temperature <= 2:
+        raise ValueError("temperature must be between 0 and 2")
     input_ids = encode_chat_prompt(messages, tokenizer)[-model.config.context_length:]
     prompt_tokens = len(input_ids)
     tokens = torch.tensor([input_ids], dtype=torch.long, device=next(model.parameters()).device)
@@ -47,7 +47,9 @@ def generate_completion(model: StratagemLM, tokenizer: Any, messages: list[dict[
     try:
         for _ in range(max_tokens):
             logits, _ = model(tokens[:, -model.config.context_length:])
-            next_id = torch.multinomial(torch.softmax(logits[:, -1, :] / float(temperature), dim=-1), 1)
+            next_logits = logits[:, -1, :]
+            next_id = (torch.argmax(next_logits, dim=-1, keepdim=True) if temperature == 0
+                       else torch.multinomial(torch.softmax(next_logits / float(temperature), dim=-1), 1))
             token_id = int(next_id.item())
             if token_id == tokenizer.eos_id:
                 break
