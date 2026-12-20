@@ -1080,7 +1080,11 @@ foreach ($ownerPid in $owners) {
     }
 
     fn test_ollama(&mut self) {
-        let base = self.settings.ollama_url.trim().trim_end_matches('/').to_owned();
+        let base = if self.settings.native_model_enabled {
+            self.native_model_url()
+        } else {
+            self.settings.ollama_url.trim().trim_end_matches('/').to_owned()
+        };
         let logs = Arc::clone(&self.logs);
         let log_path = self.log_path.clone();
         self.log(format!("Testing Ollama API at {base}/api/tags ..."));
@@ -1262,8 +1266,16 @@ foreach ($ownerPid in $owners) {
         }
         self.last_status_check = Instant::now();
 
-        let ollama_url = self.settings.ollama_url.trim().trim_end_matches('/').to_owned();
-        let ollama_is_local = local_ollama_endpoint(&self.settings.ollama_url).is_some();
+        let ollama_url = if self.settings.native_model_enabled {
+            self.native_model_url()
+        } else {
+            self.settings.ollama_url.trim().trim_end_matches('/').to_owned()
+        };
+        let ollama_is_local = if self.settings.native_model_enabled {
+            true
+        } else {
+            local_ollama_endpoint(&self.settings.ollama_url).is_some()
+        };
         let bridge_token = self.token.trim().to_owned();
         let optimizer_model = self.settings.optimizer_model.trim().to_owned();
         let status_result = Arc::clone(&self.status_result);
