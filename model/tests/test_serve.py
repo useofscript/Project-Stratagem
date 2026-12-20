@@ -38,14 +38,14 @@ def test_http_server_health_models_auth_and_completion():
     thread.start()
     base = f"http://127.0.0.1:{server.server_port}"
     try:
-        with urllib.request.urlopen(base+"/health") as response:
-            assert json.load(response)["status"] == "ok"
-        with urllib.request.urlopen(base+"/v1/models") as response:
-            assert json.load(response)["data"][0]["id"] == "stratagem-native"
-        with urllib.request.urlopen(base+"/api/version") as response:
-            assert json.load(response)["version"] == "0.1.0"
-        with urllib.request.urlopen(base+"/api/tags") as response:
-            assert json.load(response)["models"][0]["name"] == "stratagem-native"
+        def get(path):
+            request = urllib.request.Request(base+path,headers={"Authorization":"Bearer test-secret"})
+            with urllib.request.urlopen(request) as response:
+                return json.load(response)
+        assert get("/health")["status"] == "ok"
+        assert get("/v1/models")["data"][0]["id"] == "stratagem-native"
+        assert get("/api/version")["version"] == "0.1.0"
+        assert get("/api/tags")["models"][0]["name"] == "stratagem-native"
         data = json.dumps({"model":"stratagem-native","messages":[{"role":"user","content":"Hi"}],"max_tokens":2,"stream":False}).encode()
         request = urllib.request.Request(base+"/v1/chat/completions",data=data,headers={"Content-Type":"application/json"},method="POST")
         with pytest.raises(urllib.error.HTTPError) as error:
