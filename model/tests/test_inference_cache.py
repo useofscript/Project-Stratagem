@@ -32,4 +32,4 @@ def test_cached_decode_rejects_multi_token_increment_and_context_overflow():
     with pytest.raises(ValueError, match="exactly one"):
         forward_with_cache(model, torch.tensor([[4, 5]]), cache)
     with pytest.raises(ValueError, match="context_length"):
-        forward_with_cache(model, torch.tensor([[4, 5]]), cache)
+        forward_with_cache(model, torch.tensor([[4]]), cache)
