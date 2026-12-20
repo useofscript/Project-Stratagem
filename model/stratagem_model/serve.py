@@ -94,15 +94,33 @@ def make_handler(model: StratagemLM, tokenizer: Any, model_lock: threading.Lock,
             path = urlparse(self.path).path
             if path == "/health":
                 self._json(200, {"status":"ok","model":MODEL_ID,"device":str(next(model.parameters()).device)})
-            elif path == "/v1/models":
-                self._json(200, {"object":"list","data":[{"id":MODEL_ID,"object":"model","created":0,"owned_by":"project-stratagem"}]})
+            elif path == "/api/version":
+                self._json(200, {"version":"0.1.0"})
+            elif path in {"/v1/models", "/api/tags"}:
+                model_record = {"id":MODEL_ID,"name":MODEL_ID,"model":MODEL_ID,"object":"model","created":0,"owned_by":"project-stratagem"}
+                if path == "/api/tags":
+                    self._json(200, {"models":[{"name":MODEL_ID,"model":MODEL_ID,"modified_at":"1970-01-01T00:00:00Z","size":0,"details":{"family":"stratagem","parameter_size":"experimental"}}]})
+                else:
+                    self._json(200, {"object":"list","data":[model_record]})
             else:
                 self._json(404, {"error":{"message":"Not found","type":"not_found"}})
         def do_POST(self) -> None:
             if not self._authorized():
                 self._json(401, {"error":{"message":"Unauthorized","type":"authentication_error"}})
                 return
-            if urlparse(self.path).path != "/v1/chat/completions":
+            path = urlparse(self.path).path
+            if path == "/api/show":
+                try:
+                    length = int(self.headers.get("Content-Length","0"))
+                    payload = json.loads(self.rfile.read(length)) if 0 < length <= 16384 else {}
+                    if payload.get("name") != MODEL_ID and payload.get("model") != MODEL_ID:
+                        self._json(404, {"error":{"message":"Unknown model","type":"model_not_found"}})
+                        return
+                    self._json(200, {"modelfile":"FROM stratagem-native","details":{"family":"stratagem"},"model_info":{"general.architecture":"stratagem","stratagem.context_length":model.config.context_length}})
+                except (ValueError, TypeError, json.JSONDecodeError):
+                    self._json(400, {"error":{"message":"Invalid model details request","type":"invalid_request_error"}})
+                return
+            if path != "/v1/chat/completions":
                 self._json(404, {"error":{"message":"Not found","type":"not_found"}})
                 return
             try:
@@ -112,8 +130,9 @@ def make_handler(model: StratagemLM, tokenizer: Any, model_lock: threading.Lock,
                 payload = json.loads(self.rfile.read(length))
                 if not isinstance(payload, dict):
                     raise ValueError("request body must be a JSON object")
-                if payload.get("stream", False):
-                    raise ValueError("streaming is not supported yet; set stream to false")
+                stream = payload.get("stream", False)
+                if not isinstance(stream, bool):
+                    raise ValueError("stream must be a boolean")
                 if payload.get("model", MODEL_ID) != MODEL_ID:
                     self._json(404, {"error":{"message":"Unknown model","type":"model_not_found"}})
                     return
@@ -122,12 +141,30 @@ def make_handler(model: StratagemLM, tokenizer: Any, model_lock: threading.Lock,
                         model, tokenizer, payload.get("messages"),
                         max_tokens=payload.get("max_tokens",128),
                         temperature=payload.get("temperature",0.8))
-                self._json(200, {
-                    "id":"chatcmpl-"+uuid.uuid4().hex,"object":"chat.completion",
-                    "created":int(time.time()),"model":MODEL_ID,
-                    "choices":[{"index":0,"message":{"role":"assistant","content":content},"finish_reason":"stop"}],
-                    "usage":{"prompt_tokens":prompt_tokens,"completion_tokens":completion_tokens,
-                             "total_tokens":prompt_tokens+completion_tokens}})
+                completion_id = "chatcmpl-" + uuid.uuid4().hex
+                created = int(time.time())
+                if stream:
+                    self.send_response(200)
+                    self.send_header("Content-Type","text/event-stream; charset=utf-8")
+                    self.send_header("Cache-Control","no-cache")
+                    self.send_header("Connection","keep-alive")
+                    self.end_headers()
+                    chunks = [
+                        {"id":completion_id,"object":"chat.completion.chunk","created":created,"model":MODEL_ID,
+                         "choices":[{"index":0,"delta":{"role":"assistant","content":content},"finish_reason":None}]},
+                        {"id":completion_id,"object":"chat.completion.chunk","created":created,"model":MODEL_ID,
+                         "choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+                    ]
+                    for chunk in chunks:
+                        self.wfile.write(("data: "+json.dumps(chunk,ensure_ascii=False)+"\\n\\n").encode("utf-8"))
+                    self.wfile.write(b"data: [DONE]\\n\\n")
+                    self.wfile.flush()
+                else:
+                    self._json(200, {
+                        "id":completion_id,"object":"chat.completion","created":created,"model":MODEL_ID,
+                        "choices":[{"index":0,"message":{"role":"assistant","content":content},"finish_reason":"stop"}],
+                        "usage":{"prompt_tokens":prompt_tokens,"completion_tokens":completion_tokens,
+                                 "total_tokens":prompt_tokens+completion_tokens}})
             except (ValueError, TypeError, json.JSONDecodeError) as exc:
                 self._json(400, {"error":{"message":str(exc),"type":"invalid_request_error"}})
             except Exception as exc:
