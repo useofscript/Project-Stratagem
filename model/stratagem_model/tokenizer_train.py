@@ -29,9 +29,20 @@ def read_sft_jsonl(paths: list[str]) -> str:
                     role, content = message.get("role"), message.get("content")
                     if role not in {"system", "user", "assistant", "tool"}:
                         raise ValueError(f"{path}:{line_number}: unsupported message role {role!r}")
-                    if not isinstance(content, str) or not content.strip():
+                    if role == "assistant" and "tool_calls" in message:
+                        calls = message["tool_calls"]
+                        if not isinstance(calls, list) or not calls:
+                            raise ValueError(f"{path}:{line_number}: assistant tool_calls must be a non-empty array")
+                        body = json.dumps({"tool_calls": calls}, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+                        conversations.append(f"\\n<assistant_tool_call>\\n{body}\\n")
+                        if isinstance(content, str) and content.strip():
+                            conversations.append(content + "\\n")
+                    elif isinstance(content, str) and content.strip():
+                        if "tool_calls" in message:
+                            raise ValueError(f"{path}:{line_number}: tool_calls are only valid on assistant messages")
+                        conversations.append(f"\\n<{role}>\\n{content}\\n")
+                    else:
                         raise ValueError(f"{path}:{line_number}: message content must be non-empty text")
-                    conversations.append(f"\\n<{role}>\\n{content}\\n")
     return "\\n".join(conversations)
 
 
