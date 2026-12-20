@@ -208,7 +208,9 @@ stratagem-tokenizer-train --input .\datasets\v1\train.jsonl --out .\tokenizer-bp
 The implementation starts with all 256 byte values and learns deterministic
 byte-pair merges. It is lossless for UTF-8 text and saves its vocabulary and
 merge order in a versioned JSON file. Multiple `--input` arguments can be
-provided to combine corpus files.
+provided to combine corpus files. Use `--format sft-jsonl` for the prepared
+conversation format; this trains on message contents and role markers rather
+than JSON serialization or provenance metadata.
 
 **Compatibility warning:** this is a tokenizer-training milestone, not yet a
 drop-in replacement for `ByteTokenizer`. Existing model checkpoints have a
