@@ -34,7 +34,11 @@ def main() -> None:
     if args.context > config.context_length:
         parser.error(f"--context cannot exceed checkpoint context length ({config.context_length})")
 
-    tokenizer = load_tokenizer(base / "tokenizer.json")\n    if tokenizer.vocab_size != config.vocab_size:\n        parser.error("checkpoint tokenizer vocabulary does not match model configuration")\n\n    model = StratagemLM(config).to(device)
+    tokenizer = load_tokenizer(base / "tokenizer.json")
+    if tokenizer.vocab_size != config.vocab_size:
+        parser.error("checkpoint tokenizer vocabulary does not match model configuration")
+
+    model = StratagemLM(config).to(device)
     state = torch.load(base / "model.pt", map_location=device, weights_only=True)
     model.load_state_dict(state["model"])
     dataset = SFTDataset(args.data, context_length=args.context, tokenizer=tokenizer)
