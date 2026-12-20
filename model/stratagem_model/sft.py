@@ -1,4 +1,4 @@
-"""Assistant-only supervised fine-tuning data utilities for Stratagem."""
+"""Assistant-only SFT encoding, including structured assistant tool-call targets."""
 from __future__ import annotations
 
 import json
@@ -12,6 +12,24 @@ from .tokenizer import ByteTokenizer
 
 IGNORE_INDEX = -100
 _ALLOWED_ROLES = {"system", "user", "assistant", "tool"}
+
+
+def _validate_tool_calls(value: Any, message_index: int) -> list[dict[str, Any]]:
+    if not isinstance(value, list) or not value:
+        raise ValueError(f"message {message_index} tool_calls must be a non-empty array")
+    calls: list[dict[str, Any]] = []
+    for call_index, call in enumerate(value):
+        if not isinstance(call, dict):
+            raise ValueError(f"message {message_index} tool call {call_index} must be an object")
+        call_id, name, arguments = call.get("id"), call.get("name"), call.get("arguments")
+        if not isinstance(call_id, str) or not call_id.strip():
+            raise ValueError(f"message {message_index} tool call {call_index} needs a non-empty id")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError(f"message {message_index} tool call {call_index} needs a non-empty name")
+        if not isinstance(arguments, dict):
+            raise ValueError(f"message {message_index} tool call {call_index} arguments must be an object")
+        calls.append({"id": call_id, "name": name, "arguments": arguments})
+    return calls
 
 
 def encode_messages(
@@ -35,17 +53,38 @@ def encode_messages(
         content = message.get("content")
         if role not in _ALLOWED_ROLES:
             raise ValueError(f"message {index} has unsupported role: {role!r}")
-        if not isinstance(content, str) or not content.strip():
-            raise ValueError(f"message {index} content must be a non-empty string")
 
-        prefix = tokenizer.encode(f"\n<{role}>\n")
-        body = tokenizer.encode(content)
-        token_ids.extend(prefix)
-        supervised.extend([False] * len(prefix))
-        token_ids.extend(body)
-        supervised.extend([role == "assistant"] * len(body))
-        if role == "assistant":
+        if role == "assistant" and "tool_calls" in message:
+            calls = _validate_tool_calls(message["tool_calls"], index)
+            if content is not None and (not isinstance(content, str) or not content.strip()):
+                raise ValueError(f"message {index} content must be non-empty text when provided")
+            prefix = tokenizer.encode("\n<assistant_tool_call>\n")
+            body = tokenizer.encode(json.dumps(
+                {"tool_calls": calls}, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+            ))
+            token_ids.extend(prefix)
+            supervised.extend([False] * len(prefix))
+            token_ids.extend(body)
+            supervised.extend([True] * len(body))
+            if isinstance(content, str):
+                content_ids = tokenizer.encode(content)
+                token_ids.extend(content_ids)
+                supervised.extend([True] * len(content_ids))
             assistant_turns += 1
+        else:
+            if not isinstance(content, str) or not content.strip():
+                raise ValueError(f"message {index} content must be a non-empty string")
+            if "tool_calls" in message:
+                raise ValueError(f"message {index} tool_calls are only valid on assistant messages")
+            prefix = tokenizer.encode(f"\n<{role}>\n")
+            body = tokenizer.encode(content)
+            token_ids.extend(prefix)
+            supervised.extend([False] * len(prefix))
+            token_ids.extend(body)
+            supervised.extend([role == "assistant"] * len(body))
+            if role == "assistant":
+                assistant_turns += 1
+
         token_ids.append(tokenizer.eos_id)
         supervised.append(role == "assistant")
 
@@ -60,7 +99,6 @@ class SFTDataset(Dataset):
 
     def __init__(self, path: str | Path, context_length: int = 512, tokenizer: Any | None = None):
         self.path = Path(path)
-        self.context_length = context_length
         tokenizer = tokenizer or ByteTokenizer()
         self.examples: list[tuple[torch.Tensor, torch.Tensor]] = []
         if context_length < 2:
