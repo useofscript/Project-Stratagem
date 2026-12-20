@@ -29,6 +29,8 @@ def test_generate_completion_returns_text_and_token_counts():
     text,prompt_tokens,completion_tokens = generate_completion(
         model,ByteTokenizer(),[{"role":"user","content":"Hi"}],max_tokens=3,temperature=0.8)
     assert isinstance(text,str) and prompt_tokens > 0 and 0 <= completion_tokens <= 3
+    deterministic, _, _ = generate_completion(model,ByteTokenizer(),[{"role":"user","content":"Hi"}],max_tokens=2,temperature=0)
+    assert isinstance(deterministic,str)
 
 def test_http_server_health_models_auth_and_completion():
     torch.manual_seed(8)
