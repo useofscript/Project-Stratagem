@@ -36,6 +36,8 @@ def test_http_server_health_models_auth_and_completion():
     torch.manual_seed(8)
     model = StratagemLM(ModelConfig(vocab_size=259,context_length=64,d_model=16,n_heads=2,n_layers=1))
     server = ThreadingHTTPServer(("127.0.0.1",0),make_handler(model,ByteTokenizer(),threading.Lock(),"test-secret"))
+    server.daemon_threads = True
+    server.block_on_close = False
     thread = threading.Thread(target=server.serve_forever,daemon=True)
     thread.start()
     base = f"http://127.0.0.1:{server.server_port}"
@@ -53,6 +55,7 @@ def test_http_server_health_models_auth_and_completion():
         with pytest.raises(urllib.error.HTTPError) as error:
             urllib.request.urlopen(request)
         assert error.value.code == 401
+        error.value.close()
         request.add_header("Authorization","Bearer test-secret")
         with urllib.request.urlopen(request) as response:
             result = json.load(response)
