@@ -69,7 +69,7 @@ def test_http_server_health_models_auth_and_completion():
         stream_request = urllib.request.Request(base+"/v1/chat/completions",
             data=json.dumps({"model":"stratagem-native","messages":[{"role":"user","content":"Hi"}],"max_tokens":2,"stream":True}).encode(),
             headers={"Content-Type":"application/json","Authorization":"Bearer test-secret"},method="POST")
-        with urllib.request.urlopen(stream_request) as response:
+        with urllib.request.urlopen(stream_request,timeout=5) as response:
             stream_body = response.read().decode()
         assert "chat.completion.chunk" in stream_body and "data: [DONE]" in stream_body
     finally:
