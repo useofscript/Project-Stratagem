@@ -76,7 +76,7 @@ def test_sft_supervises_structured_assistant_tool_calls_but_masks_tool_results()
                 "arguments": {"location": "Tokyo"},
             }],
         },
-        {"role": "tool", "content": "{\\"temperature\\": 12}"},
+        {"role": "tool", "content": '{"temperature": 12}'},
         {"role": "assistant", "content": "The forecast is 12 degrees."},
     ]
     _, labels = encode_messages(messages, tokenizer, context_length=256)
