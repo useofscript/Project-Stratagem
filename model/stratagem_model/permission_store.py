@@ -7,6 +7,7 @@ opts into persistent grants. Deny decisions always take precedence.
 from __future__ import annotations
 
 import json
+import math
 import os
 from pathlib import Path
 import tempfile
@@ -61,7 +62,7 @@ class PermissionStore:
                 expires_at = record.get("expires_at")
                 if expires_at is not None and (
                     isinstance(expires_at, bool) or not isinstance(expires_at, (int, float))
-                    or not float(expires_at) > 0
+                    or not math.isfinite(float(expires_at)) or not float(expires_at) > 0
                 ):
                     raise PermissionStoreError("permission store contains an invalid expiry")
                 key = (scope, name)
@@ -178,6 +179,8 @@ class PermissionStore:
         """Return tool-level decision first, then namespaced server decision."""
         self._validate_scope("tool", tool_name)
         current = time.time() if now is None else now
+        if isinstance(current, bool) or not isinstance(current, (int, float)) or not math.isfinite(float(current)):
+            raise PermissionStoreError("permission lookup time must be a finite number")
         with self._lock:
             self._prune_expired_locked(current, persist=True)
             exact = self._records.get(("tool", tool_name))
