@@ -64,6 +64,7 @@ Override these with runner-account environment variables:
 - `STRATAGEM_TRAINING_DIR`: persistent directory for checkpoints.
 - `STRATAGEM_SESSION_STEPS`: number of optimizer steps per session.
 - `STRATAGEM_PYTHON`: optional path to the Python executable.
+- `STRATAGEM_ALLOW_CPU=1`: explicit opt-in to CPU training when CUDA is unavailable. GPU training is required by default for unattended sessions.
 
 Set environment variables for the Windows account that actually runs the
 GitHub runner, then restart that runner so it receives them. If the runner is
