@@ -1056,6 +1056,13 @@ foreach ($ownerPid in $owners) {
     fn start_all(&mut self) {
         self.save_settings();
         self.start_ollama();
+        if self.settings.native_model_enabled
+            && !self.process_running("native-model")
+            && !port_is_open(self.settings.native_model_port)
+        {
+            self.log("Native model did not start. Bridge and tunnel startup were cancelled.");
+            return;
+        }
         self.start_bridge();
         self.start_tunnel();
     }
@@ -1392,10 +1399,14 @@ foreach ($ownerPid in $owners) {
             Self::status_card(&mut columns[2], "Cloudflare Tunnel", if self.tunnel_running { "Running" } else { "Stopped" }, "Public connection", self.tunnel_running);
         });
         let optimizer_status = self.status_result.lock().map(|status| status.2).unwrap_or(None);
-        let (optimizer_label, optimizer_color) = match optimizer_status {
-            Some(true) => ("Available", GREEN),
-            Some(false) => ("Not found in bridge model list", AMBER),
-            None => ("Unknown · bridge check pending or unavailable", MUTED),
+        let (optimizer_label, optimizer_color) = if self.settings.native_model_enabled {
+            ("Bypassed for native target", AMBER)
+        } else {
+            match optimizer_status {
+                Some(true) => ("Available", GREEN),
+                Some(false) => ("Not found in bridge model list", AMBER),
+                None => ("Unknown · bridge check pending or unavailable", MUTED),
+            }
         };
         ui.horizontal(|ui| {
             ui.label(RichText::new("Prompt optimizer model:").strong().color(TEXT));
