@@ -15,6 +15,7 @@ dev = ["pytest>=8"]
 [project.scripts]
 stratagem-train = "stratagem_model.train:main"
 stratagem-generate = "stratagem_model.generate:main"
+stratagem-serve = "stratagem_model.serve:main"
 stratagem-prepare-corpus = "stratagem_model.corpus:main"
 stratagem-sft = "stratagem_model.sft_train:main"
 stratagem-prepare-sft = "stratagem_model.dataset_prep:main"
