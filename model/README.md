@@ -280,3 +280,19 @@ context only and are masked from the loss; the assistant's subsequent response
 is trained normally. Tool names and arguments are data, not permission grants.
 A separate runtime must validate schemas, enforce user permissions, and execute
 MCP calls. This PR does not implement MCP connectivity or execution.
+
+
+## Native local inference API
+
+Stratagem can load its own checkpoint and expose a local OpenAI-compatible
+chat API. This is separate from the Ollama bridge and does not use third-party
+model weights. See [NATIVE_INFERENCE.md](NATIVE_INFERENCE.md) for startup,
+request examples, authentication, and current limitations.
+
+```powershell
+stratagem-serve --checkpoint .\checkpoints\stratagem-sft --host 127.0.0.1 --port 11436
+```
+
+The first native server milestone supports non-streaming chat completions.
+It is an experimental API, not evidence that an untrained checkpoint is
+assistant-capable.
