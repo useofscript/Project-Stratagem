@@ -29,10 +29,17 @@ def read_sft_jsonl(paths: list[str]) -> str:
                     role, content = message.get("role"), message.get("content")
                     if role not in {"system", "user", "assistant", "tool"}:
                         raise ValueError(f"{path}:{line_number}: unsupported message role {role!r}")
-                    if not isinstance(content, str) or not content.strip():
+                    if isinstance(content, str) and content.strip():
+                        conversations.append(f"\n<{role}>\n{content}\n")
+                    elif role == "assistant" and "tool_calls" in message:
+                        calls = message["tool_calls"]
+                        if not isinstance(calls, list) or not calls:
+                            raise ValueError(f"{path}:{line_number}: assistant tool_calls must be a non-empty array")
+                        body = json.dumps({"tool_calls": calls}, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+                        conversations.append(f"\n<assistant_tool_call>\n{body}\n")
+                    else:
                         raise ValueError(f"{path}:{line_number}: message content must be non-empty text")
-                    conversations.append(f"\\n<{role}>\\n{content}\\n")
-    return "\\n".join(conversations)
+    return "\n".join(conversations)
 
 
 def main() -> None:
@@ -49,7 +56,7 @@ def main() -> None:
         if args.format == "sft-jsonl":
             corpus = read_sft_jsonl(args.input)
         else:
-            corpus = "\\n".join(Path(path).read_text(encoding="utf-8") for path in args.input)
+            corpus = "\n".join(Path(path).read_text(encoding="utf-8") for path in args.input)
     except (OSError, UnicodeError, ValueError) as exc:
         parser.error(str(exc))
     tokenizer = ByteBPETokenizer.train(
