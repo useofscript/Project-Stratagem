@@ -130,3 +130,70 @@ def test_async_tool_handler_uses_same_approval_and_audit_policy():
         assert executor.audit_log[-1].status == "success"
 
     asyncio.run(scenario())
+
+
+def test_persistent_allow_only_bypasses_approval_for_explicitly_opted_in_tool(tmp_path):
+    from stratagem_model.permission_store import PermissionStore
+
+    calls = []
+    registry = ToolRegistry()
+    registry.register(ToolDefinition(
+        "docs.search",
+        {"type": "object"},
+        lambda args: calls.append(args) or {"ok": True},
+        persistent_approval_allowed=True,
+    ))
+    store = PermissionStore(tmp_path / "permissions.json")
+    store.allow_tool("docs.search")
+    executor = ToolExecutor(registry, permission_store=store)
+
+    assert executor.execute(ToolCall("p1", "docs.search", {})) == {"ok": True}
+    assert calls == [{}]
+
+
+def test_persistent_allow_does_not_bypass_approval_for_default_tool(tmp_path):
+    from stratagem_model.permission_store import PermissionStore
+
+    registry = ToolRegistry()
+    registry.register(ToolDefinition("docs.delete", {"type": "object"}, lambda args: {"ok": True}))
+    store = PermissionStore(tmp_path / "permissions.json")
+    store.allow_tool("docs.delete")
+    executor = ToolExecutor(registry, permission_store=store)
+
+    with pytest.raises(ToolRuntimeError, match="approval required"):
+        executor.execute(ToolCall("p2", "docs.delete", {}))
+    assert executor.audit_log[-1].status == "approval_required"
+
+
+def test_persistent_deny_overrides_per_call_approval(tmp_path):
+    from stratagem_model.permission_store import PermissionStore
+
+    registry = ToolRegistry()
+    registry.register(ToolDefinition(
+        "docs.search", {"type": "object"}, lambda args: {"ok": True},
+        persistent_approval_allowed=True,
+    ))
+    store = PermissionStore(tmp_path / "permissions.json")
+    store.allow_tool("docs.search")
+    store.deny_tool("docs.search")
+    executor = ToolExecutor(registry, permission_store=store)
+
+    with pytest.raises(ToolRuntimeError, match="persistent permission"):
+        executor.execute(ToolCall("p3", "docs.search", {}), approved=True)
+    assert executor.audit_log[-1].status == "denied"
+
+
+def test_persistent_server_deny_applies_to_namespaced_tools(tmp_path):
+    from stratagem_model.permission_store import PermissionStore
+
+    registry = ToolRegistry()
+    registry.register(ToolDefinition(
+        "docs.search", {"type": "object"}, lambda args: {"ok": True},
+        persistent_approval_allowed=True,
+    ))
+    store = PermissionStore(tmp_path / "permissions.json")
+    store.deny_server("docs")
+    executor = ToolExecutor(registry, permission_store=store)
+
+    with pytest.raises(ToolRuntimeError, match="persistent permission"):
+        executor.execute(ToolCall("p4", "docs.search", {}), approved=True)
