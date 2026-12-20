@@ -221,3 +221,21 @@ Do not substitute a BPE tokenizer into an existing byte-token checkpoint.
 The initial trainer also reads input files into memory and uses a simple
 whole-stream BPE algorithm; large-corpus streaming and boundary-aware training
 are future improvements.
+
+### Using a BPE tokenizer end to end
+
+The native pretraining, generation, and SFT commands now load the tokenizer
+stored with the checkpoint. To pretrain with a learned BPE tokenizer:
+
+```powershell
+stratagem-tokenizer-train --input .\corpus.txt --out .\tokenizer-bpe.json --merges 2000
+stratagem-train --data .\corpus.txt --tokenizer .\tokenizer-bpe.json --out .\checkpoints\stratagem-bpe --steps 1000
+stratagem-generate --checkpoint .\checkpoints\stratagem-bpe --prompt "Hello" --tokens 80
+stratagem-sft --checkpoint .\checkpoints\stratagem-bpe --data .\datasets\v1\train.jsonl --out .\checkpoints\stratagem-bpe-sft
+```
+
+The checkpoint stores its tokenizer beside the model. Training resume verifies
+the tokenizer fingerprint as well as the corpus hash and model configuration.
+A tokenizer mismatch is rejected rather than silently resuming with changed
+token IDs. Existing byte-token checkpoints continue to load using their
+stored tokenizer.
