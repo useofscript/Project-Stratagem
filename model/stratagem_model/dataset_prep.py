@@ -41,8 +41,25 @@ def validate_record(record: Any, source_path: Path, line_number: int) -> dict[st
         content = message.get("content")
         if role not in _ALLOWED_ROLES:
             raise ValueError(f"{location}: message {index} has unsupported role {role!r}")
-        if not isinstance(content, str) or not content.strip():
+        if role == "assistant" and "tool_calls" in message:
+            calls = message["tool_calls"]
+            if not isinstance(calls, list) or not calls:
+                raise ValueError(f"{location}: assistant tool_calls must be a non-empty array")
+            for call_index, call in enumerate(calls):
+                if not isinstance(call, dict):
+                    raise ValueError(f"{location}: tool call {call_index} must be an object")
+                if not isinstance(call.get("id"), str) or not call["id"].strip():
+                    raise ValueError(f"{location}: tool call {call_index} needs an id")
+                if not isinstance(call.get("name"), str) or not call["name"].strip():
+                    raise ValueError(f"{location}: tool call {call_index} needs a name")
+                if not isinstance(call.get("arguments"), dict):
+                    raise ValueError(f"{location}: tool call {call_index} arguments must be an object")
+            if content is not None and (not isinstance(content, str) or not content.strip()):
+                raise ValueError(f"{location}: assistant content must be non-empty text when provided")
+        elif not isinstance(content, str) or not content.strip():
             raise ValueError(f"{location}: message {index} content must be non-empty text")
+        elif "tool_calls" in message:
+            raise ValueError(f"{location}: tool_calls are only valid on assistant messages")
         has_assistant = has_assistant or role == "assistant"
     if not has_assistant:
         raise ValueError(f"{location}: conversation has no assistant response")
