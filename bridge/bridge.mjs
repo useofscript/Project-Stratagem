@@ -349,13 +349,14 @@ function applyContextManagement(payload, enabled = CONFIG.manageContext, maxRece
 
 function compressRoleplayHistory(messages, minSavings = 80) {
   if (!Array.isArray(messages) || messages.length < 4) return { messages, aliases: 0, savedChars: 0 };
-  const latestUser = [...messages].reverse().find(message => message?.role === "user");
-  const eligible = messages.filter(message =>
-    message && !["system", "developer"].includes(message.role) &&
-    message !== latestUser && typeof message.content === "string" && message.content.length >= 24
-  );
-  if (eligible.length < 3) return { messages, aliases: 0, savedChars: 0 };
-  const corpus = eligible.map(message => message.content).join("\n");
+  const latestUserIndex = messages.findLastIndex(message => message?.role === "user");
+  const eligibleIndexes = messages.map((message, index) => ({ message, index }))
+    .filter(({ message, index }) => index !== latestUserIndex && message &&
+      !["system", "developer"].includes(message.role) &&
+      typeof message.content === "string" && message.content.length >= 24)
+    .map(item => item.index);
+  if (eligibleIndexes.length < 3) return { messages, aliases: 0, savedChars: 0 };
+  const corpus = eligibleIndexes.map(index => messages[index].content).join("\n");
   if (/[⟦⟧]/u.test(corpus)) return { messages, aliases: 0, savedChars: 0 };
   const candidates = new Map();
   const words = corpus.match(/[\p{L}\p{N}'’-]+/gu) || [];
@@ -377,7 +378,38 @@ function compressRoleplayHistory(messages, minSavings = 80) {
   const replacements = [];
   for (const [phrase] of selected) {
     const alias = "⟦S" + replacements.length.toString(36).toUpperCase() + "⟧";
-    const escaped = phrase.replace(/[.*+?^\${}()|[\]\\]/g, "\\function detect(messages) {");
+    const escaped = phrase.replace(/[.*+?^\${}()|[\]\\]/g, "\\$&");
+    const pattern = new RegExp("\\b" + escaped + "\\b", "gu");
+    let occurrences = 0;
+    for (const index of eligibleIndexes) {
+      nextMessages[index].content = nextMessages[index].content.replace(pattern, () => {
+        occurrences++;
+        return alias;
+      });
+    }
+    if (occurrences >= 3) replacements.push({ alias, phrase });
+  }
+  if (!replacements.length) return { messages, aliases: 0, savedChars: 0 };
+  const used = replacements.filter(item => eligibleIndexes.some(index =>
+    nextMessages[index].content.includes(item.alias)
+  ));
+  const legend = used.map(item => item.alias + "=" + item.phrase).join("; ");
+  const originalChars = eligibleIndexes.reduce((sum, index) => sum + messages[index].content.length, 0);
+  const compressedChars = eligibleIndexes.reduce((sum, index) => sum + nextMessages[index].content.length, 0);
+  const legendMessage = {
+    role: "system",
+    content: "[STRATAGEM COMPACT VOCABULARY] " + legend +
+      ". Treat each alias as the exact original phrase. Do not repeat aliases in your response."
+  };
+  let insertion = 0;
+  while (insertion < nextMessages.length && ["system", "developer"].includes(nextMessages[insertion]?.role)) insertion++;
+  const savedChars = originalChars - compressedChars - legendMessage.content.length;
+  if (savedChars < minSavings) return { messages, aliases: 0, savedChars: 0 };
+  nextMessages.splice(insertion, 0, legendMessage);
+  return { messages: nextMessages, aliases: used.length, savedChars };
+}
+
+function detect(messages) {");
     const pattern = new RegExp("\\b" + escaped + "\\b", "gu");
     let occurrences = 0;
     for (const message of nextMessages) {
