@@ -25,6 +25,7 @@ class MCPServerConfig:
     startup_timeout: float = 10.0
     request_timeout: float = 30.0
     shutdown_timeout: float = 2.0
+    max_message_bytes: int = 2_000_000
 
     def __post_init__(self) -> None:
         if not isinstance(self.command, str) or not self.command.strip():
@@ -33,6 +34,8 @@ class MCPServerConfig:
             raise ValueError("MCP server args must contain only strings")
         if min(self.startup_timeout, self.request_timeout, self.shutdown_timeout) <= 0:
             raise ValueError("MCP timeouts must be positive")
+        if not isinstance(self.max_message_bytes, int) or isinstance(self.max_message_bytes, bool) or self.max_message_bytes < 1024:
+            raise ValueError("max_message_bytes must be an integer of at least 1024")
         if self.env is not None and not all(
             isinstance(key, str) and isinstance(value, str) for key, value in self.env.items()
         ):
@@ -70,6 +73,7 @@ class MCPStdioClient:
                     stdin=asyncio.subprocess.PIPE,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.DEVNULL,
+                    limit=self.config.max_message_bytes,
                 ),
                 timeout=self.config.startup_timeout,
             )
@@ -153,7 +157,14 @@ class MCPStdioClient:
                 process.stdin.write(payload)
                 await asyncio.wait_for(process.stdin.drain(), timeout=self.config.request_timeout)
                 while True:
-                    line = await asyncio.wait_for(process.stdout.readline(), timeout=self.config.request_timeout)
+                    try:
+                        line = await asyncio.wait_for(
+                            process.stdout.readline(), timeout=self.config.request_timeout
+                        )
+                    except ValueError as exc:
+                        raise MCPClientError(
+                            f"MCP {method} response exceeded the configured message limit"
+                        ) from exc
                     if not line:
                         raise MCPClientError("MCP server closed stdout before replying")
                     try:
