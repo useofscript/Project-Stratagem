@@ -71,3 +71,18 @@ def test_http_server_health_models_auth_and_completion():
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+
+def test_load_model_reads_native_checkpoint(tmp_path):
+    torch.manual_seed(9)
+    config = ModelConfig(vocab_size=259,context_length=32,d_model=16,n_heads=2,n_layers=1)
+    model = StratagemLM(config)
+    config.save(tmp_path / "config.json")
+    ByteTokenizer().save(tmp_path / "tokenizer.json")
+    torch.save({"model":model.state_dict()},tmp_path / "model.pt")
+    from stratagem_model.serve import load_model
+    loaded, tokenizer, device = load_model(tmp_path,"cpu")
+    assert loaded.config == config
+    assert tokenizer.vocab_size == 259
+    assert device.type == "cpu"
