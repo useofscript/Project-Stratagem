@@ -1,8 +1,12 @@
-"""Train a small Stratagem decoder model on a local plain-text corpus."""
+"""Train Stratagem in restartable, bounded sessions on a local corpus."""
 
 import argparse
+import hashlib
+import json
 import math
+import os
 from pathlib import Path
+from typing import Any
 
 import torch
 
@@ -12,7 +16,6 @@ from .tokenizer import ByteTokenizer
 
 
 def make_batches(tokens: torch.Tensor, batch_size: int, context: int, device: torch.device):
-    # A batch start must leave room for context input tokens and context targets.
     max_start = tokens.numel() - context - 1
     if max_start < 0:
         raise ValueError(f"corpus is too small: need at least {context + 2} encoded tokens")
@@ -23,11 +26,79 @@ def make_batches(tokens: torch.Tensor, batch_size: int, context: int, device: to
         yield x.to(device), y.to(device)
 
 
+def corpus_digest(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def atomic_torch_save(payload: dict[str, Any], path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    torch.save(payload, temporary)
+    os.replace(temporary, path)
+
+
+def save_checkpoint(
+    output: Path,
+    model: StratagemLM,
+    optimizer: torch.optim.Optimizer,
+    config: ModelConfig,
+    tokenizer: ByteTokenizer,
+    step: int,
+    digest: str,
+) -> None:
+    state = {
+        "format_version": 1,
+        "step": step,
+        "model": model.state_dict(),
+        "optimizer": optimizer.state_dict(),
+        "config": config.__dict__,
+        "corpus_sha256": digest,
+        "torch_rng_state": torch.get_rng_state(),
+        "cuda_rng_states": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else [],
+    }
+    atomic_torch_save(state, output / "training_state.pt")
+    # Keep a separate weights-only file for the inference command.
+    atomic_torch_save({"model": model.state_dict(), "config": config.__dict__}, output / "model.pt")
+    config.save(output / "config.json")
+    tokenizer.save(output / "tokenizer.json")
+
+
+def load_checkpoint(
+    path: Path,
+    model: StratagemLM,
+    optimizer: torch.optim.Optimizer,
+    config: ModelConfig,
+    digest: str,
+    device: torch.device,
+) -> int:
+    state_path = path / "training_state.pt"
+    if not state_path.is_file():
+        raise FileNotFoundError(f"resume state not found: {state_path}")
+    # This file is a locally generated training checkpoint, not an untrusted download.
+    state = torch.load(state_path, map_location=device, weights_only=False)
+    if state.get("format_version") != 1:
+        raise ValueError("unsupported training checkpoint format")
+    if state.get("config") != config.__dict__:
+        raise ValueError("resume configuration differs from the saved checkpoint")
+    if state.get("corpus_sha256") != digest:
+        raise ValueError("training corpus changed; refusing an unsafe resume")
+    model.load_state_dict(state["model"])
+    optimizer.load_state_dict(state["optimizer"])
+    torch.set_rng_state(state["torch_rng_state"].cpu())
+    if device.type == "cuda" and state.get("cuda_rng_states"):
+        torch.cuda.set_rng_state_all(state["cuda_rng_states"])
+    return int(state["step"])
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", required=True, help="UTF-8 .txt training corpus")
     parser.add_argument("--out", default="checkpoints/stratagem-small")
-    parser.add_argument("--steps", type=int, default=1000)
+    parser.add_argument("--steps", type=int, default=1000, help="additional steps for this session")
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--context", type=int, default=256)
     parser.add_argument("--layers", type=int, default=4)
@@ -35,14 +106,17 @@ def main() -> None:
     parser.add_argument("--heads", type=int, default=4)
     parser.add_argument("--learning-rate", type=float, default=3e-4)
     parser.add_argument("--seed", type=int, default=1337)
+    parser.add_argument("--checkpoint-every", type=int, default=100)
+    parser.add_argument("--resume", action="store_true", help="resume optimizer, RNG, and model state")
     args = parser.parse_args()
-    if args.steps < 1 or args.batch_size < 1:
-        parser.error("--steps and --batch-size must be positive")
+    if min(args.steps, args.batch_size, args.checkpoint_every) < 1:
+        parser.error("--steps, --batch-size, and --checkpoint-every must be positive")
 
-    torch.manual_seed(args.seed)
-    text = Path(args.data).read_text(encoding="utf-8")
+    data_path = Path(args.data)
+    text = data_path.read_text(encoding="utf-8")
     tokenizer = ByteTokenizer()
     tokens = torch.tensor(tokenizer.encode(text), dtype=torch.long)
+    digest = corpus_digest(data_path)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     config = ModelConfig(
         vocab_size=tokenizer.vocab_size,
@@ -51,12 +125,27 @@ def main() -> None:
         n_heads=args.heads,
         n_layers=args.layers,
     )
+
+    output = Path(args.out)
+    output.mkdir(parents=True, exist_ok=True)
+    if args.resume:
+        # RNG state is restored after model initialization below.
+        pass
+    else:
+        torch.manual_seed(args.seed)
+        if torch.cuda.is_available():
+            torch.cuda.manual_seed_all(args.seed)
+
     model = StratagemLM(config).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.learning_rate)
+    start_step = 0
+    if args.resume:
+        start_step = load_checkpoint(output, model, optimizer, config, digest, device)
+        print(f"Resumed from global step {start_step}")
     batches = make_batches(tokens, args.batch_size, args.context, device)
 
     model.train()
-    for step in range(1, args.steps + 1):
+    for local_step in range(1, args.steps + 1):
         x, y = next(batches)
         _, loss = model(x, y)
         assert loss is not None
@@ -64,16 +153,15 @@ def main() -> None:
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         optimizer.step()
-        if step == 1 or step % 50 == 0 or step == args.steps:
+        global_step = start_step + local_step
+        if local_step == 1 or local_step % 50 == 0 or local_step == args.steps:
             perplexity = math.exp(min(loss.item(), 20))
-            print(f"step {step:>6}/{args.steps} | loss {loss.item():.4f} | ppl {perplexity:.2f}")
+            print(f"step {global_step:>8} | session {local_step:>5}/{args.steps} | loss {loss.item():.4f} | ppl {perplexity:.2f}")
+        if local_step % args.checkpoint_every == 0 or local_step == args.steps:
+            save_checkpoint(output, model, optimizer, config, tokenizer, global_step, digest)
+            print(f"Checkpoint saved at global step {global_step}")
 
-    output = Path(args.out)
-    output.mkdir(parents=True, exist_ok=True)
-    torch.save({"model": model.state_dict(), "config": config.__dict__}, output / "model.pt")
-    config.save(output / "config.json")
-    tokenizer.save(output / "tokenizer.json")
-    print(f"Saved Stratagem checkpoint to {output.resolve()}")
+    print(f"Session complete. Global step: {start_step + args.steps}. Checkpoint: {output.resolve()}")
 
 
 if __name__ == "__main__":
