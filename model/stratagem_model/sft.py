@@ -12,7 +12,7 @@ from typing import Any
 import torch
 from torch.utils.data import Dataset
 
-from .tokenizer import ByteTokenizer
+from .tokenizer import ByteTokenizer\nfrom typing import Any
 
 IGNORE_INDEX = -100
 _ALLOWED_ROLES = {"system", "user", "assistant", "tool"}
@@ -20,7 +20,7 @@ _ALLOWED_ROLES = {"system", "user", "assistant", "tool"}
 
 def encode_messages(
     messages: list[dict[str, Any]],
-    tokenizer: ByteTokenizer,
+    tokenizer: Any,
     context_length: int,
 ) -> tuple[list[int], list[int]]:
     """Encode a conversation and return token IDs plus assistant-only labels."""
@@ -65,10 +65,10 @@ def encode_messages(
 class SFTDataset(Dataset):
     """Fixed-size causal-LM windows with loss masked outside assistant turns."""
 
-    def __init__(self, path: str | Path, context_length: int = 512):
+    def __init__(self, path: str | Path, context_length: int = 512, tokenizer: Any | None = None):
         self.path = Path(path)
         self.context_length = context_length
-        tokenizer = ByteTokenizer()
+        tokenizer = tokenizer or ByteTokenizer()
         self.examples: list[tuple[torch.Tensor, torch.Tensor]] = []
         if context_length < 2:
             raise ValueError("context_length must be at least 2")
