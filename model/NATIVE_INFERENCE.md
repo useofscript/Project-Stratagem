@@ -49,6 +49,9 @@ is explicitly required and protected.
 
 The model still needs substantial pretraining and supervised fine-tuning.
 Exposing an API does not make an untrained checkpoint capable. The server has
-no KV cache, batching, quantization, speculative decoding, or tool-call
-execution. Generation recomputes the full context for each token and requests
-are serialized to limit concurrent GPU memory pressure.
+a request-local key/value (KV) cache for incremental decoding, avoiding
+repeated computation of the prompt and prior generated tokens. When the
+absolute-position context window fills, it falls back to the existing
+sliding-window recomputation behavior. It still has no batching, quantization,
+speculative decoding, or tool-call execution; requests are serialized to limit
+concurrent GPU memory pressure.
