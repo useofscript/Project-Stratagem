@@ -409,7 +409,7 @@ function compressRoleplayHistory(messages, minSavings = 80) {
   return { messages: nextMessages, aliases: used.length, savedChars };
 }
 
-function detect(messages) {");
+function detect(messages) {
     const pattern = new RegExp("\\b" + escaped + "\\b", "gu");
     let occurrences = 0;
     for (const message of nextMessages) {
