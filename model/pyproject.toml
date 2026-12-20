@@ -17,6 +17,7 @@ stratagem-train = "stratagem_model.train:main"
 stratagem-generate = "stratagem_model.generate:main"
 stratagem-prepare-corpus = "stratagem_model.corpus:main"
 stratagem-sft = "stratagem_model.sft_train:main"
+stratagem-prepare-sft = "stratagem_model.dataset_prep:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
