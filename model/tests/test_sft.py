@@ -55,7 +55,7 @@ def test_sft_dataset_uses_checkpoint_bpe_tokenizer(tmp_path):
         json.dumps({"messages": [
             {"role": "user", "content": "hello"},
             {"role": "assistant", "content": "hello world"},
-        ]}) + "\\n",
+        ]}) + "\n",
         encoding="utf-8",
     )
     dataset = SFTDataset(path, context_length=32, tokenizer=tokenizer)
