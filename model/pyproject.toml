@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "stratagem-model"
+version = "0.1.0"
+description = "From-scratch foundation-model research and training scaffold for Stratagem."
+requires-python = ">=3.10"
+dependencies = ["torch>=2.2"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+stratagem-train = "stratagem_model.train:main"
+stratagem-generate = "stratagem_model.generate:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["stratagem_model*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

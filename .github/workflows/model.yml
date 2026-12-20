@@ -1,0 +1,31 @@
+name: Stratagem model tests
+
+on:
+  push:
+    paths:
+      - "model/**"
+      - ".github/workflows/model.yml"
+  pull_request:
+    paths:
+      - "model/**"
+      - ".github/workflows/model.yml"
+
+jobs:
+  model-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: model/pyproject.toml
+      - name: Install CPU PyTorch and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -e ".[dev]"
+        working-directory: model
+      - name: Run model tests
+        run: python -m pytest -q
+        working-directory: model

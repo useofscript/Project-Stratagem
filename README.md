@@ -167,3 +167,19 @@ The token file is protected with Windows DPAPI and is intended to be decrypted b
 - **Stop All** terminates only child processes that Stratagem itself launched.
 - Existing Ollama services or bridge processes are not terminated.
 - Service stdout and stderr are written to separate log files so startup failures can be diagnosed.
+
+
+## Stratagem Foundation Model (experimental)
+
+The `model/` directory now contains the first from-scratch Stratagem neural
+language-model implementation. It includes an independently initialized
+decoder-only Transformer, a reversible byte tokenizer, a local PyTorch training
+loop, checkpoint export, and text generation. It does not depend on Ollama or
+load another model's weights.
+
+This is an early research baseline, not yet a capable assistant model. The
+initial byte tokenizer is intentionally simple; meaningful pretraining will
+require a trained subword tokenizer, carefully licensed and filtered datasets,
+validation/evaluation infrastructure, and substantially more compute. See
+[`model/README.md`](model/README.md) for setup, training commands, limitations,
+and the staged roadmap.
