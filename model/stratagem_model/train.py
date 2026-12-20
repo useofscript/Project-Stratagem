@@ -57,7 +57,7 @@ def save_checkpoint(
         "optimizer": optimizer.state_dict(),
         "config": config.__dict__,
         "corpus_sha256": digest,
-        "tokenizer_sha256": tokenizer_fingerprint,
+        "tokenizer_sha256": tokenizer_fingerprint,\n        "validation_corpus_sha256": validation_digest,
         "torch_rng_state": torch.get_rng_state(),
         "cuda_rng_states": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else [],
     }
@@ -100,7 +100,7 @@ def load_checkpoint(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", required=True, help="UTF-8 .txt training corpus")
-    parser.add_argument("--tokenizer", help="trained Stratagem tokenizer JSON; defaults to byte tokenizer")
+    parser.add_argument("--tokenizer", help="trained Stratagem tokenizer JSON; defaults to byte tokenizer")\n    parser.add_argument("--validation-data", help="separate UTF-8 held-out corpus for validation")\n    parser.add_argument("--eval-batches", type=int, default=20, help="maximum validation batches per checkpoint")
     parser.add_argument("--out", default="checkpoints/stratagem-small")
     parser.add_argument("--steps", type=int, default=1000, help="additional steps for this session")
     parser.add_argument("--batch-size", type=int, default=16)
