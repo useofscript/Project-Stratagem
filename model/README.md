@@ -154,3 +154,28 @@ personal data.
 Do not train on private conversations, credentials, personal data, or
 copyrighted corpora without appropriate permission. Keep datasets and
 checkpoints outside Git.
+
+## General-purpose supervised fine-tuning
+
+Stratagem's SFT input is JSONL with one conversation per line:
+
+```json
+{"messages":[{"role":"system","content":"Be accurate."},{"role":"user","content":"Write a Rust function."},{"role":"assistant","content":"fn example() {}"}],"metadata":{"domain":"code","source":"owned-or-licensed-source","license":"documented-license"}}
+```
+
+The initial SFT utility supports `system`, `user`, `assistant`, and `tool`
+message roles. It masks system, user, and tool tokens from the loss; only
+assistant content and assistant end markers are training targets. This avoids
+teaching the model to imitate user prompts as assistant responses.
+
+Run a bounded fine-tuning session from an existing Stratagem checkpoint:
+
+```powershell
+stratagem-sft --checkpoint .\checkpoints\stratagem-base --data .\sft-train.jsonl --out .\checkpoints\stratagem-sft --steps 500 --batch-size 2 --context 256
+```
+
+This first SFT implementation is deliberately small: it does not yet support
+structured tool-call payloads, validation-based early stopping, optimizer
+resume, or distributed training. Keep domain and license provenance in dataset
+metadata and evaluate each capability separately before combining datasets.
+See [the general-purpose model roadmap](../docs/GENERAL_PURPOSE_MODEL_ROADMAP.md).
