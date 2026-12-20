@@ -23,11 +23,14 @@ try {
     & $python -m pip install -e .
     if ($LASTEXITCODE -ne 0) { throw "Could not install Stratagem model dependencies." }
 
-    $cuda = & $python -c "import torch; print('CUDA available:', torch.cuda.is_available()); print(torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU fallback')"
-    if ($LASTEXITCODE -ne 0) { throw "PyTorch environment check failed." }
-    $cuda | ForEach-Object { Write-Host $_ }
+    & $python -c "import torch; print(torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CUDA unavailable')"
+    $cudaAvailable = ($LASTEXITCODE -eq 0) -and ((& $python -c "import torch; print(int(torch.cuda.is_available()))") -eq "1")
+    if (-not $cudaAvailable -and $env:STRATAGEM_ALLOW_CPU -ne "1") {
+        throw "CUDA is unavailable in this runner account. Install CUDA-enabled PyTorch, or set STRATAGEM_ALLOW_CPU=1 to explicitly permit CPU training."
+    }
+    if (-not $cudaAvailable) { Write-Warning "CPU training explicitly enabled; this will be substantially slower." }
 
-    $args = @(
+    $trainArgs = @(
         "-m", "stratagem_model.train",
         "--data", $corpus,
         "--out", $checkpoint,
@@ -40,9 +43,9 @@ try {
         "--batch-size", "8"
     )
     if (Test-Path -LiteralPath (Join-Path $checkpoint "training_state.pt")) {
-        $args += "--resume"
+        $trainArgs += "--resume"
     }
-    & $python @args
+    & $python @trainArgs
     if ($LASTEXITCODE -ne 0) { throw "Stratagem training session failed with exit code $LASTEXITCODE." }
 }
 finally {
