@@ -4,8 +4,12 @@
 are host-defined aliases and are validated before any process is launched.
 
 ```python
-from stratagem_model import MCPServerConfig, MCPServerManager
+from stratagem_model import (
+    MCPServerConfig, MCPServerManager, MultiMCPAgentSession,
+    ToolExecutor, ToolRegistry,
+)
 
+executor = ToolExecutor(ToolRegistry())
 manager = MCPServerManager({
     "docs": MCPServerConfig(command="npx", args=("-y", "trusted-docs-server")),
     "code": MCPServerConfig(command="python", args=("-m", "trusted_code_server")),
