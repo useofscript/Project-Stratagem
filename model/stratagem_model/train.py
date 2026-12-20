@@ -78,8 +78,7 @@ def load_checkpoint(
     state_path = path / "training_state.pt"
     if not state_path.is_file():
         raise FileNotFoundError(f"resume state not found: {state_path}")
-    # This file is a locally generated training checkpoint, not an untrusted download.
-    state = torch.load(state_path, map_location=device, weights_only=False)
+    state = torch.load(state_path, map_location=device, weights_only=True)
     if state.get("format_version") != 1:
         raise ValueError("unsupported training checkpoint format")
     if state.get("config") != config.__dict__:
@@ -111,6 +110,8 @@ def main() -> None:
     args = parser.parse_args()
     if min(args.steps, args.batch_size, args.checkpoint_every) < 1:
         parser.error("--steps, --batch-size, and --checkpoint-every must be positive")
+    if args.learning_rate <= 0:
+        parser.error("--learning-rate must be positive")
 
     data_path = Path(args.data)
     text = data_path.read_text(encoding="utf-8")
@@ -128,10 +129,7 @@ def main() -> None:
 
     output = Path(args.out)
     output.mkdir(parents=True, exist_ok=True)
-    if args.resume:
-        # RNG state is restored after model initialization below.
-        pass
-    else:
+    if not args.resume:
         torch.manual_seed(args.seed)
         if torch.cuda.is_available():
             torch.cuda.manual_seed_all(args.seed)
