@@ -410,37 +410,6 @@ function compressRoleplayHistory(messages, minSavings = 80) {
 }
 
 function detect(messages) {
-    const pattern = new RegExp("\\b" + escaped + "\\b", "gu");
-    let occurrences = 0;
-    for (const message of nextMessages) {
-      if (message === latestUser || typeof message.content !== "string" ||
-          ["system", "developer"].includes(message.role)) continue;
-      message.content = message.content.replace(pattern, () => { occurrences++; return alias; });
-    }
-    if (occurrences >= 3) replacements.push({ alias, phrase });
-  }
-  if (!replacements.length) return { messages, aliases: 0, savedChars: 0 };
-  const used = replacements.filter(item => nextMessages.some(message =>
-    typeof message.content === "string" && message.content.includes(item.alias)
-  ));
-  const legend = used.map(item => item.alias + "=" + item.phrase).join("; ");
-  const originalChars = eligible.reduce((sum, message) => sum + message.content.length, 0);
-  const compressedChars = nextMessages.reduce((sum, message) =>
-    sum + (typeof message.content === "string" ? message.content.length : 0), 0);
-  const legendMessage = {
-    role: "system",
-    content: "[STRATAGEM COMPACT VOCABULARY] " + legend +
-      ". Treat each alias as the exact original phrase. Do not repeat aliases in your response."
-  };
-  let insertion = 0;
-  while (insertion < nextMessages.length && ["system", "developer"].includes(nextMessages[insertion]?.role)) insertion++;
-  const savedChars = originalChars - compressedChars - legendMessage.content.length;
-  if (savedChars < minSavings) return { messages, aliases: 0, savedChars: 0 };
-  nextMessages.splice(insertion, 0, legendMessage);
-  return { messages: nextMessages, aliases: used.length, savedChars };
-}
-
-function detect(messages) {
   if (!Array.isArray(messages)) return "general";
   const valid = messages.filter(message =>
     message && typeof message === "object" && !Array.isArray(message) &&
