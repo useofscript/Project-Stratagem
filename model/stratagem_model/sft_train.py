@@ -10,7 +10,7 @@ from torch.utils.data import DataLoader
 from .config import ModelConfig
 from .model import StratagemLM
 from .sft import SFTDataset
-from .tokenizer import ByteTokenizer
+from .tokenizer_loader import load_tokenizer
 
 
 def main() -> None:
@@ -34,10 +34,10 @@ def main() -> None:
     if args.context > config.context_length:
         parser.error(f"--context cannot exceed checkpoint context length ({config.context_length})")
 
-    model = StratagemLM(config).to(device)
+    tokenizer = load_tokenizer(base / "tokenizer.json")\n    if tokenizer.vocab_size != config.vocab_size:\n        parser.error("checkpoint tokenizer vocabulary does not match model configuration")\n\n    model = StratagemLM(config).to(device)
     state = torch.load(base / "model.pt", map_location=device, weights_only=True)
     model.load_state_dict(state["model"])
-    dataset = SFTDataset(args.data, context_length=args.context)
+    dataset = SFTDataset(args.data, context_length=args.context, tokenizer=tokenizer)
     loader = DataLoader(dataset, batch_size=args.batch_size, shuffle=True, drop_last=False)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.learning_rate)
 
@@ -64,7 +64,7 @@ def main() -> None:
     output.mkdir(parents=True, exist_ok=True)
     torch.save({"model": model.state_dict(), "config": config.__dict__}, output / "model.pt")
     config.save(output / "config.json")
-    ByteTokenizer().save(output / "tokenizer.json")
+    tokenizer.save(output / "tokenizer.json")
     print(f"Saved fine-tuned Stratagem checkpoint to {output.resolve()}")
 
 
