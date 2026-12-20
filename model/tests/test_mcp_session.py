@@ -137,3 +137,53 @@ def test_multi_server_session_rejects_invalid_server_ids():
     client, executor, _ = make_session()
     with pytest.raises(ValueError, match="server IDs"):
         MultiMCPAgentSession({"bad.server.id": client}, executor)
+
+
+def test_mcp_session_persistent_grant_requires_host_tool_opt_in(tmp_path):
+    from stratagem_model.permission_store import PermissionStore
+
+    async def scenario():
+        client = MCPStdioClient(MCPServerConfig(
+            command=sys.executable, args=("-u", "-c", SERVER),
+            startup_timeout=5, request_timeout=5, shutdown_timeout=1,
+        ))
+        store = PermissionStore(tmp_path / "permissions.json")
+        store.allow_tool("test.echo")
+        executor = ToolExecutor(ToolRegistry(), permission_store=store)
+        session = MCPAgentSession(
+            client, executor, persistent_approval_tools=frozenset({"test.echo"})
+        )
+        await client.connect()
+        await session.discover()
+        result = await session.call(ToolCall("persistent_1", "test.echo", {"message": "remembered"}))
+        assert result["content"][0]["text"] == "remembered"
+        await client.close()
+
+    asyncio.run(scenario())
+
+
+def test_multi_server_session_persistent_grant_uses_namespaced_tool_opt_in(tmp_path):
+    from stratagem_model.mcp_session import MultiMCPAgentSession
+    from stratagem_model.permission_store import PermissionStore
+
+    async def scenario():
+        client = MCPStdioClient(MCPServerConfig(
+            command=sys.executable, args=("-u", "-c", SERVER),
+            startup_timeout=5, request_timeout=5, shutdown_timeout=1,
+        ))
+        store = PermissionStore(tmp_path / "permissions.json")
+        store.allow_server("docs")
+        executor = ToolExecutor(ToolRegistry(), permission_store=store)
+        session = MultiMCPAgentSession(
+            {"docs": client}, executor,
+            persistent_approval_tools=frozenset({"docs.test.echo"}),
+        )
+        await client.connect()
+        await session.discover()
+        result = await session.call(
+            ToolCall("persistent_2", "docs.test.echo", {"message": "server grant"})
+        )
+        assert result["content"][0]["text"] == "server grant"
+        await client.close()
+
+    asyncio.run(scenario())
