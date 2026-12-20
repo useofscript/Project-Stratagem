@@ -33,7 +33,7 @@ class PermissionStore:
 
     @staticmethod
     def _validate_scope(scope: str, name: str) -> None:
-        if scope not in {"tool", "server"}:
+        if not isinstance(scope, str) or scope not in {"tool", "server"}:
             raise PermissionStoreError("permission scope must be 'tool' or 'server'")
         if not isinstance(name, str) or not name or name.strip() != name:
             raise PermissionStoreError("permission name must be a non-empty trimmed string")
@@ -56,7 +56,7 @@ class PermissionStore:
                     raise PermissionStoreError("permission store contains a malformed record")
                 scope, name, decision = record.get("scope"), record.get("name"), record.get("decision")
                 self._validate_scope(scope, name)
-                if decision not in self.DECISIONS:
+                if not isinstance(decision, str) or decision not in self.DECISIONS:
                     raise PermissionStoreError("permission store contains an invalid decision")
                 expires_at = record.get("expires_at")
                 if expires_at is not None and (
@@ -125,7 +125,7 @@ class PermissionStore:
 
     def set(self, scope: str, name: str, decision: str, *, ttl_seconds: float | None = None) -> None:
         self._validate_scope(scope, name)
-        if decision not in self.DECISIONS:
+        if not isinstance(decision, str) or decision not in self.DECISIONS:
             raise PermissionStoreError("decision must be 'allow' or 'deny'")
         if ttl_seconds is not None and (
             isinstance(ttl_seconds, bool) or not isinstance(ttl_seconds, (int, float))
@@ -179,7 +179,7 @@ class PermissionStore:
         self._validate_scope("tool", tool_name)
         current = time.time() if now is None else now
         with self._lock:
-            changed = self._prune_expired_locked(current, persist=True)
+            self._prune_expired_locked(current, persist=True)
             exact = self._records.get(("tool", tool_name))
             if exact is not None:
                 return exact["decision"]
