@@ -42,6 +42,10 @@ def test_http_server_health_models_auth_and_completion():
             assert json.load(response)["status"] == "ok"
         with urllib.request.urlopen(base+"/v1/models") as response:
             assert json.load(response)["data"][0]["id"] == "stratagem-native"
+        with urllib.request.urlopen(base+"/api/version") as response:
+            assert json.load(response)["version"] == "0.1.0"
+        with urllib.request.urlopen(base+"/api/tags") as response:
+            assert json.load(response)["models"][0]["name"] == "stratagem-native"
         data = json.dumps({"model":"stratagem-native","messages":[{"role":"user","content":"Hi"}],"max_tokens":2,"stream":False}).encode()
         request = urllib.request.Request(base+"/v1/chat/completions",data=data,headers={"Content-Type":"application/json"},method="POST")
         with pytest.raises(urllib.error.HTTPError) as error:
@@ -53,6 +57,16 @@ def test_http_server_health_models_auth_and_completion():
         assert result["object"] == "chat.completion"
         assert result["choices"][0]["message"]["role"] == "assistant"
         assert result["usage"]["prompt_tokens"] > 0
+        show = urllib.request.Request(base+"/api/show",data=json.dumps({"name":"stratagem-native"}).encode(),
+                                      headers={"Content-Type":"application/json","Authorization":"Bearer test-secret"},method="POST")
+        with urllib.request.urlopen(show) as response:
+            assert json.load(response)["model_info"]["stratagem.context_length"] == 64
+        stream_request = urllib.request.Request(base+"/v1/chat/completions",
+            data=json.dumps({"model":"stratagem-native","messages":[{"role":"user","content":"Hi"}],"max_tokens":2,"stream":True}).encode(),
+            headers={"Content-Type":"application/json","Authorization":"Bearer test-secret"},method="POST")
+        with urllib.request.urlopen(stream_request) as response:
+            stream_body = response.read().decode()
+        assert "chat.completion.chunk" in stream_body and "data: [DONE]" in stream_body
     finally:
         server.shutdown()
         server.server_close()
