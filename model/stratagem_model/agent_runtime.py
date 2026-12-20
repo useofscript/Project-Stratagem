@@ -147,8 +147,7 @@ class ToolExecutor:
     def begin_turn(self) -> None:
         self._executed_this_turn = 0
 
-    def execute(self, call: ToolCall, *, approved: bool = False) -> Any:
-        """Execute one registered handler only after validation and approval."""
+    def _authorize(self, call: ToolCall, *, approved: bool) -> ToolDefinition:
         if not isinstance(call, ToolCall):
             raise ToolRuntimeError("call must be a ToolCall")
         if not call.id or not isinstance(call.id, str):
@@ -170,11 +169,43 @@ class ToolExecutor:
             raise ToolRuntimeError("per-turn tool execution limit reached")
         validate_json_schema(call.arguments, tool.input_schema)
         self._executed_this_turn += 1
+        return tool
+
+    def _validate_result(self, result: Any) -> None:
+        try:
+            encoded = json.dumps(result, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        except (TypeError, ValueError) as exc:
+            raise ToolRuntimeError("tool result must be finite JSON data") from exc
+        if len(encoded) > self.max_result_bytes:
+            raise ToolRuntimeError("tool result exceeds configured size limit")
+
+    def execute(self, call: ToolCall, *, approved: bool = False) -> Any:
+        """Execute a synchronous handler after validation and explicit approval."""
+        tool = self._authorize(call, approved=approved)
         try:
             result = tool.handler(call.arguments)
-            encoded = json.dumps(result, ensure_ascii=False, allow_nan=False).encode("utf-8")
-            if len(encoded) > self.max_result_bytes:
-                raise ToolRuntimeError("tool result exceeds configured size limit")
+            if hasattr(result, "__await__"):
+                close = getattr(result, "close", None)
+                if callable(close):
+                    close()
+                raise ToolRuntimeError("async tool handler requires execute_async")
+            self._validate_result(result)
+        except Exception as exc:
+            self._audit(call, "error", type(exc).__name__)
+            if isinstance(exc, ToolRuntimeError):
+                raise
+            raise ToolRuntimeError(f"tool execution failed: {type(exc).__name__}") from exc
+        self._audit(call, "success")
+        return result
+
+    async def execute_async(self, call: ToolCall, *, approved: bool = False) -> Any:
+        """Execute a synchronous or asynchronous handler under the same policy."""
+        tool = self._authorize(call, approved=approved)
+        try:
+            result = tool.handler(call.arguments)
+            if hasattr(result, "__await__"):
+                result = await result
+            self._validate_result(result)
         except Exception as exc:
             self._audit(call, "error", type(exc).__name__)
             if isinstance(exc, ToolRuntimeError):
