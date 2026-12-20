@@ -2,7 +2,7 @@
 
 This experimental server loads a checkpoint produced by Stratagem's own
 training/SFT pipeline and exposes an OpenAI-compatible local chat endpoint.
-It does not use Ollama or load third-party model weights.
+It does not use Ollama or third-party model weights.
 
 ## Start
 
@@ -18,34 +18,37 @@ CUDA is selected automatically when PyTorch detects it; use --device cpu or
 ## API
 
 - GET /health: readiness and compute device.
-- GET /v1/models: lists stratagem-native.
-- POST /v1/chat/completions: accepts OpenAI-style messages, model, max_tokens
-  (1-512), and temperature (>0 to 2).
+- GET /v1/models: OpenAI-compatible model list.
+- POST /v1/chat/completions: OpenAI-style messages, model, max_tokens (1-512),
+  temperature (>0 to 2), and stream.
+- GET /api/version, GET /api/tags, POST /api/show: small Ollama-compatible
+  discovery endpoints so the existing Stratagem bridge can inspect the native
+  model and its context length.
 
-Example PowerShell request:
+Both non-streaming JSON and Server-Sent Events are supported. For stream=true,
+the server currently computes the full completion first and then emits a
+valid SSE response. This is buffered SSE, not token-by-token streaming.
 
-    $body = @{
-      model = "stratagem-native"
-      messages = @(@{ role = "user"; content = "Explain Rust ownership." })
-      max_tokens = 96
-      temperature = 0.7
-      stream = $false
-    } | ConvertTo-Json -Depth 8
-    Invoke-RestMethod http://127.0.0.1:11436/v1/chat/completions -Method Post -ContentType "application/json" -Body $body
+## Use with the existing bridge
 
-Streaming is deliberately rejected in this milestone rather than falsely
-claiming token streaming. The model recomputes over its context for each token
-and does not yet have a KV cache. Requests are serialized to limit concurrent
-GPU memory pressure.
+Set OLLAMA_URL to http://127.0.0.1:11436 and STRATAGEM_FAST_MODE=true in the
+bridge environment. Fast mode skips the Ollama-native optimizer, while the
+compatibility endpoints allow bridge health, model discovery, and target
+request forwarding to work with the native service. The model ID is
+stratagem-native. Do not expect the optimizer model configured for Ollama to
+run on this native checkpoint.
+
+## Security
 
 For non-loopback binding, set STRATAGEM_API_KEY before starting the server.
-Clients must send Authorization: Bearer <key>. Keep loopback binding unless
-remote access is explicitly required and protected.
+Clients must send Authorization: Bearer <key>. The key protects health,
+model discovery, and chat routes. Keep loopback binding unless remote access
+is explicitly required and protected.
 
 ## Limitations
 
 The model still needs substantial pretraining and supervised fine-tuning.
-Exposing an API does not make an untrained checkpoint capable. This is an
-experimental integration milestone, not a production inference engine. It
-does not yet provide streaming, KV cache, batching, quantization, speculative
-decoding, or tool-call execution.
+Exposing an API does not make an untrained checkpoint capable. The server has
+no KV cache, batching, quantization, speculative decoding, or tool-call
+execution. Generation recomputes the full context for each token and requests
+are serialized to limit concurrent GPU memory pressure.
