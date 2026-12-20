@@ -8,6 +8,7 @@ from urllib.parse import urlparse
 import torch
 from .config import ModelConfig
 from .model import StratagemLM
+from .inference import forward_with_cache
 from .tokenizer_loader import load_tokenizer
 
 MODEL_ID = "stratagem-native"
@@ -45,8 +46,8 @@ def generate_completion(model: StratagemLM, tokenizer: Any, messages: list[dict[
     was_training = model.training
     model.eval()
     try:
-        for _ in range(max_tokens):
-            logits, _ = model(tokens[:, -model.config.context_length:])
+        logits, cache = forward_with_cache(model, tokens)
+        for step in range(max_tokens):
             next_logits = logits[:, -1, :]
             next_id = (torch.argmax(next_logits, dim=-1, keepdim=True) if temperature == 0
                        else torch.multinomial(torch.softmax(next_logits / float(temperature), dim=-1), 1))
@@ -55,6 +56,15 @@ def generate_completion(model: StratagemLM, tokenizer: Any, messages: list[dict[
                 break
             generated.append(token_id)
             tokens = torch.cat((tokens, next_id), dim=1)
+            if step + 1 < max_tokens:
+                cache_length = cache[0][0].size(-2) if cache is not None else model.config.context_length
+                if cache is not None and cache_length < model.config.context_length:
+                    logits, cache = forward_with_cache(model, next_id, cache)
+                else:
+                    # Once the absolute-position context is full, preserve the
+                    # model's existing sliding-window behavior via full prefill.
+                    logits, _ = model(tokens[:, -model.config.context_length:])
+                    cache = None
     finally:
         model.train(was_training)
     return tokenizer.decode(generated), prompt_tokens, len(generated)
