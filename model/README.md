@@ -239,3 +239,19 @@ the tokenizer fingerprint as well as the corpus hash and model configuration.
 A tokenizer mismatch is rejected rather than silently resuming with changed
 token IDs. Existing byte-token checkpoints continue to load using their
 stored tokenizer.
+
+## Held-out pretraining validation
+
+Keep a separate validation text file that is not included in the training
+corpus. Stratagem can report validation loss and perplexity at each checkpoint:
+
+```powershell
+stratagem-train --data .\train.txt --validation-data .\validation.txt --tokenizer .\tokenizer-bpe.json --out .\checkpoints\stratagem-bpe --steps 1000 --checkpoint-every 100 --eval-batches 20
+```
+
+Validation windows are selected deterministically and evaluation runs without
+gradient updates. The training checkpoint records the validation file hash;
+resuming with a different validation file is rejected. Keep evaluation data
+held out and remove exact or near-duplicate overlap during dataset preparation.
+Perplexity is a diagnostic for next-token prediction, not a measure of coding,
+reasoning, writing, or agent-task competence.
