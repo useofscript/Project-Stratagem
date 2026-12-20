@@ -239,6 +239,15 @@ fn http_client(seconds: u64) -> Result<reqwest::blocking::Client, String> {
         .map_err(|error| error.to_string())
 }
 
+fn native_api_is_ready(base: &str) -> bool {
+    http_client(2).ok()
+        .and_then(|client| client.get(format!("{base}/health")).send().ok())
+        .filter(|response| response.status().is_success())
+        .and_then(|response| response.json::<serde_json::Value>().ok())
+        .and_then(|body| body.get("model").and_then(|value| value.as_str()).map(str::to_owned))
+        .is_some_and(|model| model == "stratagem-native")
+}
+
 /// True if a process command line runs the configured bridge script.
 /// Compares with normalized slashes and case, and also accepts a bare
 /// relative `bridge.mjs` (what you get from `cd folder; node bridge.mjs`).
@@ -713,33 +722,37 @@ impl StratagemApp {
         format!("http://127.0.0.1:{}", self.settings.native_model_port)
     }
 
-    fn start_native_model(&mut self) {
+    fn start_native_model(&mut self) -> bool {
         let python = self.settings.native_python_path.trim().to_owned();
         let model_dir = PathBuf::from(self.settings.native_model_dir.trim());
         let checkpoint = PathBuf::from(self.settings.native_checkpoint_dir.trim());
         if python.is_empty() || !Path::new(&python).is_file() {
             self.log("Native model Python executable is missing. Select python.exe in Settings.");
-            return;
+            return false;
         }
         if !model_dir.join("pyproject.toml").is_file()
             || !model_dir.join("stratagem_model").join("serve.py").is_file()
         {
             self.log("Native model package directory is invalid. Select the repository's model folder in Settings.");
-            return;
+            return false;
         }
         for name in ["model.pt", "config.json", "tokenizer.json"] {
             if !checkpoint.join(name).is_file() {
                 self.log(format!("Native checkpoint is missing {name}. Select a completed Stratagem checkpoint directory."));
-                return;
+                return false;
             }
         }
         if !(1024..=65535).contains(&self.settings.native_model_port) {
             self.log("Native model port must be between 1024 and 65535.");
-            return;
+            return false;
         }
         if port_is_open(self.settings.native_model_port) {
-            self.log(format!("Port {} is already responding. Stratagem will not start a duplicate native model process.", self.settings.native_model_port));
-            return;
+            if native_api_is_ready(&self.native_model_url()) {
+                self.log(format!("Native Stratagem API is already responding on port {}.", self.settings.native_model_port));
+                return true;
+            }
+            self.log(format!("Port {} is occupied by a service that did not identify itself as the native Stratagem API. Startup cancelled.", self.settings.native_model_port));
+            return false;
         }
         let args = vec![
             "-m".to_owned(), "stratagem_model.serve".to_owned(),
@@ -748,6 +761,12 @@ impl StratagemApp {
             "--port".to_owned(), self.settings.native_model_port.to_string(),
         ];
         self.launch("native-model", &python, &args, Some(&model_dir), None);
+        if self.process_running("native-model") {
+            true
+        } else {
+            self.log("Native model process did not remain running after launch. Check native-model.log.");
+            false
+        }
     }
 
     fn stop_native_model(&mut self) {
@@ -1055,13 +1074,13 @@ foreach ($ownerPid in $owners) {
 
     fn start_all(&mut self) {
         self.save_settings();
-        self.start_ollama();
-        if self.settings.native_model_enabled
-            && !self.process_running("native-model")
-            && !port_is_open(self.settings.native_model_port)
-        {
-            self.log("Native model did not start. Bridge and tunnel startup were cancelled.");
-            return;
+        if self.settings.native_model_enabled {
+            if !self.start_native_model() {
+                self.log("Native model did not start. Bridge and tunnel startup were cancelled.");
+                return;
+            }
+        } else {
+            self.start_ollama();
         }
         self.start_bridge();
         self.start_tunnel();
