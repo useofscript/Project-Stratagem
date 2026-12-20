@@ -49,6 +49,8 @@ class MCPAgentSession:
 
     async def call(self, call: ToolCall, *, approved: bool = False) -> dict[str, Any]:
         """Run a discovered MCP tool only through ToolExecutor policy checks."""
+        if not isinstance(call, ToolCall):
+            raise ToolRuntimeError("call must be a ToolCall")
         if call.name not in self._discovered:
             raise ToolRuntimeError(f"MCP tool has not been discovered in this session: {call.name}")
         result = await self.executor.execute_async(call, approved=approved)
