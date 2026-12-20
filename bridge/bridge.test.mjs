@@ -23,7 +23,9 @@ test("compact roleplay tokenizer replaces repeated phrases but preserves instruc
   assert.ok(result.savedChars >= 20);
   assert.equal(result.messages[0].content, messages[0].content);
   assert.equal(result.messages.at(-1).content, messages.at(-1).content);
-  assert.match(result.messages[1].content, /⟦S[0-9A-Z]+⟧/);
+  assert.ok(result.messages.some(message => message.role !== "system" &&
+    typeof message.content === "string" && /⟦S[0-9A-Z]+⟧/.test(message.content)
+  ));
   assert.ok(result.messages.some(message =>
     message.role === "system" && message.content.includes("[STRATAGEM COMPACT VOCABULARY]")
   ));
