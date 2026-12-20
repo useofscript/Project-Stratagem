@@ -4,11 +4,13 @@ from .agent_runtime import ToolCall, ToolDefinition, ToolExecutor, ToolRegistry,
 from .config import ModelConfig
 from .model import StratagemLM
 from .mcp_client import MCPClientError, MCPServerConfig, MCPStdioClient
+from .mcp_session import MCPAgentSession
 from .tokenizer import ByteTokenizer
 
 __all__ = [
     "ByteTokenizer",
     "ModelConfig",
+    "MCPAgentSession",
     "MCPClientError",
     "MCPServerConfig",
     "MCPStdioClient",
