@@ -1412,12 +1412,12 @@ foreach ($ownerPid in $owners) {
                     ui.heading("Quick actions");
                     ui.label(RichText::new("Start or test a service individually.").color(MUTED).size(12.0));
                     ui.add_space(9.0);
-                    if ui.button("Start Ollama").clicked() { self.start_ollama(); }
+                    if ui.button(if self.settings.native_model_enabled { "Start Native Model" } else { "Start Ollama" }).clicked() { self.start_ollama(); }
                     if ui.button("Start Bridge").clicked() { self.start_bridge(); }
                     if ui.button("Restart Bridge (apply saved token)").clicked() { self.restart_bridge(); }
                     if ui.button("Start Cloudflare Tunnel").clicked() { self.start_tunnel(); }
                     ui.separator();
-                    if ui.button("Test Ollama API").clicked() { self.test_ollama(); }
+                    if ui.button(if self.settings.native_model_enabled { "Test Native Model API" } else { "Test Ollama API" }).clicked() { self.test_ollama(); }
                     if ui.button("Test Bridge Token").clicked() { self.test_bridge_auth(); }
                 });
 
@@ -1468,7 +1468,11 @@ foreach ($ownerPid in $owners) {
                         ui.checkbox(&mut self.settings.prompt_optimization, "Enabled");
                     });
                 });
-                ui.label(RichText::new("When enabled, Stratagem asks a local Ollama model for concise supplemental guidance. If analysis fails, the request is forwarded unchanged.").color(MUTED).size(12.0));
+                ui.label(RichText::new(if self.settings.native_model_enabled {
+                    "Prompt optimization is disabled while the native model is selected. The native checkpoint handles target generation; Ollama-only optimizer calls are bypassed."
+                } else {
+                    "When enabled, Stratagem asks a local Ollama model for concise supplemental guidance. If analysis fails, the request is forwarded unchanged."
+                }).color(MUTED).size(12.0));
                 ui.add_space(10.0);
                 ui.label("Optimizer model");
                 ui.text_edit_singleline(&mut self.settings.optimizer_model);
@@ -1817,7 +1821,7 @@ impl eframe::App for StratagemApp {
                         ui.label(RichText::new("SERVICES").size(10.0).strong().color(MUTED));
                         ui.add_space(8.0);
                         for (label, online) in [
-                            ("Ollama", self.ollama_online),
+                            (if self.settings.native_model_enabled { "Native model" } else { "Ollama" }, self.ollama_online),
                             ("Bridge", self.bridge_online),
                             ("Tunnel", self.tunnel_running),
                         ] {
@@ -1918,6 +1922,15 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_model_settings_are_backward_compatible() {
+        let settings = serde_json::from_str::<Settings>("{}").unwrap();
+        assert!(!settings.native_model_enabled);
+        assert_eq!(settings.native_model_port, 11436);
+        assert!(settings.native_model_dir.is_empty());
+        assert!(settings.native_checkpoint_dir.is_empty());
+    }
 
     #[test]
     fn local_ollama_endpoint_accepts_custom_loopback_ports() {
