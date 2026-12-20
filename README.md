@@ -196,3 +196,26 @@ not enabled in the Windows desktop app yet. See
 [`model/MCP_CLIENT.md`](model/MCP_CLIENT.md), and
 [`model/MCP_SESSION.md`](model/MCP_SESSION.md) for the current security
 boundary and usage.
+
+
+## Native Stratagem inference in the desktop app (experimental)
+
+The Windows app can now launch a native Stratagem checkpoint instead of
+Ollama. This uses the model implementation in the repository's model folder.
+
+1. Install Python and a CUDA-enabled PyTorch build in the Python environment
+   you intend to use. Verify that environment can import torch and detect your
+   NVIDIA GPU.
+2. In Settings, enable **Use native Stratagem as the target model**.
+3. Select the Python executable, the repository's `model` directory, and a
+   trained checkpoint directory containing `model.pt`, `config.json`, and
+   `tokenizer.json`.
+4. Save Settings, then use **Start native model** or **Start All**.
+5. The desktop app points the local bridge at the native API on port 11436
+   (or your configured port) and bypasses the Ollama-only prompt optimizer.
+
+The app does not install Python/PyTorch, train the model, or create a
+checkpoint. This option is usable only after a checkpoint exists. The native
+server currently supports OpenAI-compatible chat completions and buffered SSE;
+it does not yet have a KV cache or token-by-token streaming. Model quality
+depends on the training data and checkpoint, not on the API integration.
