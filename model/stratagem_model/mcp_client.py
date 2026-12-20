@@ -73,13 +73,16 @@ class MCPStdioClient:
                 ),
                 timeout=self.config.startup_timeout,
             )
-            result = await self._request(
-                "initialize",
-                {
-                    "protocolVersion": "2025-03-26",
-                    "capabilities": {},
-                    "clientInfo": {"name": self.client_name, "version": self.client_version},
-                },
+            result = await asyncio.wait_for(
+                self._request(
+                    "initialize",
+                    {
+                        "protocolVersion": "2025-03-26",
+                        "capabilities": {},
+                        "clientInfo": {"name": self.client_name, "version": self.client_version},
+                    },
+                ),
+                timeout=self.config.startup_timeout,
             )
             if not isinstance(result, dict):
                 raise MCPClientError("MCP initialize response must be an object")
