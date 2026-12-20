@@ -5,6 +5,7 @@ from .config import ModelConfig
 from .model import StratagemLM
 from .mcp_client import MCPClientError, MCPServerConfig, MCPStdioClient
 from .mcp_session import MCPAgentSession, MultiMCPAgentSession
+from .permission_store import PermissionStore, PermissionStoreError
 from .tokenizer import ByteTokenizer
 
 __all__ = [
@@ -15,6 +16,8 @@ __all__ = [
     "MCPClientError",
     "MCPServerConfig",
     "MCPStdioClient",
+    "PermissionStore",
+    "PermissionStoreError",
     "StratagemLM",
     "ToolCall",
     "ToolDefinition",
