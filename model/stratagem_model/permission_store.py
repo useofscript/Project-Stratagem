@@ -49,7 +49,12 @@ class PermissionStore:
                 raw = json.loads(self.path.read_text(encoding="utf-8"))
             except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
                 raise PermissionStoreError("permission store cannot be read or parsed") from exc
-            if (not isinstance(raw, dict) or type(raw.get("version")) is not int\n                    or raw.get("version") != self.VERSION or not isinstance(raw.get("records"), list)):
+            if (
+                not isinstance(raw, dict)
+                or type(raw.get("version")) is not int
+                or raw.get("version") != self.VERSION
+                or not isinstance(raw.get("records"), list)
+            ):
                 raise PermissionStoreError("permission store has an unsupported or invalid format")
             loaded: dict[tuple[str, str], dict[str, Any]] = {}
             for record in raw["records"]:
