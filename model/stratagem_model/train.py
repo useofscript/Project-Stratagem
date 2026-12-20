@@ -1,8 +1,6 @@
 """Train Stratagem in restartable, bounded sessions on a local corpus."""
-
 import argparse
 import hashlib
-import json
 import math
 import os
 from pathlib import Path
@@ -47,7 +45,8 @@ def save_checkpoint(
     model: StratagemLM,
     optimizer: torch.optim.Optimizer,
     config: ModelConfig,
-    tokenizer: ByteTokenizer,
+    tokenizer: Any,
+    tokenizer_fingerprint: str,
     step: int,
     digest: str,
 ) -> None:
@@ -57,12 +56,12 @@ def save_checkpoint(
         "model": model.state_dict(),
         "optimizer": optimizer.state_dict(),
         "config": config.__dict__,
-        "corpus_sha256": digest,\n        "tokenizer_sha256": tokenizer_fingerprint,
+        "corpus_sha256": digest,
+        "tokenizer_sha256": tokenizer_fingerprint,
         "torch_rng_state": torch.get_rng_state(),
         "cuda_rng_states": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else [],
     }
     atomic_torch_save(state, output / "training_state.pt")
-    # Keep a separate weights-only file for the inference command.
     atomic_torch_save({"model": model.state_dict(), "config": config.__dict__}, output / "model.pt")
     config.save(output / "config.json")
     tokenizer.save(output / "tokenizer.json")
@@ -75,6 +74,7 @@ def load_checkpoint(
     config: ModelConfig,
     digest: str,
     device: torch.device,
+    tokenizer_fingerprint: str,
 ) -> int:
     state_path = path / "training_state.pt"
     if not state_path.is_file():
@@ -86,6 +86,9 @@ def load_checkpoint(
         raise ValueError("resume configuration differs from the saved checkpoint")
     if state.get("corpus_sha256") != digest:
         raise ValueError("training corpus changed; refusing an unsafe resume")
+    legacy_fingerprint = hashlib.sha256(b"stratagem-byte-v1").hexdigest()
+    if state.get("tokenizer_sha256", legacy_fingerprint) != tokenizer_fingerprint:
+        raise ValueError("training tokenizer changed; refusing an unsafe resume")
     model.load_state_dict(state["model"])
     optimizer.load_state_dict(state["optimizer"])
     torch.set_rng_state(state["torch_rng_state"].cpu())
@@ -96,7 +99,8 @@ def load_checkpoint(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--data", required=True, help="UTF-8 .txt training corpus")\n    parser.add_argument("--tokenizer", help="trained Stratagem tokenizer JSON; defaults to byte tokenizer")
+    parser.add_argument("--data", required=True, help="UTF-8 .txt training corpus")
+    parser.add_argument("--tokenizer", help="trained Stratagem tokenizer JSON; defaults to byte tokenizer")
     parser.add_argument("--out", default="checkpoints/stratagem-small")
     parser.add_argument("--steps", type=int, default=1000, help="additional steps for this session")
     parser.add_argument("--batch-size", type=int, default=16)
@@ -116,7 +120,15 @@ def main() -> None:
 
     data_path = Path(args.data)
     text = data_path.read_text(encoding="utf-8")
-    tokenizer = ByteTokenizer()
+    tokenizer_path = Path(args.tokenizer) if args.tokenizer else None
+    if tokenizer_path is not None and not tokenizer_path.is_file():
+        parser.error(f"tokenizer file not found: {tokenizer_path}")
+    tokenizer = load_tokenizer(tokenizer_path) if tokenizer_path else ByteTokenizer()
+    tokenizer_fingerprint = (
+        corpus_digest(tokenizer_path)
+        if tokenizer_path
+        else hashlib.sha256(b"stratagem-byte-v1").hexdigest()
+    )
     tokens = torch.tensor(tokenizer.encode(text), dtype=torch.long)
     digest = corpus_digest(data_path)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -139,7 +151,9 @@ def main() -> None:
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.learning_rate)
     start_step = 0
     if args.resume:
-        start_step = load_checkpoint(output, model, optimizer, config, digest, device, tokenizer_fingerprint)
+        start_step = load_checkpoint(
+            output, model, optimizer, config, digest, device, tokenizer_fingerprint
+        )
         print(f"Resumed from global step {start_step}")
     batches = make_batches(tokens, args.batch_size, args.context, device)
 
@@ -157,7 +171,10 @@ def main() -> None:
             perplexity = math.exp(min(loss.item(), 20))
             print(f"step {global_step:>8} | session {local_step:>5}/{args.steps} | loss {loss.item():.4f} | ppl {perplexity:.2f}")
         if local_step % args.checkpoint_every == 0 or local_step == args.steps:
-            save_checkpoint(output, model, optimizer, config, tokenizer, tokenizer_fingerprint, global_step, digest)
+            save_checkpoint(
+                output, model, optimizer, config, tokenizer,
+                tokenizer_fingerprint, global_step, digest
+            )
             print(f"Checkpoint saved at global step {global_step}")
 
     print(f"Session complete. Global step: {start_step + args.steps}. Checkpoint: {output.resolve()}")
