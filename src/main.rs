@@ -52,6 +52,16 @@ struct Settings {
     optimizer_model: String,
     #[serde(default = "default_optimization_profile")]
     optimization_profile: String,
+    #[serde(default)]
+    native_model_enabled: bool,
+    #[serde(default = "default_native_python")]
+    native_python_path: String,
+    #[serde(default)]
+    native_model_dir: String,
+    #[serde(default)]
+    native_checkpoint_dir: String,
+    #[serde(default = "default_native_model_port")]
+    native_model_port: u16,
 }
 
 impl Default for Settings {
@@ -67,6 +77,11 @@ impl Default for Settings {
             prompt_optimization: true,
             optimizer_model: default_optimizer_model(),
             optimization_profile: default_optimization_profile(),
+            native_model_enabled: false,
+            native_python_path: default_native_python(),
+            native_model_dir: String::new(),
+            native_checkpoint_dir: String::new(),
+            native_model_port: default_native_model_port(),
         }
     }
 }
@@ -121,6 +136,8 @@ fn default_worker_url() -> String {
 fn default_optimizer_enabled() -> bool { true }
 fn default_optimizer_model() -> String { "qwen3.5:9b".to_owned() }
 fn default_optimization_profile() -> String { "auto".to_owned() }
+fn default_native_python() -> String { find_executable("python") }
+fn default_native_model_port() -> u16 { 11436 }
 
 /// Turns whatever the user pasted into a clean origin with no trailing
 /// `/`, `/v1`, or `/v1/chat/completions`. Without this, a pasted Base URL
@@ -652,9 +669,15 @@ impl StratagemApp {
             command.env(name, value);
         }
         if key == "bridge" {
+            let target_url = if self.settings.native_model_enabled {
+                format!("http://127.0.0.1:{}", self.settings.native_model_port)
+            } else {
+                self.settings.ollama_url.trim().to_owned()
+            };
             command
-                .env("OLLAMA_URL", self.settings.ollama_url.trim())
-                .env("STRATAGEM_OPTIMIZE", if self.settings.prompt_optimization { "true" } else { "false" })
+                .env("OLLAMA_URL", target_url)
+                .env("STRATAGEM_OPTIMIZE", if self.settings.prompt_optimization && !self.settings.native_model_enabled { "true" } else { "false" })
+                .env("STRATAGEM_FAST_MODE", if self.settings.native_model_enabled { "true" } else { "false" })
                 .env("STRATAGEM_OPTIMIZER_MODEL", self.settings.optimizer_model.trim())
                 .env("STRATAGEM_PROFILE", self.settings.optimization_profile.trim());
         } else if key == "ollama" {
@@ -686,7 +709,70 @@ impl StratagemApp {
         }
     }
 
+    fn native_model_url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.settings.native_model_port)
+    }
+
+    fn start_native_model(&mut self) {
+        let python = self.settings.native_python_path.trim().to_owned();
+        let model_dir = PathBuf::from(self.settings.native_model_dir.trim());
+        let checkpoint = PathBuf::from(self.settings.native_checkpoint_dir.trim());
+        if python.is_empty() || !Path::new(&python).is_file() {
+            self.log("Native model Python executable is missing. Select python.exe in Settings.");
+            return;
+        }
+        if !model_dir.join("pyproject.toml").is_file()
+            || !model_dir.join("stratagem_model").join("serve.py").is_file()
+        {
+            self.log("Native model package directory is invalid. Select the repository's model folder in Settings.");
+            return;
+        }
+        for name in ["model.pt", "config.json", "tokenizer.json"] {
+            if !checkpoint.join(name).is_file() {
+                self.log(format!("Native checkpoint is missing {name}. Select a completed Stratagem checkpoint directory."));
+                return;
+            }
+        }
+        if !(1024..=65535).contains(&self.settings.native_model_port) {
+            self.log("Native model port must be between 1024 and 65535.");
+            return;
+        }
+        if port_is_open(self.settings.native_model_port) {
+            self.log(format!("Port {} is already responding. Stratagem will not start a duplicate native model process.", self.settings.native_model_port));
+            return;
+        }
+        let args = vec![
+            "-m".to_owned(), "stratagem_model.serve".to_owned(),
+            "--checkpoint".to_owned(), checkpoint.to_string_lossy().into_owned(),
+            "--host".to_owned(), "127.0.0.1".to_owned(),
+            "--port".to_owned(), self.settings.native_model_port.to_string(),
+        ];
+        self.launch("native-model", &python, &args, Some(&model_dir), None);
+    }
+
+    fn stop_native_model(&mut self) {
+        if let Some(mut process) = self.processes.remove("native-model") {
+            match process.child.try_wait() {
+                Ok(Some(_)) => self.log("Native model process has already exited."),
+                Ok(None) => match process.child.kill() {
+                    Ok(()) => {
+                        let _ = process.child.wait();
+                        self.log("Stopped the native Stratagem model process.");
+                    }
+                    Err(error) => self.log(format!("Could not stop native model process: {error}")),
+                },
+                Err(error) => self.log(format!("Could not inspect native model process: {error}")),
+            }
+        } else {
+            self.log("No native model process launched by Stratagem is currently managed.");
+        }
+    }
+
     fn start_ollama(&mut self) {
+        if self.settings.native_model_enabled {
+            self.start_native_model();
+            return;
+        }
         let Some((host, port)) = local_ollama_endpoint(&self.settings.ollama_url) else {
             self.log("The configured Ollama URL is not a local HTTP loopback endpoint. Stratagem will not launch a local Ollama process for a remote or non-loopback server.");
             return;
@@ -975,7 +1061,7 @@ foreach ($ownerPid in $owners) {
     }
 
     fn stop_all(&mut self) {
-        for key in ["tunnel", "bridge", "ollama"] {
+        for key in ["tunnel", "bridge", "native-model", "ollama"] {
             if let Some(mut process) = self.processes.remove(key) {
                 match process.child.try_wait() {
                     Ok(Some(_)) => self.log(format!("{key} has already exited.")),
@@ -994,7 +1080,11 @@ foreach ($ownerPid in $owners) {
     }
 
     fn test_ollama(&mut self) {
-        let base = self.settings.ollama_url.trim().trim_end_matches('/').to_owned();
+        let base = if self.settings.native_model_enabled {
+            self.native_model_url()
+        } else {
+            self.settings.ollama_url.trim().trim_end_matches('/').to_owned()
+        };
         let logs = Arc::clone(&self.logs);
         let log_path = self.log_path.clone();
         self.log(format!("Testing Ollama API at {base}/api/tags ..."));
@@ -1176,8 +1266,16 @@ foreach ($ownerPid in $owners) {
         }
         self.last_status_check = Instant::now();
 
-        let ollama_url = self.settings.ollama_url.trim().trim_end_matches('/').to_owned();
-        let ollama_is_local = local_ollama_endpoint(&self.settings.ollama_url).is_some();
+        let ollama_url = if self.settings.native_model_enabled {
+            self.native_model_url()
+        } else {
+            self.settings.ollama_url.trim().trim_end_matches('/').to_owned()
+        };
+        let ollama_is_local = if self.settings.native_model_enabled {
+            true
+        } else {
+            local_ollama_endpoint(&self.settings.ollama_url).is_some()
+        };
         let bridge_token = self.token.trim().to_owned();
         let optimizer_model = self.settings.optimizer_model.trim().to_owned();
         let status_result = Arc::clone(&self.status_result);
@@ -1289,7 +1387,7 @@ foreach ($ownerPid in $owners) {
             });
         });
         ui.columns(3, |columns| {
-            Self::status_card(&mut columns[0], "Ollama API", if self.ollama_online { "Online" } else { "Offline" }, "Configured local API (remote: use Test Ollama)", self.ollama_online);
+            Self::status_card(&mut columns[0], "Model API", if self.ollama_online { "Online" } else { "Offline" }, if self.settings.native_model_enabled { "Native Stratagem inference" } else { "Configured Ollama API" }, self.ollama_online);
             Self::status_card(&mut columns[1], "Bridge · 11435", if self.bridge_online { "Online" } else { "Offline" }, "Authenticated API check", self.bridge_online);
             Self::status_card(&mut columns[2], "Cloudflare Tunnel", if self.tunnel_running { "Running" } else { "Stopped" }, "Public connection", self.tunnel_running);
         });
@@ -1314,12 +1412,12 @@ foreach ($ownerPid in $owners) {
                     ui.heading("Quick actions");
                     ui.label(RichText::new("Start or test a service individually.").color(MUTED).size(12.0));
                     ui.add_space(9.0);
-                    if ui.button("Start Ollama").clicked() { self.start_ollama(); }
+                    if ui.button(if self.settings.native_model_enabled { "Start Native Model" } else { "Start Ollama" }).clicked() { self.start_ollama(); }
                     if ui.button("Start Bridge").clicked() { self.start_bridge(); }
                     if ui.button("Restart Bridge (apply saved token)").clicked() { self.restart_bridge(); }
                     if ui.button("Start Cloudflare Tunnel").clicked() { self.start_tunnel(); }
                     ui.separator();
-                    if ui.button("Test Ollama API").clicked() { self.test_ollama(); }
+                    if ui.button(if self.settings.native_model_enabled { "Test Native Model API" } else { "Test Ollama API" }).clicked() { self.test_ollama(); }
                     if ui.button("Test Bridge Token").clicked() { self.test_bridge_auth(); }
                 });
 
@@ -1370,7 +1468,11 @@ foreach ($ownerPid in $owners) {
                         ui.checkbox(&mut self.settings.prompt_optimization, "Enabled");
                     });
                 });
-                ui.label(RichText::new("When enabled, Stratagem asks a local Ollama model for concise supplemental guidance. If analysis fails, the request is forwarded unchanged.").color(MUTED).size(12.0));
+                ui.label(RichText::new(if self.settings.native_model_enabled {
+                    "Prompt optimization is disabled while the native model is selected. The native checkpoint handles target generation; Ollama-only optimizer calls are bypassed."
+                } else {
+                    "When enabled, Stratagem asks a local Ollama model for concise supplemental guidance. If analysis fails, the request is forwarded unchanged."
+                }).color(MUTED).size(12.0));
                 ui.add_space(10.0);
                 ui.label("Optimizer model");
                 ui.text_edit_singleline(&mut self.settings.optimizer_model);
@@ -1468,6 +1570,58 @@ foreach ($ownerPid in $owners) {
                         }
                     }
                 });
+            });
+
+        ui.add_space(12.0);
+        egui::Frame::group(ui.style())
+            .fill(CARD)
+            .stroke(Stroke::new(1.0, BORDER))
+            .inner_margin(egui::Margin::same(14))
+            .show(ui, |ui| {
+                ui.heading("Native Stratagem model");
+                ui.label(RichText::new("Run a trained Stratagem checkpoint directly. When enabled, Start All launches this model instead of Ollama and points the bridge at its local API.").color(MUTED).size(11.0));
+                ui.checkbox(&mut self.settings.native_model_enabled, "Use native Stratagem as the target model");
+                ui.add_space(5.0);
+                ui.label("Python executable");
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.settings.native_python_path).desired_width(f32::INFINITY));
+                    if ui.button("Browse").clicked() {
+                        if let Some(path) = Self::browse_file(&self.settings.native_python_path, ("Python executable", &["exe"])) {
+                            self.settings.native_python_path = path;
+                        }
+                    }
+                });
+                ui.label("Repository model directory");
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.settings.native_model_dir).desired_width(f32::INFINITY));
+                    if ui.button("Browse folder").clicked() {
+                        if let Some(path) = rfd::FileDialog::new().pick_folder() {
+                            self.settings.native_model_dir = path.to_string_lossy().into_owned();
+                        }
+                    }
+                });
+                ui.label("Trained checkpoint directory");
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.settings.native_checkpoint_dir).desired_width(f32::INFINITY));
+                    if ui.button("Browse folder").clicked() {
+                        if let Some(path) = rfd::FileDialog::new().pick_folder() {
+                            self.settings.native_checkpoint_dir = path.to_string_lossy().into_owned();
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Native API port");
+                    ui.add(egui::DragValue::new(&mut self.settings.native_model_port).range(1024..=65535));
+                });
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Start native model").clicked() { self.start_native_model(); }
+                    if ui.button("Stop native model").clicked() { self.stop_native_model(); }
+                    if ui.button("Copy native API URL").clicked() {
+                        ui.ctx().copy_text(self.native_model_url());
+                        self.saved_message = "Native model API URL copied".to_owned();
+                    }
+                });
+                ui.label(RichText::new("Requires a completed checkpoint containing model.pt, config.json, and tokenizer.json. The server uses CUDA when the selected Python environment has CUDA-enabled PyTorch. It does not install dependencies or start training.").color(AMBER).size(11.0));
             });
 
         ui.add_space(12.0);
@@ -1667,7 +1821,7 @@ impl eframe::App for StratagemApp {
                         ui.label(RichText::new("SERVICES").size(10.0).strong().color(MUTED));
                         ui.add_space(8.0);
                         for (label, online) in [
-                            ("Ollama", self.ollama_online),
+                            (if self.settings.native_model_enabled { "Native model" } else { "Ollama" }, self.ollama_online),
                             ("Bridge", self.bridge_online),
                             ("Tunnel", self.tunnel_running),
                         ] {
@@ -1768,6 +1922,15 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_model_settings_are_backward_compatible() {
+        let settings = serde_json::from_str::<Settings>("{}").unwrap();
+        assert!(!settings.native_model_enabled);
+        assert_eq!(settings.native_model_port, 11436);
+        assert!(settings.native_model_dir.is_empty());
+        assert!(settings.native_checkpoint_dir.is_empty());
+    }
 
     #[test]
     fn local_ollama_endpoint_accepts_custom_loopback_ports() {
