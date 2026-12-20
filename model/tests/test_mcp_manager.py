@@ -3,7 +3,7 @@ import sys
 
 import pytest
 
-from stratagem_model.mcp_client import MCPServerConfig
+from stratagem_model.mcp_client import MCPClientError, MCPServerConfig
 from stratagem_model.mcp_manager import MCPServerManager
 
 
@@ -60,7 +60,7 @@ def test_failed_server_does_not_prevent_other_server_starting():
             ),
             "docs": good_config(),
         })
-        with pytest.raises(Exception):
+        with pytest.raises(MCPClientError):
             await manager.start("broken")
         assert manager.status("broken").state == "failed"
         assert manager.status("broken").last_error
