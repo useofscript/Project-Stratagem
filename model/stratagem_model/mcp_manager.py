@@ -10,7 +10,7 @@ import re
 from dataclasses import dataclass
 from typing import Mapping
 
-from .mcp_client import MCPClientError, MCPServerConfig, MCPStdioClient
+from .mcp_client import MCPServerConfig, MCPStdioClient
 
 
 _SERVER_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
