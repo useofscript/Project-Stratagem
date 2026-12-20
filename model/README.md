@@ -179,3 +179,20 @@ structured tool-call payloads, validation-based early stopping, optimizer
 resume, or distributed training. Keep domain and license provenance in dataset
 metadata and evaluate each capability separately before combining datasets.
 See [the general-purpose model roadmap](../docs/GENERAL_PURPOSE_MODEL_ROADMAP.md).
+
+## Prepare a reproducible SFT dataset
+
+Before fine-tuning, validate and split conversational JSONL records:
+
+```powershell
+stratagem-prepare-sft --input .\raw-sft.jsonl --output-dir .\datasets\v1 --validation-fraction 0.1 --seed 1337
+stratagem-sft --checkpoint .\checkpoints\stratagem-base --data .\datasets\v1\train.jsonl --out .\checkpoints\stratagem-sft --steps 500
+```
+
+Each record must include a `messages` array and a `metadata` object with
+non-empty `source` and `license` fields. The preparation command validates
+message roles and content, requires an assistant response, removes exact
+duplicate conversations, and writes deterministic train/validation splits plus
+a SHA-256 manifest. It never fetches data or assumes that a source is legally
+usable: the declared license still needs human review. A one-record dataset
+remains in the training split and has no validation record.
