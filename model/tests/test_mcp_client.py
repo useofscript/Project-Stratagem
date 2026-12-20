@@ -82,12 +82,11 @@ def test_stdio_client_uses_argument_vector_not_shell_command():
 
 
 def test_stdio_client_rejects_oversized_server_message():
-    oversized_server = (
-        "import sys; "
-        "request = sys.stdin.readline(); "
-        "print('{' + '\\"jsonrpc\\":\\"2.0\\",\\"id\\":1,\\"result\\":{\\"padding\\":\\"' "
-        "+ '+ \\"x\\" * 5000 + ' + "\\"}}}', flush=True)"
-    )
+    oversized_server = r"""
+import sys
+sys.stdin.readline()
+print('{"jsonrpc":"2.0","id":1,"result":{"padding":"' + ("x" * 5000) + '"}}}', flush=True)
+"""
 
     async def scenario():
         client = MCPStdioClient(MCPServerConfig(
@@ -103,7 +102,6 @@ def test_stdio_client_rejects_oversized_server_message():
         assert not client.connected
 
     asyncio.run(scenario())
-
 
 def test_stdio_client_rejects_invalid_message_limit():
     with pytest.raises(ValueError, match="max_message_bytes"):
