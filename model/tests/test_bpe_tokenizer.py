@@ -45,7 +45,7 @@ def test_bpe_sft_jsonl_reader_uses_message_content_not_metadata(tmp_path):
             {"role": "assistant", "content": "print('hello')"},
         ],
         "metadata": {"source": "private-source-name", "license": "test-license"},
-    }) + "\\n", encoding="utf-8")
+    }) + "\n", encoding="utf-8")
     corpus = read_sft_jsonl([str(path)])
     assert "Write Python." in corpus
     assert "print('hello')" in corpus
