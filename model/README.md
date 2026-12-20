@@ -255,3 +255,28 @@ resuming with a different validation file is rejected. Keep evaluation data
 held out and remove exact or near-duplicate overlap during dataset preparation.
 Perplexity is a diagnostic for next-token prediction, not a measure of coding,
 reasoning, writing, or agent-task competence.
+
+## Structured tool-call SFT records
+
+Assistant tool calls are represented explicitly rather than as ordinary
+assistant prose. A message can contain a `tool_calls` array:
+
+```json
+{
+  "role": "assistant",
+  "tool_calls": [
+    {
+      "id": "call_001",
+      "name": "mcp__weather__get_forecast",
+      "arguments": {"location": "Tokyo"}
+    }
+  ]
+}
+```
+
+The SFT encoder serializes this into a dedicated assistant tool-call marker
+and trains the model on the structured JSON payload. Tool-result messages are
+context only and are masked from the loss; the assistant's subsequent response
+is trained normally. Tool names and arguments are data, not permission grants.
+A separate runtime must validate schemas, enforce user permissions, and execute
+MCP calls. This PR does not implement MCP connectivity or execution.
