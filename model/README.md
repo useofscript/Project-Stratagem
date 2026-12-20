@@ -196,3 +196,26 @@ duplicate conversations, and writes deterministic train/validation splits plus
 a SHA-256 manifest. It never fetches data or assumes that a source is legally
 usable: the declared license still needs human review. A one-record dataset
 remains in the training split and has no validation record.
+
+## Experimental Stratagem byte-level BPE tokenizer
+
+A trainable tokenizer prototype is available:
+
+```powershell
+stratagem-tokenizer-train --input .\datasets\v1\train.jsonl --out .\tokenizer-bpe.json --merges 2000 --min-frequency 2
+```
+
+The implementation starts with all 256 byte values and learns deterministic
+byte-pair merges. It is lossless for UTF-8 text and saves its vocabulary and
+merge order in a versioned JSON file. Multiple `--input` arguments can be
+provided to combine corpus files.
+
+**Compatibility warning:** this is a tokenizer-training milestone, not yet a
+drop-in replacement for `ByteTokenizer`. Existing model checkpoints have a
+259-token embedding/output vocabulary. A learned BPE vocabulary changes token
+IDs and vocabulary size, so the model configuration and embedding weights must
+be created or migrated consistently before using it for pretraining or SFT.
+Do not substitute a BPE tokenizer into an existing byte-token checkpoint.
+The initial trainer also reads input files into memory and uses a simple
+whole-stream BPE algorithm; large-corpus streaming and boundary-aware training
+are future improvements.
