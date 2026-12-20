@@ -88,6 +88,9 @@ def make_handler(model: StratagemLM, tokenizer: Any, model_lock: threading.Lock,
         def _authorized(self) -> bool:
             return not api_key or self.headers.get("Authorization", "") == "Bearer " + api_key
         def do_GET(self) -> None:
+            if not self._authorized():
+                self._json(401, {"error":{"message":"Unauthorized","type":"authentication_error"}})
+                return
             path = urlparse(self.path).path
             if path == "/health":
                 self._json(200, {"status":"ok","model":MODEL_ID,"device":str(next(model.parameters()).device)})
