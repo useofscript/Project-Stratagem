@@ -63,7 +63,7 @@ def encode_messages(
                 {"tool_calls": calls}, ensure_ascii=False, sort_keys=True, separators=(",", ":")
             ))
             token_ids.extend(prefix)
-            supervised.extend([False] * len(prefix))
+            supervised.extend([True] * len(prefix))
             token_ids.extend(body)
             supervised.extend([True] * len(body))
             if isinstance(content, str):
