@@ -1,8 +1,4 @@
-"""Assistant-only supervised fine-tuning data utilities for Stratagem.
-
-JSONL records use {"messages": [{"role": "...", "content": "..."}]}.
-Only assistant content and its end-of-turn token contribute to the loss.
-"""
+"""Assistant-only supervised fine-tuning data utilities for Stratagem."""
 from __future__ import annotations
 
 import json
@@ -12,7 +8,7 @@ from typing import Any
 import torch
 from torch.utils.data import Dataset
 
-from .tokenizer import ByteTokenizer\nfrom typing import Any
+from .tokenizer import ByteTokenizer
 
 IGNORE_INDEX = -100
 _ALLOWED_ROLES = {"system", "user", "assistant", "tool"}
@@ -23,7 +19,6 @@ def encode_messages(
     tokenizer: Any,
     context_length: int,
 ) -> tuple[list[int], list[int]]:
-    """Encode a conversation and return token IDs plus assistant-only labels."""
     if context_length < 2:
         raise ValueError("context_length must be at least 2")
     if not messages:
@@ -56,8 +51,6 @@ def encode_messages(
 
     if assistant_turns == 0:
         raise ValueError("conversation must contain at least one assistant message")
-
-    # labels are aligned with token IDs; the trainer shifts them one position.
     labels = [token if include else IGNORE_INDEX for token, include in zip(token_ids, supervised)]
     return token_ids, labels
 
@@ -84,7 +77,6 @@ class SFTDataset(Dataset):
                 if not isinstance(record, dict) or not isinstance(record.get("messages"), list):
                     raise ValueError(f"{self.path}:{line_number}: expected a messages array")
                 ids, labels = encode_messages(record["messages"], tokenizer, context_length)
-                # A window needs context+1 tokens because targets are shifted by one.
                 for start in range(0, max(1, len(ids) - 1), context_length):
                     window_ids = ids[start : start + context_length + 1]
                     window_labels = labels[start : start + context_length + 1]
