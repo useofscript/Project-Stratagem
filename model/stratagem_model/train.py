@@ -46,10 +46,11 @@ def save_checkpoint(
     optimizer: torch.optim.Optimizer,
     config: ModelConfig,
     tokenizer: Any,
-    tokenizer_fingerprint: str,
     step: int,
     digest: str,
+    tokenizer_fingerprint: str | None = None,
 ) -> None:
+    tokenizer_fingerprint = tokenizer_fingerprint or hashlib.sha256(b"stratagem-byte-v1").hexdigest()
     state = {
         "format_version": 1,
         "step": step,
@@ -74,7 +75,7 @@ def load_checkpoint(
     config: ModelConfig,
     digest: str,
     device: torch.device,
-    tokenizer_fingerprint: str,
+    tokenizer_fingerprint: str | None = None,
 ) -> int:
     state_path = path / "training_state.pt"
     if not state_path.is_file():
@@ -87,6 +88,7 @@ def load_checkpoint(
     if state.get("corpus_sha256") != digest:
         raise ValueError("training corpus changed; refusing an unsafe resume")
     legacy_fingerprint = hashlib.sha256(b"stratagem-byte-v1").hexdigest()
+    tokenizer_fingerprint = tokenizer_fingerprint or legacy_fingerprint
     if state.get("tokenizer_sha256", legacy_fingerprint) != tokenizer_fingerprint:
         raise ValueError("training tokenizer changed; refusing an unsafe resume")
     model.load_state_dict(state["model"])
@@ -152,7 +154,8 @@ def main() -> None:
     start_step = 0
     if args.resume:
         start_step = load_checkpoint(
-            output, model, optimizer, config, digest, device, tokenizer_fingerprint
+            output, model, optimizer, config, digest, device,
+            tokenizer_fingerprint=tokenizer_fingerprint
         )
         print(f"Resumed from global step {start_step}")
     batches = make_batches(tokens, args.batch_size, args.context, device)
