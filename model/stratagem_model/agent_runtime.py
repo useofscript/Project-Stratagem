@@ -84,6 +84,16 @@ def validate_json_schema(value: Any, schema: Mapping[str, Any], path: str = "$")
     """Validate the practical JSON Schema subset used by MCP input schemas."""
     if not isinstance(schema, Mapping):
         raise ToolRuntimeError(f"{path}: schema must be an object")
+    supported_keywords = {
+        "$schema", "title", "description", "default", "examples",
+        "type", "properties", "required", "additionalProperties", "items",
+        "enum", "minLength", "maxLength", "minimum", "maximum",
+        "minItems", "maxItems", "minProperties", "maxProperties",
+    }
+    unsupported = set(schema) - supported_keywords
+    if unsupported:
+        names = ", ".join(sorted(str(key) for key in unsupported))
+        raise ToolRuntimeError(f"{path}: unsupported schema keywords: {names}")
     expected = schema.get("type")
     if expected is not None:
         types = expected if isinstance(expected, list) else [expected]
@@ -100,13 +110,17 @@ def validate_json_schema(value: Any, schema: Mapping[str, Any], path: str = "$")
         missing = [key for key in required if key not in value]
         if missing:
             raise ToolRuntimeError(f"{path}: missing required properties: {', '.join(missing)}")
-        if schema.get("additionalProperties") is False:
-            extras = set(value) - set(properties)
-            if extras:
-                raise ToolRuntimeError(f"{path}: unexpected properties: {', '.join(sorted(extras))}")
+        additional = schema.get("additionalProperties", True)
+        if not isinstance(additional, (bool, Mapping)):
+            raise ToolRuntimeError(f"{path}: additionalProperties must be a boolean or schema")
+        extras = set(value) - set(properties)
+        if additional is False and extras:
+            raise ToolRuntimeError(f"{path}: unexpected properties: {', '.join(sorted(extras))}")
         for key, item in value.items():
             if key in properties:
                 validate_json_schema(item, properties[key], f"{path}.{key}")
+            elif isinstance(additional, Mapping):
+                validate_json_schema(item, additional, f"{path}.{key}")
         if "minProperties" in schema and len(value) < schema["minProperties"]:
             raise ToolRuntimeError(f"{path}: too few properties")
         if "maxProperties" in schema and len(value) > schema["maxProperties"]:
@@ -152,6 +166,8 @@ class ToolExecutor:
             raise ToolRuntimeError("call must be a ToolCall")
         if not call.id or not isinstance(call.id, str):
             raise ToolRuntimeError("tool call id must be a non-empty string")
+        if not isinstance(call.name, str) or not call.name.strip():
+            raise ToolRuntimeError("tool call name must be a non-empty string")
         if not isinstance(call.arguments, dict):
             raise ToolRuntimeError("tool arguments must be an object")
         tool = self.registry.get(call.name)
