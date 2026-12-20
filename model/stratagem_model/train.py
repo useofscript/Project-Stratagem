@@ -13,6 +13,7 @@ import torch
 from .config import ModelConfig
 from .model import StratagemLM
 from .tokenizer import ByteTokenizer
+from .tokenizer_loader import load_tokenizer
 
 
 def make_batches(tokens: torch.Tensor, batch_size: int, context: int, device: torch.device):
@@ -56,7 +57,7 @@ def save_checkpoint(
         "model": model.state_dict(),
         "optimizer": optimizer.state_dict(),
         "config": config.__dict__,
-        "corpus_sha256": digest,
+        "corpus_sha256": digest,\n        "tokenizer_sha256": tokenizer_fingerprint,
         "torch_rng_state": torch.get_rng_state(),
         "cuda_rng_states": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else [],
     }
@@ -95,7 +96,7 @@ def load_checkpoint(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--data", required=True, help="UTF-8 .txt training corpus")
+    parser.add_argument("--data", required=True, help="UTF-8 .txt training corpus")\n    parser.add_argument("--tokenizer", help="trained Stratagem tokenizer JSON; defaults to byte tokenizer")
     parser.add_argument("--out", default="checkpoints/stratagem-small")
     parser.add_argument("--steps", type=int, default=1000, help="additional steps for this session")
     parser.add_argument("--batch-size", type=int, default=16)
@@ -138,7 +139,7 @@ def main() -> None:
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.learning_rate)
     start_step = 0
     if args.resume:
-        start_step = load_checkpoint(output, model, optimizer, config, digest, device)
+        start_step = load_checkpoint(output, model, optimizer, config, digest, device, tokenizer_fingerprint)
         print(f"Resumed from global step {start_step}")
     batches = make_batches(tokens, args.batch_size, args.context, device)
 
@@ -156,7 +157,7 @@ def main() -> None:
             perplexity = math.exp(min(loss.item(), 20))
             print(f"step {global_step:>8} | session {local_step:>5}/{args.steps} | loss {loss.item():.4f} | ppl {perplexity:.2f}")
         if local_step % args.checkpoint_every == 0 or local_step == args.steps:
-            save_checkpoint(output, model, optimizer, config, tokenizer, global_step, digest)
+            save_checkpoint(output, model, optimizer, config, tokenizer, tokenizer_fingerprint, global_step, digest)
             print(f"Checkpoint saved at global step {global_step}")
 
     print(f"Session complete. Global step: {start_step + args.steps}. Checkpoint: {output.resolve()}")
