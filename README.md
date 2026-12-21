@@ -157,14 +157,14 @@ Stratagem starts a **Quick Tunnel**, which creates a temporary public URL. It re
 - Settings: `%LOCALAPPDATA%\ProjectStratagem\settings.json`
 - Encrypted token: `%LOCALAPPDATA%\ProjectStratagem\token.dpapi`
 - Application log: `%LOCALAPPDATA%\ProjectStratagem\logs\stratagem.log`
-- Service logs: `ollama.log`, `bridge.log`, and `tunnel.log` in the same logs directory
+- Service logs: `ollama.log`, `native-model.log`, `bridge.log`, and `tunnel.log` in the same logs directory
 
 The token file is protected with Windows DPAPI and is intended to be decrypted by the same Windows user account on the same machine. Do not expect it to be portable between Windows accounts or PCs.
 
 ## Safety behavior
 
-- Stratagem checks whether ports 11434 and 11435 are already responding before starting duplicate services.
-- **Stop All** terminates only child processes that Stratagem itself launched.
+- Stratagem checks whether configured model and bridge ports are already responding before starting duplicate services.
+- **Stop All** terminates only child processes that Stratagem itself launched, including the native model server when managed by the app.
 - Existing Ollama services or bridge processes are not terminated.
 - Service stdout and stderr are written to separate log files so startup failures can be diagnosed.
 
@@ -196,3 +196,26 @@ not enabled in the Windows desktop app yet. See
 [`model/MCP_CLIENT.md`](model/MCP_CLIENT.md), and
 [`model/MCP_SESSION.md`](model/MCP_SESSION.md) for the current security
 boundary and usage.
+
+
+## Native Stratagem inference in the desktop app (experimental)
+
+The Windows app can now launch a native Stratagem checkpoint instead of
+Ollama. This uses the model implementation in the repository's model folder.
+
+1. Install Python and a CUDA-enabled PyTorch build in the Python environment
+   you intend to use. Verify that environment can import torch and detect your
+   NVIDIA GPU.
+2. In Settings, enable **Use native Stratagem as the target model**.
+3. Select the Python executable, the repository's `model` directory, and a
+   trained checkpoint directory containing `model.pt`, `config.json`, and
+   `tokenizer.json`.
+4. Save Settings, then use **Start native model** or **Start All**.
+5. The desktop app points the local bridge at the native API on port 11436
+   (or your configured port) and bypasses the Ollama-only prompt optimizer.
+
+The app does not install Python/PyTorch, train the model, or create a
+checkpoint. This option is usable only after a checkpoint exists. The native
+server currently supports OpenAI-compatible chat completions and buffered SSE;
+it does not yet have a KV cache or token-by-token streaming. Model quality
+depends on the training data and checkpoint, not on the API integration.
