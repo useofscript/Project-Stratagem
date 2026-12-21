@@ -76,11 +76,13 @@ def generate_completion(model: StratagemLM, tokenizer: Any, messages: list[dict[
                     logits, _ = model(tokens[:, -model.config.context_length:])
                     cache = None
     finally:
-        if on_token is not None:
-            tail = utf8_decoder.decode(b"", final=True)
-            if tail:
-                on_token(tail)
-        model.train(was_training)
+        try:
+            if on_token is not None:
+                tail = utf8_decoder.decode(b"", final=True)
+                if tail:
+                    on_token(tail)
+        finally:
+            model.train(was_training)
     return tokenizer.decode(generated), prompt_tokens, len(generated)
 
 def load_model(checkpoint: str | Path, device_name: str = "auto"):
