@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import math
+import os
 from pathlib import Path
 from typing import Iterator
 
@@ -65,6 +67,49 @@ def _file_digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def save_sft_checkpoint(output: Path, model: StratagemLM, config: ModelConfig, tokenizer) -> None:
+    """Write inference weights, config and tokenizer; the weights file is replaced atomically."""
+    output.mkdir(parents=True, exist_ok=True)
+    temporary = output / "model.pt.tmp"
+    torch.save({"model": model.state_dict(), "config": config.__dict__}, temporary)
+    os.replace(temporary, output / "model.pt")
+    config.save(output / "config.json")
+    tokenizer.save(output / "tokenizer.json")
+
+
+class EarlyStopping:
+    """Track the best validation loss and say when to stop.
+
+    ``patience`` is the number of validation checks in a row without an
+    improvement of more than ``min_delta`` before training stops. ``None``
+    never stops early but still tracks the best result.
+    """
+
+    def __init__(self, patience: int | None = None, min_delta: float = 0.0) -> None:
+        if patience is not None and patience < 1:
+            raise ValueError("patience must be positive")
+        if min_delta < 0:
+            raise ValueError("min_delta must not be negative")
+        self.patience = patience
+        self.min_delta = min_delta
+        self.best_loss = math.inf
+        self.best_step: int | None = None
+        self.checks_without_improvement = 0
+
+    def update(self, step: int, loss: float) -> bool:
+        """Record a validation loss. Returns True when it is a new best."""
+        if loss < self.best_loss - self.min_delta:
+            self.best_loss, self.best_step = loss, step
+            self.checks_without_improvement = 0
+            return True
+        self.checks_without_improvement += 1
+        return False
+
+    @property
+    def should_stop(self) -> bool:
+        return self.patience is not None and self.checks_without_improvement >= self.patience
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", required=True, help="base checkpoint directory")
@@ -89,9 +134,23 @@ def main() -> None:
         "--precision", choices=PRECISIONS, default="auto",
         help="auto uses bf16 autocast on GPUs that support it and fp32 otherwise",
     )
+    parser.add_argument(
+        "--early-stop-patience", type=int,
+        help="stop after this many validation checks in a row without improvement (needs --validation-data)",
+    )
+    parser.add_argument(
+        "--min-delta", type=float, default=0.0,
+        help="smallest drop in validation loss that counts as an improvement",
+    )
     parser.add_argument("--context", type=int, default=256)
     parser.add_argument("--seed", type=int, default=1337)
     args = parser.parse_args()
+    if args.early_stop_patience is not None and not args.validation_data:
+        parser.error("--early-stop-patience needs --validation-data")
+    try:
+        stopper = EarlyStopping(args.early_stop_patience, args.min_delta)
+    except ValueError as exc:
+        parser.error(str(exc))
     if min(args.steps, args.batch_size, args.context, args.grad_accum, args.eval_every) < 1:
         parser.error("steps, batch-size, context, grad-accum, and eval-every must be positive")
     try:
@@ -146,14 +205,22 @@ def main() -> None:
         f"{len(dataset)} training windows"
     )
 
+    output = Path(args.out)
+    history: list[dict[str, float | int]] = []
+
     def report_validation(step: int) -> None:
         if validation is None:
             return
         val_loss, scored = evaluate_sft(model, validation, args.batch_size, device)
+        improved = stopper.update(step, val_loss)
+        history.append({"step": step, "validation_loss": val_loss})
         print(
             f"validation | step {step} | assistant-token loss {val_loss:.4f} "
             f"| ppl {math.exp(min(val_loss, 20)):.2f} | {scored} tokens"
+            + (" | best so far, saved" if improved else "")
         )
+        if improved:
+            save_sft_checkpoint(output, model, config, tokenizer)
 
     report_validation(0)
     model.train()
@@ -170,13 +237,30 @@ def main() -> None:
             )
         if step % args.eval_every == 0 or step == args.steps:
             report_validation(step)
+            if stopper.should_stop:
+                print(
+                    f"Stopping early at step {step}: no validation improvement in "
+                    f"{stopper.checks_without_improvement} checks"
+                )
+                break
 
-    output = Path(args.out)
-    output.mkdir(parents=True, exist_ok=True)
-    torch.save({"model": model.state_dict(), "config": config.__dict__}, output / "model.pt")
-    config.save(output / "config.json")
-    tokenizer.save(output / "tokenizer.json")
-    print(f"Saved fine-tuned Stratagem checkpoint to {output.resolve()}")
+    if validation is None:
+        save_sft_checkpoint(output, model, config, tokenizer)
+        print(f"Saved fine-tuned Stratagem checkpoint to {output.resolve()}")
+        return
+    save_sft_checkpoint(output / "last", model, config, tokenizer)
+    report = {
+        "best_step": stopper.best_step,
+        "best_validation_loss": stopper.best_loss,
+        "last_step": step,
+        "stopped_early": stopper.should_stop,
+        "history": history,
+    }
+    (output / "sft_report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    print(
+        f"Best validation loss {stopper.best_loss:.4f} at step {stopper.best_step}; "
+        f"saved to {output.resolve()}. Final weights are in {(output / 'last').resolve()}"
+    )
 
 
 if __name__ == "__main__":

@@ -227,8 +227,18 @@ it can be compared between runs on the same validation file:
 stratagem-sft --checkpoint .\checkpoints\stratagem-base --data .\datasets\v1\train.jsonl --validation-data .\datasets\v1\validation.jsonl --out .\checkpoints\stratagem-sft --steps 500 --warmup-steps 25 --decay cosine --grad-accum 4
 ```
 
-The SFT trainer does not yet support early stopping on the validation score,
-optimizer resume, or distributed training. Keep domain and license provenance in dataset
+With `--validation-data`, `--out` keeps the weights with the best
+validation score, not the last ones. The score before any training counts
+too, so if fine-tuning only makes things worse, `--out` keeps the starting
+model. The final weights go to `--out\last`, and `--out\sft_report.json`
+lists every validation score and the best step. Add
+`--early-stop-patience N` to stop after N validation checks in a row
+without improvement, and `--min-delta` to set how big a drop counts as an
+improvement. Without `--validation-data`, `--out` holds the final weights
+as before.
+
+The SFT trainer does not yet support optimizer resume or distributed
+training. Keep domain and license provenance in dataset
 metadata and evaluate each capability separately before combining datasets.
 See [the general-purpose model roadmap](../docs/GENERAL_PURPOSE_MODEL_ROADMAP.md).
 

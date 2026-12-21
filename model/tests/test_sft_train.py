@@ -7,7 +7,7 @@ import torch.nn.functional as F
 
 from stratagem_model import ModelConfig, StratagemLM
 from stratagem_model.sft import IGNORE_INDEX, SFTDataset
-from stratagem_model.sft_train import evaluate_sft, main
+from stratagem_model.sft_train import EarlyStopping, evaluate_sft, main
 from stratagem_model.tokenizer import ByteTokenizer
 
 
@@ -85,7 +85,10 @@ def test_cli_fine_tunes_with_schedule_accumulation_and_validation(tmp_path, monk
     for step in (0, 2, 4):
         assert f"validation | step {step} |" in printed
     assert (out / "model.pt").is_file() and (out / "tokenizer.json").is_file()
-    tuned = torch.load(out / "model.pt", weights_only=True)["model"]
+    report = json.loads((out / "sft_report.json").read_text(encoding="utf-8"))
+    assert [entry["step"] for entry in report["history"]] == [0, 2, 4]
+    assert report["last_step"] == 4 and report["stopped_early"] is False
+    tuned = torch.load(out / "last" / "model.pt", weights_only=True)["model"]
     original = torch.load(base / "model.pt", weights_only=True)["model"]
     assert any(not torch.equal(tuned[key], original[key]) for key in original)
 
@@ -111,3 +114,54 @@ def test_cli_reports_empty_validation_split_clearly(tmp_path, monkeypatch, capsy
         _run(monkeypatch, "--checkpoint", base, "--data", train, "--validation-data", empty,
              "--out", tmp_path / "out", "--steps", 1, "--context", 32)
     assert "validation data:" in capsys.readouterr().err
+
+
+def test_early_stopping_counts_checks_without_improvement():
+    stopper = EarlyStopping(patience=2, min_delta=0.1)
+    assert stopper.update(0, 3.0) and stopper.best_step == 0
+    assert not stopper.update(10, 2.95)  # smaller than min_delta
+    assert not stopper.should_stop
+    assert stopper.update(20, 2.5)
+    assert not stopper.update(30, 2.6)
+    assert not stopper.update(40, 2.7)
+    assert stopper.should_stop and stopper.best_step == 20 and stopper.best_loss == 2.5
+    assert not EarlyStopping().should_stop
+    with pytest.raises(ValueError):
+        EarlyStopping(patience=0)
+
+
+def test_cli_stops_early_and_keeps_best_weights(tmp_path, monkeypatch, capsys):
+    base = tmp_path / "base"
+    _base_checkpoint(base)
+    train = tmp_path / "train.jsonl"
+    validation = tmp_path / "validation.jsonl"
+    _write_jsonl(train, [("Name a colour.", "Blue."), ("Say hi.", "Hi!")])
+    _write_jsonl(validation, [("Name a fruit.", "Apple.")])
+    out = tmp_path / "sft"
+
+    # A huge min-delta means nothing after the starting score counts as better.
+    _run(
+        monkeypatch, "--checkpoint", base, "--data", train, "--validation-data", validation,
+        "--out", out, "--steps", 10, "--context", 32, "--learning-rate", 1e-2,
+        "--eval-every", 1, "--early-stop-patience", 2, "--min-delta", 1e9, "--precision", "fp32",
+    )
+    printed = capsys.readouterr().out
+    assert "Stopping early at step 2" in printed
+    report = json.loads((out / "sft_report.json").read_text(encoding="utf-8"))
+    assert report["best_step"] == 0 and report["last_step"] == 2 and report["stopped_early"] is True
+
+    best = torch.load(out / "model.pt", weights_only=True)["model"]
+    last = torch.load(out / "last" / "model.pt", weights_only=True)["model"]
+    original = torch.load(base / "model.pt", weights_only=True)["model"]
+    assert all(torch.equal(best[key], original[key]) for key in original)
+    assert any(not torch.equal(last[key], original[key]) for key in original)
+
+
+def test_cli_requires_validation_data_for_early_stopping(tmp_path, monkeypatch):
+    base = tmp_path / "base"
+    _base_checkpoint(base)
+    train = tmp_path / "train.jsonl"
+    _write_jsonl(train, [("Say hi.", "Hi!")])
+    with pytest.raises(SystemExit):
+        _run(monkeypatch, "--checkpoint", base, "--data", train, "--out", tmp_path / "out",
+             "--steps", 1, "--context", 32, "--early-stop-patience", 2)
