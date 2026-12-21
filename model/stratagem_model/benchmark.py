@@ -71,11 +71,13 @@ def benchmark_model(
         cached_seconds = time.perf_counter() - cached_start
 
         sequence = input_ids
+        next_id = logits[:, -1, :].argmax(dim=-1, keepdim=True)
         uncached_start = time.perf_counter()
-        for _ in range(generated_tokens):
-            full_logits, _ = model(sequence)
-            next_id = full_logits[:, -1, :].argmax(dim=-1, keepdim=True)
+        for index in range(generated_tokens):
             sequence = torch.cat((sequence, next_id), dim=1)
+            if index + 1 < generated_tokens:
+                full_logits, _ = model(sequence)
+                next_id = full_logits[:, -1, :].argmax(dim=-1, keepdim=True)
         _synchronize(device)
         uncached_seconds = time.perf_counter() - uncached_start
         return prefill_seconds, cached_seconds, uncached_seconds
