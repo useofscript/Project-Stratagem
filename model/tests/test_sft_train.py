@@ -1,0 +1,113 @@
+import json
+import sys
+
+import pytest
+import torch
+import torch.nn.functional as F
+
+from stratagem_model import ModelConfig, StratagemLM
+from stratagem_model.sft import IGNORE_INDEX, SFTDataset
+from stratagem_model.sft_train import evaluate_sft, main
+from stratagem_model.tokenizer import ByteTokenizer
+
+
+def _write_jsonl(path, pairs):
+    lines = [
+        json.dumps({"messages": [
+            {"role": "user", "content": question},
+            {"role": "assistant", "content": answer},
+        ]})
+        for question, answer in pairs
+    ]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _tiny_model(seed=0):
+    torch.manual_seed(seed)
+    return StratagemLM(ModelConfig(vocab_size=259, context_length=32, d_model=16, n_heads=2, n_layers=1))
+
+
+def test_validation_loss_is_weighted_by_assistant_tokens(tmp_path):
+    path = tmp_path / "validation.jsonl"
+    _write_jsonl(path, [("Hi", "Hello there, friend."), ("2+2?", "4")])
+    dataset = SFTDataset(path, context_length=32, tokenizer=ByteTokenizer())
+    model = _tiny_model()
+    model.train()
+
+    loss, scored = evaluate_sft(model, dataset, batch_size=1, device=torch.device("cpu"))
+
+    total, count = 0.0, 0
+    with torch.no_grad():
+        model.eval()
+        for x, y in dataset:
+            logits, _ = model(x.unsqueeze(0))
+            total += F.cross_entropy(logits[0], y, ignore_index=IGNORE_INDEX, reduction="sum").item()
+            count += int((y != IGNORE_INDEX).sum())
+    assert scored == count
+    assert loss == pytest.approx(total / count, rel=1e-5)
+    model.train()
+    evaluate_sft(model, dataset, batch_size=2, device=torch.device("cpu"))
+    assert model.training
+
+
+def _base_checkpoint(directory):
+    model = _tiny_model()
+    directory.mkdir()
+    torch.save({"model": model.state_dict(), "config": model.config.__dict__}, directory / "model.pt")
+    model.config.save(directory / "config.json")
+    ByteTokenizer().save(directory / "tokenizer.json")
+
+
+def _run(monkeypatch, *args):
+    monkeypatch.setattr(sys, "argv", ["stratagem-sft", *map(str, args)])
+    main()
+
+
+def test_cli_fine_tunes_with_schedule_accumulation_and_validation(tmp_path, monkeypatch, capsys):
+    base = tmp_path / "base"
+    _base_checkpoint(base)
+    train = tmp_path / "train.jsonl"
+    validation = tmp_path / "validation.jsonl"
+    _write_jsonl(train, [("Name a colour.", "Blue."), ("Say hi.", "Hi!"), ("Count.", "1 2 3")])
+    _write_jsonl(validation, [("Name a fruit.", "Apple.")])
+    out = tmp_path / "sft"
+
+    _run(
+        monkeypatch, "--checkpoint", base, "--data", train, "--validation-data", validation,
+        "--out", out, "--steps", 4, "--batch-size", 2, "--grad-accum", 2, "--context", 32,
+        "--learning-rate", 1e-3, "--warmup-steps", 2, "--decay", "cosine", "--eval-every", 2,
+        "--precision", "fp32",
+    )
+    printed = capsys.readouterr().out
+    assert "effective batch: 4 sequences" in printed
+    assert "lr 5.00e-04" in printed  # step 1 of a 2-step warmup to 1e-3
+    assert "lr 1.00e-04" in printed  # cosine floor at the last step
+    for step in (0, 2, 4):
+        assert f"validation | step {step} |" in printed
+    assert (out / "model.pt").is_file() and (out / "tokenizer.json").is_file()
+    tuned = torch.load(out / "model.pt", weights_only=True)["model"]
+    original = torch.load(base / "model.pt", weights_only=True)["model"]
+    assert any(not torch.equal(tuned[key], original[key]) for key in original)
+
+
+def test_cli_rejects_same_file_for_training_and_validation(tmp_path, monkeypatch):
+    base = tmp_path / "base"
+    _base_checkpoint(base)
+    train = tmp_path / "train.jsonl"
+    _write_jsonl(train, [("Say hi.", "Hi!")])
+    with pytest.raises(SystemExit):
+        _run(monkeypatch, "--checkpoint", base, "--data", train, "--validation-data", train,
+             "--out", tmp_path / "out", "--steps", 1, "--context", 32)
+
+
+def test_cli_reports_empty_validation_split_clearly(tmp_path, monkeypatch, capsys):
+    base = tmp_path / "base"
+    _base_checkpoint(base)
+    train = tmp_path / "train.jsonl"
+    _write_jsonl(train, [("Say hi.", "Hi!")])
+    empty = tmp_path / "validation.jsonl"
+    empty.write_text("", encoding="utf-8")
+    with pytest.raises(SystemExit):
+        _run(monkeypatch, "--checkpoint", base, "--data", train, "--validation-data", empty,
+             "--out", tmp_path / "out", "--steps", 1, "--context", 32)
+    assert "validation data:" in capsys.readouterr().err
