@@ -58,9 +58,10 @@ def generate_completion(model: StratagemLM, tokenizer: Any, messages: list[dict[
             generated.append(token_id)
             if on_token is not None:
                 if hasattr(tokenizer, "token_bytes"):
-                    raw_token = tokenizer.token_bytes[token_id - 3]
+                    raw_token = (tokenizer.token_bytes[token_id - 3]
+                                 if 3 <= token_id < tokenizer.vocab_size else b"")
                 else:
-                    raw_token = bytes([token_id - 3]) if 3 <= token_id < 259 else b""
+                    raw_token = bytes([token_id - 3]) if 3 <= token_id < tokenizer.vocab_size else b""
                 delta = utf8_decoder.decode(raw_token, final=False)
                 if delta:
                     on_token(delta)
