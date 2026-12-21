@@ -1,6 +1,6 @@
 """Local OpenAI-compatible inference server for native Stratagem checkpoints."""
 from __future__ import annotations
-import argparse, json, os, threading, time, uuid
+import argparse, codecs, json, os, threading, time, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -34,7 +34,7 @@ def encode_chat_prompt(messages: list[dict[str, Any]], tokenizer: Any) -> list[i
 
 @torch.inference_mode()
 def generate_completion(model: StratagemLM, tokenizer: Any, messages: list[dict[str, Any]],
-                        *, max_tokens: int = 128, temperature: float = 0.8) -> tuple[str, int, int]:
+                        *, max_tokens: int = 128, temperature: float = 0.8, on_token=None) -> tuple[str, int, int]:
     if not isinstance(max_tokens, int) or isinstance(max_tokens, bool) or not 1 <= max_tokens <= 512:
         raise ValueError("max_tokens must be an integer from 1 to 512")
     if isinstance(temperature, bool) or not isinstance(temperature, (int, float)) or not 0 <= temperature <= 2:
@@ -43,6 +43,7 @@ def generate_completion(model: StratagemLM, tokenizer: Any, messages: list[dict[
     prompt_tokens = len(input_ids)
     tokens = torch.tensor([input_ids], dtype=torch.long, device=next(model.parameters()).device)
     generated: list[int] = []
+    utf8_decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
     was_training = model.training
     model.eval()
     try:
@@ -55,6 +56,14 @@ def generate_completion(model: StratagemLM, tokenizer: Any, messages: list[dict[
             if token_id == tokenizer.eos_id:
                 break
             generated.append(token_id)
+            if on_token is not None:
+                if hasattr(tokenizer, "token_bytes"):
+                    raw_token = tokenizer.token_bytes[token_id - 3]
+                else:
+                    raw_token = bytes([token_id - 3]) if 3 <= token_id < 259 else b""
+                delta = utf8_decoder.decode(raw_token, final=False)
+                if delta:
+                    on_token(delta)
             tokens = torch.cat((tokens, next_id), dim=1)
             if step + 1 < max_tokens:
                 cache_length = cache[0][0].size(-2) if cache is not None else model.config.context_length
@@ -66,6 +75,10 @@ def generate_completion(model: StratagemLM, tokenizer: Any, messages: list[dict[
                     logits, _ = model(tokens[:, -model.config.context_length:])
                     cache = None
     finally:
+        if on_token is not None:
+            tail = utf8_decoder.decode(b"", final=True)
+            if tail:
+                on_token(tail)
         model.train(was_training)
     return tokenizer.decode(generated), prompt_tokens, len(generated)
 
@@ -150,31 +163,39 @@ def make_handler(model: StratagemLM, tokenizer: Any, model_lock: threading.Lock,
                 if payload.get("model", MODEL_ID) != MODEL_ID:
                     self._json(404, {"error":{"message":"Unknown model","type":"model_not_found"}})
                     return
-                with model_lock:
-                    content, prompt_tokens, completion_tokens = generate_completion(
-                        model, tokenizer, payload.get("messages"),
-                        max_tokens=payload.get("max_tokens",128),
-                        temperature=payload.get("temperature",0.8))
                 completion_id = "chatcmpl-" + uuid.uuid4().hex
                 created = int(time.time())
                 if stream:
                     self.send_response(200)
                     self.send_header("Content-Type","text/event-stream; charset=utf-8")
                     self.send_header("Cache-Control","no-cache")
+                    self.send_header("X-Accel-Buffering","no")
                     self.send_header("Connection","close")
                     self.close_connection = True
                     self.end_headers()
-                    chunks = [
-                        {"id":completion_id,"object":"chat.completion.chunk","created":created,"model":MODEL_ID,
-                         "choices":[{"index":0,"delta":{"role":"assistant","content":content},"finish_reason":None}]},
-                        {"id":completion_id,"object":"chat.completion.chunk","created":created,"model":MODEL_ID,
-                         "choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
-                    ]
-                    for chunk in chunks:
+                    def send_chunk(delta: dict[str, Any]) -> None:
+                        chunk = {"id":completion_id,"object":"chat.completion.chunk","created":created,"model":MODEL_ID,
+                                 "choices":[{"index":0,"delta":delta,"finish_reason":None}]}
                         self.wfile.write(("data: "+json.dumps(chunk,ensure_ascii=False)+"\n\n").encode("utf-8"))
-                    self.wfile.write(b"data: [DONE]\n\n")
-                    self.wfile.flush()
+                        self.wfile.flush()
+                    send_chunk({"role":"assistant"})
+                    try:
+                        with model_lock:
+                            generate_completion(model, tokenizer, payload.get("messages"),
+                                max_tokens=payload.get("max_tokens",128), temperature=payload.get("temperature",0.8),
+                                on_token=lambda text: send_chunk({"content":text}))
+                        finish = {"id":completion_id,"object":"chat.completion.chunk","created":created,"model":MODEL_ID,
+                                  "choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+                        self.wfile.write(("data: "+json.dumps(finish)+"\n\n").encode("utf-8"))
+                        self.wfile.write(b"data: [DONE]\n\n")
+                        self.wfile.flush()
+                    except Exception as exc:
+                        print("[StratagemNative] streaming inference failed: "+type(exc).__name__)
                 else:
+                    with model_lock:
+                        content, prompt_tokens, completion_tokens = generate_completion(
+                            model, tokenizer, payload.get("messages"),
+                            max_tokens=payload.get("max_tokens",128), temperature=payload.get("temperature",0.8))
                     self._json(200, {
                         "id":completion_id,"object":"chat.completion","created":created,"model":MODEL_ID,
                         "choices":[{"index":0,"message":{"role":"assistant","content":content},"finish_reason":"stop"}],
