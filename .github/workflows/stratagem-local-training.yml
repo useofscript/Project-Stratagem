@@ -22,6 +22,9 @@ jobs:
   train:
     # This job only runs on the owner's registered Windows runner.
     # It intentionally uses bounded sessions so Actions can recover cleanly.
+    # Scheduled runs stay off until the repository variable
+    # STRATAGEM_SCHEDULED_TRAINING is set to "true". Manual runs always work.
+    if: github.event_name != 'schedule' || vars.STRATAGEM_SCHEDULED_TRAINING == 'true'
     runs-on: [self-hosted, windows, x64]
     timeout-minutes: 25
     env:

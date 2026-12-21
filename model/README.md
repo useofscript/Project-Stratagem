@@ -77,6 +77,14 @@ the first training run. The script reports whether CUDA is visible; it does
 not install or replace PyTorch with a CPU build. Check the report before
 allowing unattended training.
 
+The 30-minute schedule is off by default, so nothing trains on its own
+before you have a reviewed corpus and a working runner. Manual runs work at
+any time. To turn the schedule on, add a repository variable named
+`STRATAGEM_SCHEDULED_TRAINING` with the value `true` (Settings > Secrets and
+variables > Actions > Variables). Delete the variable or change its value to
+turn the schedule off again. While it is off, scheduled runs show as skipped
+instead of waiting for a runner.
+
 The workflow is deliberately bounded and serialized: it does not hold a
 GitHub Actions job open indefinitely, and it will not run two training sessions
 concurrently. Scheduled workflows are activated from the repository's default
