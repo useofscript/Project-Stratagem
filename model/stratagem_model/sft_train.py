@@ -7,7 +7,7 @@ import json
 import math
 import os
 from pathlib import Path
-from typing import Iterator
+from typing import Any, Iterator
 
 import torch
 import torch.nn.functional as F
@@ -18,6 +18,9 @@ from .model import StratagemLM
 from .optim import PRECISIONS, LRSchedule, resolve_precision, train_step
 from .sft import IGNORE_INDEX, SFTDataset
 from .tokenizer_loader import load_tokenizer
+from .train import atomic_torch_save
+
+SFT_STATE_VERSION = 1
 
 
 def cycle_batches(loader: DataLoader, device: torch.device) -> Iterator[tuple[torch.Tensor, torch.Tensor]]:
@@ -75,6 +78,64 @@ def save_sft_checkpoint(output: Path, model: StratagemLM, config: ModelConfig, t
     os.replace(temporary, output / "model.pt")
     config.save(output / "config.json")
     tokenizer.save(output / "tokenizer.json")
+
+
+def save_sft_state(
+    output: Path,
+    step: int,
+    model: StratagemLM,
+    optimizer: torch.optim.Optimizer,
+    stopper: "EarlyStopping",
+    history: list[dict[str, float | int]],
+    fingerprint: dict[str, Any],
+) -> None:
+    """Save everything needed to continue an interrupted fine-tune."""
+    atomic_torch_save({
+        "format_version": SFT_STATE_VERSION,
+        "step": step,
+        "model": model.state_dict(),
+        "optimizer": optimizer.state_dict(),
+        "fingerprint": fingerprint,
+        "best_loss": stopper.best_loss,
+        "best_step": stopper.best_step,
+        "checks_without_improvement": stopper.checks_without_improvement,
+        "history": history,
+        "torch_rng_state": torch.get_rng_state(),
+        "cuda_rng_states": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else [],
+    }, output / "sft_state.pt")
+
+
+def load_sft_state(
+    output: Path,
+    model: StratagemLM,
+    optimizer: torch.optim.Optimizer,
+    stopper: "EarlyStopping",
+    fingerprint: dict[str, Any],
+    device: torch.device,
+) -> tuple[int, list[dict[str, float | int]]]:
+    """Restore an interrupted fine-tune. Refuses if any input or setting changed."""
+    path = output / "sft_state.pt"
+    if not path.is_file():
+        raise FileNotFoundError(f"no fine-tuning state to resume at {path}")
+    state = torch.load(path, map_location=device, weights_only=True)
+    if state.get("format_version") != SFT_STATE_VERSION:
+        raise ValueError("unsupported fine-tuning state format")
+    saved = state.get("fingerprint") or {}
+    changed = sorted(key for key in set(saved) | set(fingerprint) if saved.get(key) != fingerprint.get(key))
+    if changed:
+        raise ValueError(
+            "fine-tuning inputs or settings changed (" + ", ".join(changed) + "); refusing an unsafe resume. "
+            "Use a new --out directory to start a different fine-tune."
+        )
+    model.load_state_dict(state["model"])
+    optimizer.load_state_dict(state["optimizer"])
+    stopper.best_loss = float(state["best_loss"])
+    stopper.best_step = state["best_step"]
+    stopper.checks_without_improvement = int(state["checks_without_improvement"])
+    torch.set_rng_state(state["torch_rng_state"].cpu())
+    if device.type == "cuda" and state.get("cuda_rng_states"):
+        torch.cuda.set_rng_state_all(state["cuda_rng_states"])
+    return int(state["step"]), list(state["history"])
 
 
 class EarlyStopping:
@@ -142,9 +203,19 @@ def main() -> None:
         "--min-delta", type=float, default=0.0,
         help="smallest drop in validation loss that counts as an improvement",
     )
+    parser.add_argument(
+        "--checkpoint-every", type=int, default=100,
+        help="optimizer steps between saves of the resumable state",
+    )
+    parser.add_argument(
+        "--resume", action="store_true",
+        help="continue an interrupted fine-tune from the state saved in --out",
+    )
     parser.add_argument("--context", type=int, default=256)
     parser.add_argument("--seed", type=int, default=1337)
     args = parser.parse_args()
+    if args.checkpoint_every < 1:
+        parser.error("--checkpoint-every must be positive")
     if args.early_stop_patience is not None and not args.validation_data:
         parser.error("--early-stop-patience needs --validation-data")
     try:
@@ -206,7 +277,28 @@ def main() -> None:
     )
 
     output = Path(args.out)
+    output.mkdir(parents=True, exist_ok=True)
     history: list[dict[str, float | int]] = []
+    fingerprint = {
+        "base_model_sha256": _file_digest(base / "model.pt"),
+        "data_sha256": _file_digest(data_path),
+        "validation_sha256": _file_digest(validation_path) if validation_path is not None else None,
+        "lr_schedule": schedule.as_dict(),
+        "batch_size": args.batch_size,
+        "grad_accum": args.grad_accum,
+        "context": args.context,
+        "early_stop_patience": args.early_stop_patience,
+        "min_delta": args.min_delta,
+    }
+    start_step = 0
+    if args.resume:
+        try:
+            start_step, history = load_sft_state(output, model, optimizer, stopper, fingerprint, device)
+        except (FileNotFoundError, ValueError) as exc:
+            parser.error(str(exc))
+        print(f"Resumed fine-tuning from step {start_step}")
+    elif (output / "sft_state.pt").exists():
+        parser.error(f"{output} already holds a fine-tuning run; pass --resume or choose a new --out")
 
     def report_validation(step: int) -> None:
         if validation is None:
@@ -222,21 +314,28 @@ def main() -> None:
         if improved:
             save_sft_checkpoint(output, model, config, tokenizer)
 
-    report_validation(0)
+    if start_step == 0:
+        report_validation(0)
     model.train()
-    for step in range(1, args.steps + 1):
-        lr = schedule.lr_at(step)
-        loss_value, grad_norm = train_step(
-            model, optimizer, batches, lr=lr, grad_accum=args.grad_accum,
-            device=device, precision=precision,
-        )
-        if step == 1 or step % 25 == 0 or step == args.steps:
-            print(
-                f"step {step}/{args.steps} | assistant-token loss {loss_value:.4f} "
-                f"| lr {lr:.2e} | grad-norm {grad_norm:.3f}"
+    step = start_step
+    if stopper.should_stop:
+        print(f"This fine-tune already stopped early at step {start_step}; nothing left to train")
+    else:
+        for step in range(start_step + 1, args.steps + 1):
+            lr = schedule.lr_at(step)
+            loss_value, grad_norm = train_step(
+                model, optimizer, batches, lr=lr, grad_accum=args.grad_accum,
+                device=device, precision=precision,
             )
-        if step % args.eval_every == 0 or step == args.steps:
-            report_validation(step)
+            if step == 1 or step % 25 == 0 or step == args.steps:
+                print(
+                    f"step {step}/{args.steps} | assistant-token loss {loss_value:.4f} "
+                    f"| lr {lr:.2e} | grad-norm {grad_norm:.3f}"
+                )
+            if step % args.eval_every == 0 or step == args.steps:
+                report_validation(step)
+            if step % args.checkpoint_every == 0 or step == args.steps or stopper.should_stop:
+                save_sft_state(output, step, model, optimizer, stopper, history, fingerprint)
             if stopper.should_stop:
                 print(
                     f"Stopping early at step {step}: no validation improvement in "

@@ -165,3 +165,53 @@ def test_cli_requires_validation_data_for_early_stopping(tmp_path, monkeypatch):
     with pytest.raises(SystemExit):
         _run(monkeypatch, "--checkpoint", base, "--data", train, "--out", tmp_path / "out",
              "--steps", 1, "--context", 32, "--early-stop-patience", 2)
+
+
+def _resume_args(base, train, out, steps, *extra):
+    return [
+        "--checkpoint", base, "--data", train, "--out", out, "--steps", steps,
+        "--batch-size", 2, "--context", 32, "--learning-rate", 1e-3,
+        "--checkpoint-every", 1, "--precision", "fp32", *extra,
+    ]
+
+
+def test_resumed_fine_tune_matches_an_uninterrupted_one(tmp_path, monkeypatch, capsys):
+    base = tmp_path / "base"
+    _base_checkpoint(base)
+    train = tmp_path / "train.jsonl"
+    _write_jsonl(train, [("Name a colour.", "Blue."), ("Say hi.", "Hi!")])
+
+    straight = tmp_path / "straight"
+    _run(monkeypatch, *_resume_args(base, train, straight, 4))
+
+    interrupted = tmp_path / "interrupted"
+    _run(monkeypatch, *_resume_args(base, train, interrupted, 2))
+    _run(monkeypatch, *_resume_args(base, train, interrupted, 4, "--resume"))
+    assert "Resumed fine-tuning from step 2" in capsys.readouterr().out
+
+    expected = torch.load(straight / "model.pt", weights_only=True)["model"]
+    resumed = torch.load(interrupted / "model.pt", weights_only=True)["model"]
+    for key in expected:
+        assert torch.allclose(expected[key], resumed[key], atol=1e-6), key
+
+
+def test_resume_refuses_changed_data_and_accidental_overwrite(tmp_path, monkeypatch, capsys):
+    base = tmp_path / "base"
+    _base_checkpoint(base)
+    train = tmp_path / "train.jsonl"
+    _write_jsonl(train, [("Say hi.", "Hi!")])
+    out = tmp_path / "out"
+    _run(monkeypatch, *_resume_args(base, train, out, 1))
+
+    with pytest.raises(SystemExit):
+        _run(monkeypatch, *_resume_args(base, train, out, 2))
+    assert "pass --resume" in capsys.readouterr().err
+
+    _write_jsonl(train, [("Say bye.", "Bye!")])
+    with pytest.raises(SystemExit):
+        _run(monkeypatch, *_resume_args(base, train, out, 2, "--resume"))
+    assert "data_sha256" in capsys.readouterr().err
+
+    with pytest.raises(SystemExit):
+        _run(monkeypatch, *_resume_args(base, train, tmp_path / "empty", 2, "--resume"))
+    assert "no fine-tuning state" in capsys.readouterr().err
