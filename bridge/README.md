@@ -83,3 +83,21 @@ The default adapter is \`none\`. The optional \`html\` adapter removes script/st
 - The target Ollama endpoint does not accept audio payloads. When local ASR is configured, the bridge replaces audio parts with transcript text before forwarding. Without ASR, audio requests receive HTTP 400 with setup guidance rather than an unsupported payload being passed through.
 
 The Cloudflare Worker source and security deployment guide are in `worker/`. It enforces exact-origin CORS, bearer auth, strict route allowlisting, request-size and timeout limits, safe upstream routing, and optional Cloudflare Rate Limiting bindings.
+
+
+## Native Stratagem target model (experimental)
+
+The bridge can forward target chat requests to Stratagem's native inference
+server instead of Ollama. Start the native server on loopback port 11436,
+then set the bridge process environment:
+
+- `OLLAMA_URL=http://127.0.0.1:11436`
+- `STRATAGEM_FAST_MODE=true`
+
+The native server implements the small discovery surface the bridge needs
+(`/api/version`, `/api/tags`, and `/api/show`) plus the OpenAI-compatible
+chat completion endpoint. Fast mode is required because prompt optimization
+still uses Ollama's native `/api/chat` API and a separately installed
+optimizer model. The native server currently emits buffered SSE, not
+token-by-token streaming. Its checkpoint must be trained separately; this
+configuration does not make a random checkpoint useful.

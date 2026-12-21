@@ -102,10 +102,13 @@ general language pretraining.
 
 This remains an engineering baseline, not a useful assistant model yet. A
 small randomly initialized model trained on a small corpus will produce poor
-text. There is no trained BPE tokenizer, validation/evaluation suite,
-distributed training, instruction tuning, safety alignment, or inference KV
-cache yet. A 12 GB consumer GPU is suitable for small experiments, not
-frontier-scale foundation-model pretraining.
+text. The repository now includes experimental BPE tokenization, held-out
+pretraining validation, assistant-only SFT, structured tool-call training,
+permission-gated MCP execution, native inference, and a request-local KV cache.
+These are infrastructure milestones, not evidence of model competence.
+Distributed training, large-scale curated data, preference optimization, and
+comprehensive safety alignment remain future work. A 12 GB consumer GPU is
+suitable for small experiments, not frontier-scale foundation-model pretraining.
 
 ## Planned milestones
 
@@ -280,3 +283,51 @@ context only and are masked from the loss; the assistant's subsequent response
 is trained normally. Tool names and arguments are data, not permission grants.
 A separate runtime must validate schemas, enforce user permissions, and execute
 MCP calls. This PR does not implement MCP connectivity or execution.
+
+
+## Native local inference API
+
+Stratagem can load its own checkpoint and expose a local OpenAI-compatible
+chat API. This is separate from the Ollama bridge and does not use third-party
+model weights. See [NATIVE_INFERENCE.md](NATIVE_INFERENCE.md) for startup,
+request examples, authentication, and current limitations.
+
+```powershell
+stratagem-serve --checkpoint .\checkpoints\stratagem-sft --host 127.0.0.1 --port 11436
+```
+
+The first native server milestone supports non-streaming chat completions.
+It is an experimental API, not evidence that an untrained checkpoint is
+assistant-capable.
+
+
+## Native local inference API
+
+The native inference server loads Stratagem's own checkpoint and exposes an
+OpenAI-compatible local chat API, without requiring Ollama for target
+generation. It also implements a small set of Ollama discovery routes so the
+existing bridge can forward target requests to it. See
+[NATIVE_INFERENCE.md](NATIVE_INFERENCE.md) for setup and limitations.
+
+    stratagem-serve --checkpoint .\checkpoints\stratagem-sft --host 127.0.0.1 --port 11436
+
+For bridge use, set OLLAMA_URL to the native server and
+STRATAGEM_FAST_MODE=true. The optimizer remains an Ollama-only component.
+
+
+## Benchmark native inference
+
+Measure prefill throughput separately from autoregressive decode, and compare
+the KV-cached decode path against a full-context recomputation baseline:
+
+```powershell
+stratagem-benchmark --checkpoint .\\checkpoints\\stratagem-base --device auto --prompt-tokens 128 --generated-tokens 64 --warmup 2 --iterations 5 --output .\\benchmark.json
+```
+
+The JSON report records model configuration, device, dtype, PyTorch/CUDA
+versions, workload dimensions, prefill tokens/second, cached and uncached
+decode tokens/second, relative decode speedup, and peak allocated CUDA memory
+when run on an NVIDIA GPU. Results are hardware- and workload-dependent; use
+the same checkpoint, prompt length, batch size, warmup, and iteration count
+when comparing runs. Hosted CI validates report structure on CPU; it does not
+produce representative RTX 5070 performance numbers.
