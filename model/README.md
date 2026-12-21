@@ -215,9 +215,20 @@ Run a bounded fine-tuning session from an existing Stratagem checkpoint:
 stratagem-sft --checkpoint .\checkpoints\stratagem-base --data .\sft-train.jsonl --out .\checkpoints\stratagem-sft --steps 500 --batch-size 2 --context 256
 ```
 
-This first SFT implementation is deliberately small: it does not yet support
-structured tool-call payloads, validation-based early stopping, optimizer
-resume, or distributed training. Keep domain and license provenance in dataset
+`stratagem-sft` takes the same `--warmup-steps`, `--min-lr-ratio`,
+`--grad-accum` and `--precision` options as pretraining. `--decay cosine`
+lowers the rate to `--min-lr-ratio` of the peak by the last step. With
+`--validation-data` it scores the held-out conversations before training,
+every `--eval-every` steps, and at the end. The score is the loss on
+assistant tokens only, averaged over every assistant token in the file, so
+it can be compared between runs on the same validation file:
+
+```powershell
+stratagem-sft --checkpoint .\checkpoints\stratagem-base --data .\datasets\v1\train.jsonl --validation-data .\datasets\v1\validation.jsonl --out .\checkpoints\stratagem-sft --steps 500 --warmup-steps 25 --decay cosine --grad-accum 4
+```
+
+The SFT trainer does not yet support early stopping on the validation score,
+optimizer resume, or distributed training. Keep domain and license provenance in dataset
 metadata and evaluate each capability separately before combining datasets.
 See [the general-purpose model roadmap](../docs/GENERAL_PURPOSE_MODEL_ROADMAP.md).
 
