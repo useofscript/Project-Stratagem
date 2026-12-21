@@ -10,6 +10,9 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+from .contamination import normalize_words
+from .near_duplicates import NearDuplicateIndex, shingles
+
 _ALLOWED_ROLES = {"system", "user", "assistant", "tool"}
 
 
@@ -79,12 +82,23 @@ def validate_record(record: Any, source_path: Path, line_number: int) -> dict[st
     return normalized
 
 
+def _conversation_text(messages: list[dict[str, Any]]) -> str:
+    parts = []
+    for message in messages:
+        if isinstance(message.get("content"), str):
+            parts.append(message["content"])
+        if "tool_calls" in message:
+            parts.append(_canonical(message["tool_calls"]))
+    return "\n".join(parts)
+
+
 def prepare_sft_dataset(
     inputs: list[str | Path],
     output_dir: str | Path,
     *,
     validation_fraction: float = 0.1,
     seed: int = 1337,
+    near_duplicate_threshold: float | None = None,
 ) -> dict[str, Any]:
     if not inputs:
         raise ValueError("at least one input file is required")
@@ -94,6 +108,9 @@ def prepare_sft_dataset(
     records: list[dict[str, Any]] = []
     seen: set[str] = set()
     rejected_duplicates = 0
+    near_index = NearDuplicateIndex(near_duplicate_threshold) if near_duplicate_threshold is not None else None
+    locations: list[str] = []
+    near_duplicates: list[dict[str, Any]] = []
     input_hashes: dict[str, str] = {}
     source_count = 0
 
@@ -116,6 +133,19 @@ def prepare_sft_dataset(
                     rejected_duplicates += 1
                     continue
                 seen.add(key)
+                location = f"{path}:{line_number}"
+                if near_index is not None:
+                    items = shingles(normalize_words(_conversation_text(normalized["messages"])))
+                    match = near_index.find(items)
+                    if match is not None:
+                        near_duplicates.append({
+                            "removed": location,
+                            "kept": locations[match[0]],
+                            "similarity": round(match[1], 4),
+                        })
+                        continue
+                    near_index.add(items)
+                locations.append(location)
                 records.append(normalized)
 
     if not records:
@@ -143,6 +173,9 @@ def prepare_sft_dataset(
         "source_records": source_count,
         "unique_records": len(records),
         "duplicates_removed": rejected_duplicates,
+        "near_duplicate_threshold": near_duplicate_threshold,
+        "near_duplicates_removed": len(near_duplicates),
+        "near_duplicates": near_duplicates,
         "train_records": len(training),
         "validation_records": len(validation),
         "domain_counts": dict(sorted(domain_counts.items())),
@@ -161,6 +194,10 @@ def main() -> None:
     parser.add_argument("--output-dir", required=True)
     parser.add_argument("--validation-fraction", type=float, default=0.1)
     parser.add_argument("--seed", type=int, default=1337)
+    parser.add_argument(
+        "--near-duplicate-threshold", type=float,
+        help="also drop conversations at least this similar (0-1, e.g. 0.7) to an earlier one; off by default",
+    )
     args = parser.parse_args()
     try:
         manifest = prepare_sft_dataset(
@@ -168,6 +205,7 @@ def main() -> None:
             args.output_dir,
             validation_fraction=args.validation_fraction,
             seed=args.seed,
+            near_duplicate_threshold=args.near_duplicate_threshold,
         )
     except (OSError, UnicodeError, ValueError) as exc:
         parser.error(str(exc))

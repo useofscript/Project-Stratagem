@@ -267,6 +267,15 @@ a SHA-256 manifest. It never fetches data or assumes that a source is legally
 usable: the declared license still needs human review. A one-record dataset
 remains in the training split and has no validation record.
 
+Exact duplicates are always removed. Add `--near-duplicate-threshold 0.7`
+to also remove conversations that are almost the same as an earlier one,
+such as a copy with a few words changed. Similarity is measured on
+overlapping 5-word sequences, so changing one word in a 40-word answer
+already lowers it to about 0.75; 0.7 catches small edits, and higher values
+only catch closer copies. The first copy is kept, and `manifest.json` lists
+each removed record with the one it matched. It is off by default so that
+re-running an existing dataset version gives the same files.
+
 ## Check that evaluation data is not in the training data
 
 A validation or benchmark score is only meaningful if the model never saw
