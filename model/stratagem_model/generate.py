@@ -7,7 +7,7 @@ import torch
 
 from .config import ModelConfig
 from .model import StratagemLM
-from .tokenizer import ByteTokenizer
+from .tokenizer_loader import load_tokenizer
 
 
 def main() -> None:
@@ -23,7 +23,7 @@ def main() -> None:
     directory = Path(args.checkpoint)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     config = ModelConfig.load(directory / "config.json")
-    tokenizer = ByteTokenizer.load(directory / "tokenizer.json")
+    tokenizer = load_tokenizer(directory / "tokenizer.json")\n    if tokenizer.vocab_size != config.vocab_size:\n        parser.error("checkpoint tokenizer vocabulary does not match model configuration")
     checkpoint = torch.load(directory / "model.pt", map_location=device, weights_only=True)
     model = StratagemLM(config).to(device)
     model.load_state_dict(checkpoint["model"])
