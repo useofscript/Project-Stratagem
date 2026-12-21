@@ -249,6 +249,27 @@ a SHA-256 manifest. It never fetches data or assumes that a source is legally
 usable: the declared license still needs human review. A one-record dataset
 remains in the training split and has no validation record.
 
+## Check that evaluation data is not in the training data
+
+A validation or benchmark score is only meaningful if the model never saw
+the same text while training. `stratagem-check-contamination` compares
+evaluation files against training files and lists every evaluation document
+that overlaps:
+
+```powershell
+stratagem-check-contamination --train .\corpus.txt --train .\datasets\v1\train.jsonl --eval .\datasets\v1\validation.jsonl --report .\datasets\v1\contamination.json
+```
+
+It lowercases the text, splits it into words, and checks 13-word sequences
+(`--ngram`). A document is flagged when at least half of its sequences
+(`--threshold 0.5`) also appear in training data, or when a document too
+short for that is an exact copy of a training document. Plain-text files are
+split into documents at blank lines; JSONL files are read as conversations,
+including tool-call arguments. Add `--fail-on-contamination` to make the
+command exit with an error when anything is flagged, for example before a
+benchmark run. It reads local files only and keeps hashes of the training
+text in memory, so very large corpora need a machine with enough RAM.
+
 ## Experimental Stratagem byte-level BPE tokenizer
 
 A trainable tokenizer prototype is available:
