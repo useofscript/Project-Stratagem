@@ -5,31 +5,98 @@ training path for Stratagem. It is **not** a wrapper around Ollama and does not
 load another vendor's model weights. `StratagemLM` is initialized from
 random weights and trained directly with next-token prediction.
 
-## Milestone 0.1
+## Milestone 0.2: restartable training
 
-- A deterministic, reversible UTF-8 byte tokenizer (259 IDs: three special
-  tokens plus 256 byte values).
-- A small decoder-only Transformer with causal self-attention, learned position
-  embeddings, pre-layer normalization, GELU feed-forward blocks, and tied
-  input/output embeddings.
-- A local plain-text corpus trainer with gradient clipping and checkpoint export.
-- A checkpoint text-generation command and basic model/tokenizer tests.
+- Full training checkpoints preserve model weights, AdamW optimizer state,
+  global step, corpus SHA-256, and CPU/CUDA PyTorch RNG state.
+- Checkpoints are written atomically so an interrupted write does not replace
+  the previous complete checkpoint.
+- `--resume` restores the training state and refuses to resume if the model
+  configuration or corpus content has changed.
+- `--steps` means additional steps in the current session. This makes
+  scheduled, bounded sessions accumulate into one continuous training run.
+- `model.pt` remains a separate inference weights file for generation.
 
-The byte tokenizer is a deliberately simple first milestone. It is not yet a
-competitive BPE tokenizer: byte-level sequences are longer, and the vocabulary
-will need a separately trained BPE implementation before serious pretraining.
+The initial tokenizer is still a reversible byte tokenizer, not a trained BPE
+vocabulary. This milestone makes training restartable; it does not make the
+model an assistant yet.
 
-## Requirements
+## Local training
 
-Python 3.10+ and PyTorch 2.2+. Install a PyTorch build appropriate for the
-machine's CPU or CUDA environment, then:
+Install Python 3.10+ and a PyTorch build appropriate for your machine. For
+NVIDIA GPU training on Windows, install a CUDA-enabled PyTorch build matching
+your supported driver/runtime from the official PyTorch installation selector
+before installing this package. Verify with:
+
+```powershell
+python -c "import torch; print(torch.cuda.is_available()); print(torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU')"
+```
+
+Then:
 
 ```powershell
 cd model
-python -m venv .venv
-.venv\\Scripts\\Activate.ps1
 python -m pip install -e ".[dev]"
+stratagem-train --data .\corpus.txt --steps 500 --checkpoint-every 100 --context 128 --width 128 --heads 4 --layers 2 --batch-size 8 --out .\checkpoints\stratagem-tiny
+# Later session: resumes model, optimizer and RNG state.
+stratagem-train --data .\corpus.txt --steps 500 --resume --checkpoint-every 100 --context 128 --width 128 --heads 4 --layers 2 --batch-size 8 --out .\checkpoints\stratagem-tiny
 ```
+
+A resumed run must use the same model dimensions and exact corpus bytes. If
+the corpus changes, start a new checkpoint directory or deliberately build a
+future data-versioning workflow; the trainer will not silently mix datasets.
+
+## Windows self-hosted runner sessions
+
+The repository includes `scripts/train-session.ps1` and
+`.github/workflows/stratagem-local-training.yml`. Once that workflow is
+merged into the default branch, it can run a bounded session every 30 minutes
+on a Windows x64 self-hosted GitHub runner. Manual runs are also available via
+Actions > Stratagem local training sessions > Run workflow.
+
+By default, the script expects:
+- Corpus: `%USERPROFILE%\StratagemTraining\corpus.txt`
+- Checkpoints: `%USERPROFILE%\StratagemTraining\checkpoints\stratagem-base`
+- Session length: 500 optimizer steps
+
+Override these with runner-account environment variables:
+- `STRATAGEM_CORPUS_PATH`: absolute path to the UTF-8 corpus.
+- `STRATAGEM_TRAINING_DIR`: persistent directory for checkpoints.
+- `STRATAGEM_SESSION_STEPS`: number of optimizer steps per session.
+- `STRATAGEM_PYTHON`: optional path to the Python executable.
+- `STRATAGEM_ALLOW_CPU=1`: explicit opt-in to CPU training when CUDA is unavailable. GPU training is required by default for unattended sessions.
+
+Set environment variables for the Windows account that actually runs the
+GitHub runner, then restart that runner so it receives them. If the runner is
+installed as a Windows service under a different account, its `USERPROFILE`
+may not be your normal interactive profile. Configure explicit absolute paths
+to avoid writing data into the wrong profile.
+
+Install CUDA-enabled PyTorch in that runner account's Python environment before
+the first training run. The script reports whether CUDA is visible; it does
+not install or replace PyTorch with a CPU build. Check the report before
+allowing unattended training.
+
+The 30-minute schedule is off by default, so nothing trains on its own
+before you have a reviewed corpus and a working runner. Manual runs work at
+any time. To turn the schedule on, add a repository variable named
+`STRATAGEM_SCHEDULED_TRAINING` with the value `true` (Settings > Secrets and
+variables > Actions > Variables). Delete the variable or change its value to
+turn the schedule off again. While it is off, scheduled runs show as skipped
+instead of waiting for a runner.
+
+The workflow is deliberately bounded and serialized: it does not hold a
+GitHub Actions job open indefinitely, and it will not run two training sessions
+concurrently. Scheduled workflows are activated from the repository's default
+branch, so this workflow must be merged before the 30-minute schedule becomes
+active. GitHub scheduled events can be delayed, and the PC must remain awake,
+connected, and the runner online. The workflow cannot override Windows sleep
+settings.
+
+**Security:** self-hosted runners execute repository code on your PC. Keep this
+workflow restricted to trusted repository code, do not run it for fork pull
+requests, and do not place personal credentials or private data in the corpus.
+Keep datasets and checkpoints outside Git; the workflow only checks out code.
 
 ## Prepare a corpus
 
@@ -39,33 +106,185 @@ without appropriate permission. Deduplicate and quality-filter data before
 large runs. A small text file is suitable only for smoke tests, not useful
 general language pretraining.
 
-## Train a tiny experiment
-
-```powershell
-stratagem-train --data .\\corpus.txt --steps 100 --context 128 --width 128 --heads 4 --layers 2 --batch-size 8 --out .\\checkpoints\\stratagem-tiny
-stratagem-generate --checkpoint .\\checkpoints\\stratagem-tiny --prompt "Stratagem" --tokens 80
-```
-
-The default trainer settings are intentionally modest but may still exceed
-available VRAM depending on batch size and context length. Reduce those values
-for a smoke test. The trainer automatically selects CUDA when PyTorch reports
-it available, otherwise CPU.
-
 ## Current limitations
 
-This is an engineering baseline, not a useful assistant model yet. A small
-randomly initialized model trained on a small corpus will produce poor text.
-There is no claim of frontier-level capability, no tokenizer pretraining, no
-distributed training, no evaluation suite, no instruction tuning, no safety
-alignment, and no inference KV cache yet. Those are subsequent milestones.
+This remains an engineering baseline, not a useful assistant model yet. A
+small randomly initialized model trained on a small corpus will produce poor
+text. There is no trained BPE tokenizer, validation/evaluation suite,
+distributed training, instruction tuning, safety alignment, or inference KV
+cache yet. A 12 GB consumer GPU is suitable for small experiments, not
+frontier-scale foundation-model pretraining.
 
 ## Planned milestones
 
-1. Establish reproducible training, checkpoint, and evaluation infrastructure.
-2. Train a Stratagem BPE tokenizer and add data-quality/deduplication tooling.
-3. Add validation splits, learning-rate scheduling, mixed precision, and
+1. Train a Stratagem BPE tokenizer and add data-quality/deduplication tooling.
+2. Add validation splits, learning-rate scheduling, mixed precision, and
    benchmark reporting.
-4. Build curated pretraining data pipelines and scalable distributed training.
-5. Add supervised instruction tuning, preference optimization, and safety tests.
-6. Integrate native Stratagem checkpoints with the existing desktop/bridge
-   without making external model runtimes mandatory.
+3. Build curated pretraining data pipelines and scalable distributed training.
+4. Add supervised instruction tuning, preference optimization, and safety tests.
+5. Integrate native Stratagem checkpoints with the desktop/bridge without
+   making external model runtimes mandatory.
+
+
+## Sysfix/Fyxa seed corpus
+
+The importer accepts the Sysfix/Fyxa JSONL schema (`user`, `fyxa`, optional
+`reward`) and converts it into a separated UTF-8 text corpus. It is a new,
+standalone Stratagem utility; it does not import Sysfix runtime code or require
+Sysfix to be installed.
+
+```powershell
+stratagem-prepare-corpus `
+  --input C:\path\to\Sysfix\data\corpus_network2.jsonl `
+  --input C:\path\to\Sysfix\data\corpus_systemd2.jsonl `
+  --output C:\Users\YOUR_USER\StratagemTraining\corpus.txt
+```
+
+The default filter keeps records with reward >= 0.8, removes duplicate
+question/answer pairs, rejects malformed records, and excludes a conservative
+set of destructive/high-disruption command patterns. It writes a
+`corpus.txt.report.json` audit report. Review that report and inspect the
+examples before unattended training. `--allow-risky` disables the command
+filter and should only be used after manual review.
+
+The current Sysfix repository contains two curated files with 31
+question/answer examples (16 network and 15 systemd). This is useful as a
+domain-specific smoke-test/seed corpus, not enough data to pretrain a capable
+general-purpose model. The importer does not copy those private source files
+into this repository; point it at a local, authorized checkout.
+
+Sysfix's separate runtime feedback file (`training_signals.jsonl`) is stored
+locally under the user's Sysfix configuration directory and is not committed
+to Git. It may contain user-entered feedback, so do not export or train on it
+automatically. Any later use should be explicit, reviewed, and scrubbed of
+personal data.
+
+Do not train on private conversations, credentials, personal data, or
+copyrighted corpora without appropriate permission. Keep datasets and
+checkpoints outside Git.
+
+## General-purpose supervised fine-tuning
+
+Stratagem's SFT input is JSONL with one conversation per line:
+
+```json
+{"messages":[{"role":"system","content":"Be accurate."},{"role":"user","content":"Write a Rust function."},{"role":"assistant","content":"fn example() {}"}],"metadata":{"domain":"code","source":"owned-or-licensed-source","license":"documented-license"}}
+```
+
+The initial SFT utility supports `system`, `user`, `assistant`, and `tool`
+message roles. It masks system, user, and tool tokens from the loss; only
+assistant content and assistant end markers are training targets. This avoids
+teaching the model to imitate user prompts as assistant responses.
+
+Run a bounded fine-tuning session from an existing Stratagem checkpoint:
+
+```powershell
+stratagem-sft --checkpoint .\checkpoints\stratagem-base --data .\sft-train.jsonl --out .\checkpoints\stratagem-sft --steps 500 --batch-size 2 --context 256
+```
+
+This first SFT implementation is deliberately small: it does not yet support
+structured tool-call payloads, validation-based early stopping, optimizer
+resume, or distributed training. Keep domain and license provenance in dataset
+metadata and evaluate each capability separately before combining datasets.
+See [the general-purpose model roadmap](../docs/GENERAL_PURPOSE_MODEL_ROADMAP.md).
+
+## Prepare a reproducible SFT dataset
+
+Before fine-tuning, validate and split conversational JSONL records:
+
+```powershell
+stratagem-prepare-sft --input .\raw-sft.jsonl --output-dir .\datasets\v1 --validation-fraction 0.1 --seed 1337
+stratagem-sft --checkpoint .\checkpoints\stratagem-base --data .\datasets\v1\train.jsonl --out .\checkpoints\stratagem-sft --steps 500
+```
+
+Each record must include a `messages` array and a `metadata` object with
+non-empty `source` and `license` fields. The preparation command validates
+message roles and content, requires an assistant response, removes exact
+duplicate conversations, and writes deterministic train/validation splits plus
+a SHA-256 manifest. It never fetches data or assumes that a source is legally
+usable: the declared license still needs human review. A one-record dataset
+remains in the training split and has no validation record.
+
+## Experimental Stratagem byte-level BPE tokenizer
+
+A trainable tokenizer prototype is available:
+
+```powershell
+stratagem-tokenizer-train --input .\datasets\v1\train.jsonl --out .\tokenizer-bpe.json --merges 2000 --min-frequency 2
+```
+
+The implementation starts with all 256 byte values and learns deterministic
+byte-pair merges. It is lossless for UTF-8 text and saves its vocabulary and
+merge order in a versioned JSON file. Multiple `--input` arguments can be
+provided to combine corpus files. Use `--format sft-jsonl` for the prepared
+conversation format; this trains on message contents and role markers rather
+than JSON serialization or provenance metadata.
+
+**Compatibility warning:** this is a tokenizer-training milestone, not yet a
+drop-in replacement for `ByteTokenizer`. Existing model checkpoints have a
+259-token embedding/output vocabulary. A learned BPE vocabulary changes token
+IDs and vocabulary size, so the model configuration and embedding weights must
+be created or migrated consistently before using it for pretraining or SFT.
+Do not substitute a BPE tokenizer into an existing byte-token checkpoint.
+The initial trainer also reads input files into memory and uses a simple
+whole-stream BPE algorithm; large-corpus streaming and boundary-aware training
+are future improvements.
+
+### Using a BPE tokenizer end to end
+
+The native pretraining, generation, and SFT commands now load the tokenizer
+stored with the checkpoint. To pretrain with a learned BPE tokenizer:
+
+```powershell
+stratagem-tokenizer-train --input .\corpus.txt --out .\tokenizer-bpe.json --merges 2000
+stratagem-train --data .\corpus.txt --tokenizer .\tokenizer-bpe.json --out .\checkpoints\stratagem-bpe --steps 1000
+stratagem-generate --checkpoint .\checkpoints\stratagem-bpe --prompt "Hello" --tokens 80
+stratagem-sft --checkpoint .\checkpoints\stratagem-bpe --data .\datasets\v1\train.jsonl --out .\checkpoints\stratagem-bpe-sft
+```
+
+The checkpoint stores its tokenizer beside the model. Training resume verifies
+the tokenizer fingerprint as well as the corpus hash and model configuration.
+A tokenizer mismatch is rejected rather than silently resuming with changed
+token IDs. Existing byte-token checkpoints continue to load using their
+stored tokenizer.
+
+## Held-out pretraining validation
+
+Keep a separate validation text file that is not included in the training
+corpus. Stratagem can report validation loss and perplexity at each checkpoint:
+
+```powershell
+stratagem-train --data .\train.txt --validation-data .\validation.txt --tokenizer .\tokenizer-bpe.json --out .\checkpoints\stratagem-bpe --steps 1000 --checkpoint-every 100 --eval-batches 20
+```
+
+Validation windows are selected deterministically and evaluation runs without
+gradient updates. The training checkpoint records the validation file hash;
+resuming with a different validation file is rejected. Keep evaluation data
+held out and remove exact or near-duplicate overlap during dataset preparation.
+Perplexity is a diagnostic for next-token prediction, not a measure of coding,
+reasoning, writing, or agent-task competence.
+
+## Structured tool-call SFT records
+
+Assistant tool calls are represented explicitly rather than as ordinary
+assistant prose. A message can contain a `tool_calls` array:
+
+```json
+{
+  "role": "assistant",
+  "tool_calls": [
+    {
+      "id": "call_001",
+      "name": "mcp__weather__get_forecast",
+      "arguments": {"location": "Tokyo"}
+    }
+  ]
+}
+```
+
+The SFT encoder serializes this into a dedicated assistant tool-call marker
+and trains the model on the structured JSON payload. Tool-result messages are
+context only and are masked from the loss; the assistant's subsequent response
+is trained normally. Tool names and arguments are data, not permission grants.
+A separate runtime must validate schemas, enforce user permissions, and execute
+MCP calls. This PR does not implement MCP connectivity or execution.

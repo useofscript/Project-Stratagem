@@ -1,0 +1,37 @@
+name: Stratagem local training sessions
+
+on:
+  workflow_dispatch:
+    inputs:
+      steps:
+        description: Training steps for this session
+        required: false
+        default: "500"
+        type: string
+  schedule:
+    - cron: "*/30 * * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stratagem-local-training
+  cancel-in-progress: false
+
+jobs:
+  train:
+    # This job only runs on the owner's registered Windows runner.
+    # It intentionally uses bounded sessions so Actions can recover cleanly.
+    # Scheduled runs stay off until the repository variable
+    # STRATAGEM_SCHEDULED_TRAINING is set to "true". Manual runs always work.
+    if: github.event_name != 'schedule' || vars.STRATAGEM_SCHEDULED_TRAINING == 'true'
+    runs-on: [self-hosted, windows, x64]
+    timeout-minutes: 25
+    env:
+      STRATAGEM_SESSION_STEPS: ${{ inputs.steps || '500' }}
+    steps:
+      - name: Checkout trusted training code
+        uses: actions/checkout@v4
+      - name: Run resumable training session
+        shell: pwsh
+        run: ./scripts/train-session.ps1
