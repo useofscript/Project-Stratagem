@@ -183,3 +183,16 @@ require a trained subword tokenizer, carefully licensed and filtered datasets,
 validation/evaluation infrastructure, and substantially more compute. See
 [`model/README.md`](model/README.md) for setup, training commands, limitations,
 and the staged roadmap.
+
+The experimental agent stack also includes a permission-gated tool executor and
+an asynchronous MCP stdio client for explicitly configured local servers.
+The client can negotiate initialization, discover paginated tool definitions,
+and submit tool calls; discovered tools must still pass schema validation,
+allow/deny policy, and host-controlled user approval before execution. The MCP session
+adapter routes asynchronous remote calls through the same executor policy,
+rather than allowing the model to bypass approval or schema validation. It is
+not enabled in the Windows desktop app yet. See
+[`model/AGENT_RUNTIME.md`](model/AGENT_RUNTIME.md),
+[`model/MCP_CLIENT.md`](model/MCP_CLIENT.md), and
+[`model/MCP_SESSION.md`](model/MCP_SESSION.md) for the current security
+boundary and usage.
