@@ -49,5 +49,7 @@ def test_benchmark_reports_prefill_cached_and_uncached_decode():
     ],
 )
 def test_benchmark_rejects_invalid_workloads(kwargs):
+    parameters = {"warmup": 0, "iterations": 1}
+    parameters.update(kwargs)
     with pytest.raises(ValueError):
-        benchmark_model(tiny_model(), warmup=0, iterations=1, **kwargs)
+        benchmark_model(tiny_model(), **parameters)
