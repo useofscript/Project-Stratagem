@@ -42,6 +42,36 @@ stratagem-train --data .\corpus.txt --steps 500 --checkpoint-every 100 --context
 stratagem-train --data .\corpus.txt --steps 500 --resume --checkpoint-every 100 --context 128 --width 128 --heads 4 --layers 2 --batch-size 8 --out .\checkpoints\stratagem-tiny
 ```
 
+## Learning-rate schedule, mixed precision and larger batches
+
+`stratagem-train` can now shape the learning rate, use bf16 on the GPU, and
+build a bigger effective batch than fits in memory at once:
+
+- `--warmup-steps N` raises the rate linearly from 0 to `--learning-rate`
+  over the first N optimizer steps.
+- `--total-steps N` is the planned length of the whole run, across every
+  session. After warmup the rate follows a cosine curve down to
+  `--min-lr-ratio` times the peak (0.1 by default) and stays there.
+  Without it the rate stays constant after warmup, as before.
+- `--grad-accum N` adds up gradients from N batches before each update, so
+  the effective batch is `--batch-size` x N sequences. This is the main way
+  to train with larger batches on a 12 GB GPU.
+- `--precision auto` (the default) uses bf16 autocast on GPUs that support
+  it and plain fp32 elsewhere. Weights and optimizer state stay in fp32.
+  Use `--precision fp32` to turn it off.
+
+The rate is worked out from the global step, so a resumed session picks up
+the curve exactly where it stopped. The checkpoint records the schedule,
+batch size and accumulation, and `--resume` refuses to continue if they
+changed, the same way it refuses a changed corpus. Older checkpoints
+without these settings still resume. A NaN or infinite loss or gradient now
+stops training before the weights are updated, so the last checkpoint stays
+usable.
+
+```powershell
+stratagem-train --data .\corpus.txt --steps 500 --total-steps 20000 --warmup-steps 500 --grad-accum 4 --batch-size 8 --out .\checkpoints\stratagem-base
+```
+
 A resumed run must use the same model dimensions and exact corpus bytes. If
 the corpus changes, start a new checkpoint directory or deliberately build a
 future data-versioning workflow; the trainer will not silently mix datasets.
