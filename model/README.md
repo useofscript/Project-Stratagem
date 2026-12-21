@@ -102,10 +102,13 @@ general language pretraining.
 
 This remains an engineering baseline, not a useful assistant model yet. A
 small randomly initialized model trained on a small corpus will produce poor
-text. There is no trained BPE tokenizer, validation/evaluation suite,
-distributed training, instruction tuning, safety alignment, or inference KV
-cache yet. A 12 GB consumer GPU is suitable for small experiments, not
-frontier-scale foundation-model pretraining.
+text. The repository now includes experimental BPE tokenization, held-out
+pretraining validation, assistant-only SFT, structured tool-call training,
+permission-gated MCP execution, native inference, and a request-local KV cache.
+These are infrastructure milestones, not evidence of model competence.
+Distributed training, large-scale curated data, preference optimization, and
+comprehensive safety alignment remain future work. A 12 GB consumer GPU is
+suitable for small experiments, not frontier-scale foundation-model pretraining.
 
 ## Planned milestones
 
