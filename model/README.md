@@ -237,8 +237,16 @@ without improvement, and `--min-delta` to set how big a drop counts as an
 improvement. Without `--validation-data`, `--out` holds the final weights
 as before.
 
-The SFT trainer does not yet support optimizer resume or distributed
-training. Keep domain and license provenance in dataset
+Fine-tuning can now be stopped and continued. Every `--checkpoint-every`
+steps (100 by default) it saves `sft_state.pt` in `--out` with the weights,
+optimizer state, validation history and random state. Run the same command
+again with `--resume` to carry on from there. It refuses if the base model,
+the data files or the training settings changed, and a new run without
+`--resume` refuses to overwrite a folder that already holds one. After a
+resume the training examples are shuffled again from the saved random
+state, so the exact batch order can differ from an uninterrupted run.
+
+The SFT trainer does not yet support distributed training. Keep domain and license provenance in dataset
 metadata and evaluate each capability separately before combining datasets.
 See [the general-purpose model roadmap](../docs/GENERAL_PURPOSE_MODEL_ROADMAP.md).
 
