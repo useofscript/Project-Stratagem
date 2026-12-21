@@ -92,3 +92,57 @@ def test_load_model_reads_native_checkpoint(tmp_path):
     assert loaded.config == config
     assert tokenizer.vocab_size == 259
     assert device.type == "cpu"
+
+
+def test_http_stream_flushes_content_before_generation_finishes(monkeypatch):
+    import stratagem_model.serve as serve
+
+    first_chunk_sent = threading.Event()
+    allow_generation_to_finish = threading.Event()
+
+    def controlled_generation(model, tokenizer, messages, *, max_tokens=128, temperature=0.8, on_token=None):
+        on_token("first")
+        first_chunk_sent.set()
+        assert allow_generation_to_finish.wait(timeout=3)
+        on_token("second")
+        return "firstsecond", 1, 2
+
+    monkeypatch.setattr(serve, "generate_completion", controlled_generation)
+    model = StratagemLM(ModelConfig(vocab_size=259, context_length=64, d_model=16, n_heads=2, n_layers=1))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(model, ByteTokenizer(), threading.Lock(), ""))
+    server.daemon_threads = True
+    server.block_on_close = False
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{server.server_port}/v1/chat/completions",
+        data=json.dumps({
+            "model": "stratagem-native",
+            "messages": [{"role": "user", "content": "stream now"}],
+            "stream": True,
+            "max_tokens": 2,
+        }).encode(),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=3) as response:
+            assert first_chunk_sent.wait(timeout=1)
+            role_line = response.readline().decode()
+            assert '"role": "assistant"' in role_line
+            assert response.readline().decode().strip() == ""
+            content_line = response.readline().decode()
+            assert '"content": "first"' in content_line
+            assert response.readline().decode().strip() == ""
+            # Generation is deliberately blocked until the client has received
+            # the first content delta, proving the server does not buffer it.
+            assert not allow_generation_to_finish.is_set()
+            allow_generation_to_finish.set()
+            remaining = response.read().decode()
+        assert '"content": "second"' in remaining
+        assert "data: [DONE]" in remaining
+    finally:
+        allow_generation_to_finish.set()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
