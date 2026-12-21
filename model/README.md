@@ -310,3 +310,21 @@ existing bridge can forward target requests to it. See
 
 For bridge use, set OLLAMA_URL to the native server and
 STRATAGEM_FAST_MODE=true. The optimizer remains an Ollama-only component.
+
+
+## Benchmark native inference
+
+Measure prefill throughput separately from autoregressive decode, and compare
+the KV-cached decode path against a full-context recomputation baseline:
+
+```powershell
+stratagem-benchmark --checkpoint .\\checkpoints\\stratagem-base --device auto --prompt-tokens 128 --generated-tokens 64 --warmup 2 --iterations 5 --output .\\benchmark.json
+```
+
+The JSON report records model configuration, device, dtype, PyTorch/CUDA
+versions, workload dimensions, prefill tokens/second, cached and uncached
+decode tokens/second, relative decode speedup, and peak allocated CUDA memory
+when run on an NVIDIA GPU. Results are hardware- and workload-dependent; use
+the same checkpoint, prompt length, batch size, warmup, and iteration count
+when comparing runs. Hosted CI validates report structure on CPU; it does not
+produce representative RTX 5070 performance numbers.
