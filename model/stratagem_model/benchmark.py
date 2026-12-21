@@ -95,6 +95,7 @@ def benchmark_model(
             "schema_version": 1,
             "device": str(device),
             "dtype": str(next(model.parameters()).dtype),
+            "parameter_count": sum(parameter.numel() for parameter in model.parameters()),
             "model_config": {
                 "vocab_size": config.vocab_size,
                 "context_length": config.context_length,
