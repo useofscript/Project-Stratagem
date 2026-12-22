@@ -12,7 +12,7 @@ permissions:
 jobs:
   corpus:
     runs-on: [self-hosted, windows, x64]
-    timeout-minutes: 15
+    timeout-minutes: 45
     steps:
       - name: Checkout trusted code
         uses: actions/checkout@v4
