@@ -17,5 +17,5 @@ jobs:
       - name: Checkout trusted code
         uses: actions/checkout@v4
       - name: Check the runner
-        shell: pwsh
+        shell: powershell
         run: ./scripts/runner-check.ps1

@@ -1,4 +1,8 @@
-$ErrorActionPreference = "Stop"
+# Windows PowerShell 5.1 turns anything a program prints to stderr (pip and
+# PyTorch warnings, for example) into an error when output is captured, so
+# "Stop" would abort on harmless warnings. Each program's exit code is checked
+# explicitly below, and every real failure uses "throw".
+$ErrorActionPreference = "Continue"
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $modelDir = Join-Path $repoRoot "model"
