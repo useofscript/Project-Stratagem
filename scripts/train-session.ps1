@@ -10,7 +10,7 @@ $trainingRoot = if ($env:STRATAGEM_TRAINING_DIR) { $env:STRATAGEM_TRAINING_DIR }
 $corpus = if ($env:STRATAGEM_CORPUS_PATH) { $env:STRATAGEM_CORPUS_PATH } else { Join-Path $trainingRoot "corpus.txt" }
 $checkpoint = Join-Path $trainingRoot "checkpoints\stratagem-base"
 $python = if ($env:STRATAGEM_PYTHON) { $env:STRATAGEM_PYTHON } else { "python" }
-$steps = if ($env:STRATAGEM_SESSION_STEPS) { [int]$env:STRATAGEM_SESSION_STEPS } else { 500 }
+$steps = if ($env:STRATAGEM_SESSION_STEPS) { [int]$env:STRATAGEM_SESSION_STEPS } else { 10000 }
 
 if (-not (Test-Path -LiteralPath $corpus -PathType Leaf)) {
     throw "Training corpus not found at '$corpus'. Set STRATAGEM_CORPUS_PATH to a UTF-8 text corpus you are licensed to use."
@@ -39,7 +39,7 @@ try {
         "--data", $corpus,
         "--out", $checkpoint,
         "--steps", "$steps",
-        "--checkpoint-every", "100",
+        "--checkpoint-every", "500",
         "--context", "256",
         "--width", "256",
         "--heads", "4",
