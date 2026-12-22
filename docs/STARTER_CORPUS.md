@@ -1,6 +1,6 @@
 # Starter training text
 
-Stratagem's first pretraining corpus is 33 English books that are
+Stratagem's first pretraining corpus is 88 English books that are
 in the public domain in the United States. They come from Project Gutenberg,
 which marks each one as public domain in the USA. All are English originals
 published before 1929, so no translator's copyright is involved.
@@ -22,10 +22,12 @@ The downloader:
 - never replaces an existing corpus, because a resumed training run refuses
   a corpus whose bytes changed. Use `--force` and a new checkpoint folder to
   rebuild it on purpose;
+- tries Project Gutenberg's other official addresses if one fails, and prints
+  each book's result so a failure shows its reason;
 - waits 2 seconds between downloads to go easy on Project Gutenberg's servers.
 
-This is a starter set: about 20 MB of 19th and early 20th century fiction and
-essays. It is enough to check that training works end to end and to train a
+This is a starter set: roughly 60 to 80 MB of 17th to early 20th century
+fiction, plays, poetry, essays, philosophy and science writing. It is enough to check that training works end to end and to train a
 small model, but it is not a representative general-purpose corpus. Modern
 writing, code, technical text and conversations come later, each with its own
 license record, as the roadmap describes.
@@ -65,5 +67,60 @@ license record, as the roadmap describes.
 | 205 | Walden | Henry David Thoreau |
 | 236 | The Jungle Book | Rudyard Kipling |
 | 64317 | The Great Gatsby | F. Scott Fitzgerald |
+| 1023 | Bleak House | Charles Dickens |
+| 766 | David Copperfield | Charles Dickens |
+| 580 | The Pickwick Papers | Charles Dickens |
+| 786 | Hard Times | Charles Dickens |
+| 145 | Middlemarch | George Eliot |
+| 550 | Silas Marner | George Eliot |
+| 6688 | The Mill on the Floss | George Eliot |
+| 110 | Tess of the d'Urbervilles | Thomas Hardy |
+| 153 | Jude the Obscure | Thomas Hardy |
+| 107 | Far from the Madding Crowd | Thomas Hardy |
+| 41 | The Legend of Sleepy Hollow | Washington Irving |
+| 2147 | The Works of Edgar Allan Poe, Volume 1 | Edgar Allan Poe |
+| 2148 | The Works of Edgar Allan Poe, Volume 2 | Edgar Allan Poe |
+| 1952 | The Yellow Wallpaper | Charlotte Perkins Gilman |
+| 160 | The Awakening | Kate Chopin |
+| 2814 | Dubliners | James Joyce |
+| 4217 | A Portrait of the Artist as a Young Man | James Joyce |
+| 4300 | Ulysses | James Joyce |
+| 5230 | The Invisible Man | H. G. Wells |
+| 159 | The Island of Doctor Moreau | H. G. Wells |
+| 140 | The Jungle | Upton Sinclair |
+| 3825 | Pygmalion | George Bernard Shaw |
+| 844 | The Importance of Being Earnest | Oscar Wilde |
+| 100 | The Complete Works of William Shakespeare | William Shakespeare |
+| 113 | The Secret Garden | Frances Hodgson Burnett |
+| 271 | Black Beauty | Anna Sewell |
+| 521 | Robinson Crusoe | Daniel Defoe |
+| 829 | Gulliver's Travels | Jonathan Swift |
+| 12 | Through the Looking-Glass | Lewis Carroll |
+| 2097 | The Sign of the Four | Arthur Conan Doyle |
+| 834 | The Memoirs of Sherlock Holmes | Arthur Conan Doyle |
+| 108 | The Return of Sherlock Holmes | Arthur Conan Doyle |
+| 62 | A Princess of Mars | Edgar Rice Burroughs |
+| 78 | Tarzan of the Apes | Edgar Rice Burroughs |
+| 1155 | The Secret Adversary | Agatha Christie |
+| 863 | The Mysterious Affair at Styles | Agatha Christie |
+| 10007 | Carmilla | J. Sheridan Le Fanu |
+| 203 | Uncle Tom's Cabin | Harriet Beecher Stowe |
+| 33 | The Scarlet Letter | Nathaniel Hawthorne |
+| 1322 | Leaves of Grass | Walt Whitman |
+| 23 | Narrative of the Life of Frederick Douglass | Frederick Douglass |
+| 421 | Kidnapped | Robert Louis Stevenson |
+| 1837 | The Prince and the Pauper | Mark Twain |
+| 3176 | The Innocents Abroad | Mark Twain |
+| 86 | A Connecticut Yankee in King Arthur's Court | Mark Twain |
+| 245 | Life on the Mississippi | Mark Twain |
+| 16389 | The Enchanted April | Elizabeth von Arnim |
+| 1228 | On the Origin of Species | Charles Darwin |
+| 3300 | The Wealth of Nations | Adam Smith |
+| 34901 | On Liberty | John Stuart Mill |
+| 1404 | The Federalist Papers | Alexander Hamilton, James Madison and John Jay |
+| 147 | Common Sense | Thomas Paine |
+| 7370 | Second Treatise of Government | John Locke |
+| 5827 | The Problems of Philosophy | Bertrand Russell |
+| 3207 | Leviathan | Thomas Hobbes |
 
 License for all: Public domain in the USA (Project Gutenberg marking; header, footer and license text removed).

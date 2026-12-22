@@ -1,7 +1,7 @@
 name: Stratagem prepare training text
 
 # Manual only. Downloads the public-domain starter corpus onto the Windows
-# training runner (about 20 MB of books). It does not train and never
+# training runner (roughly 60 to 80 MB of public-domain books). It does not train and never
 # replaces an existing corpus.
 on:
   workflow_dispatch:

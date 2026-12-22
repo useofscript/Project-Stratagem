@@ -24,8 +24,14 @@ from pathlib import Path
 from typing import Callable
 
 LICENSE = "Public domain in the USA (Project Gutenberg marking; header, footer and license text removed)"
-SOURCE_URL = "https://www.gutenberg.org/cache/epub/{id}/pg{id}.txt"
-USER_AGENT = "stratagem-corpus-fetcher/0.1"
+# Tried in order until one works. All are Project Gutenberg's own addresses.
+SOURCE_URLS = (
+    "https://www.gutenberg.org/cache/epub/{id}/pg{id}.txt",
+    "https://www.gutenberg.org/ebooks/{id}.txt.utf-8",
+    "https://gutenberg.pglaf.org/cache/epub/{id}/pg{id}.txt",
+)
+SOURCE_URL = SOURCE_URLS[0]
+USER_AGENT = "Mozilla/5.0 (compatible; stratagem-corpus-fetcher/0.2)"
 
 
 @dataclass(frozen=True)
@@ -72,6 +78,61 @@ BOOKS: tuple[Book, ...] = (
     Book(205, "Walden", "Henry David Thoreau", "Walden"),
     Book(236, "The Jungle Book", "Rudyard Kipling", "Jungle Book"),
     Book(64317, "The Great Gatsby", "F. Scott Fitzgerald", "Great Gatsby"),
+    Book(1023, "Bleak House", "Charles Dickens", "Bleak House"),
+    Book(766, "David Copperfield", "Charles Dickens", "David Copperfield"),
+    Book(580, "The Pickwick Papers", "Charles Dickens", "Pickwick"),
+    Book(786, "Hard Times", "Charles Dickens", "Hard Times"),
+    Book(145, "Middlemarch", "George Eliot", "Middlemarch"),
+    Book(550, "Silas Marner", "George Eliot", "Silas Marner"),
+    Book(6688, "The Mill on the Floss", "George Eliot", "Mill on the Floss"),
+    Book(110, "Tess of the d'Urbervilles", "Thomas Hardy", "Tess"),
+    Book(153, "Jude the Obscure", "Thomas Hardy", "Jude"),
+    Book(107, "Far from the Madding Crowd", "Thomas Hardy", "Madding Crowd"),
+    Book(41, "The Legend of Sleepy Hollow", "Washington Irving", "Sleepy Hollow"),
+    Book(2147, "The Works of Edgar Allan Poe, Volume 1", "Edgar Allan Poe", "Poe"),
+    Book(2148, "The Works of Edgar Allan Poe, Volume 2", "Edgar Allan Poe", "Poe"),
+    Book(1952, "The Yellow Wallpaper", "Charlotte Perkins Gilman", "Yellow Wallpaper"),
+    Book(160, "The Awakening", "Kate Chopin", "Awakening"),
+    Book(2814, "Dubliners", "James Joyce", "Dubliners"),
+    Book(4217, "A Portrait of the Artist as a Young Man", "James Joyce", "Portrait of the Artist"),
+    Book(4300, "Ulysses", "James Joyce", "Ulysses"),
+    Book(5230, "The Invisible Man", "H. G. Wells", "Invisible Man"),
+    Book(159, "The Island of Doctor Moreau", "H. G. Wells", "Moreau"),
+    Book(140, "The Jungle", "Upton Sinclair", "The Jungle"),
+    Book(3825, "Pygmalion", "George Bernard Shaw", "Pygmalion"),
+    Book(844, "The Importance of Being Earnest", "Oscar Wilde", "Importance of Being Earnest"),
+    Book(100, "The Complete Works of William Shakespeare", "William Shakespeare", "Shakespeare"),
+    Book(113, "The Secret Garden", "Frances Hodgson Burnett", "Secret Garden"),
+    Book(271, "Black Beauty", "Anna Sewell", "Black Beauty"),
+    Book(521, "Robinson Crusoe", "Daniel Defoe", "Robinson Crusoe"),
+    Book(829, "Gulliver's Travels", "Jonathan Swift", "Gulliver"),
+    Book(12, "Through the Looking-Glass", "Lewis Carroll", "Looking-Glass"),
+    Book(2097, "The Sign of the Four", "Arthur Conan Doyle", "Sign of the Four"),
+    Book(834, "The Memoirs of Sherlock Holmes", "Arthur Conan Doyle", "Memoirs of Sherlock Holmes"),
+    Book(108, "The Return of Sherlock Holmes", "Arthur Conan Doyle", "Return of Sherlock Holmes"),
+    Book(62, "A Princess of Mars", "Edgar Rice Burroughs", "Princess of Mars"),
+    Book(78, "Tarzan of the Apes", "Edgar Rice Burroughs", "Tarzan"),
+    Book(1155, "The Secret Adversary", "Agatha Christie", "Secret Adversary"),
+    Book(863, "The Mysterious Affair at Styles", "Agatha Christie", "Styles"),
+    Book(10007, "Carmilla", "J. Sheridan Le Fanu", "Carmilla"),
+    Book(203, "Uncle Tom's Cabin", "Harriet Beecher Stowe", "Uncle Tom"),
+    Book(33, "The Scarlet Letter", "Nathaniel Hawthorne", "Scarlet Letter"),
+    Book(1322, "Leaves of Grass", "Walt Whitman", "Leaves of Grass"),
+    Book(23, "Narrative of the Life of Frederick Douglass", "Frederick Douglass", "Frederick Douglass"),
+    Book(421, "Kidnapped", "Robert Louis Stevenson", "Kidnapped"),
+    Book(1837, "The Prince and the Pauper", "Mark Twain", "Prince and the Pauper"),
+    Book(3176, "The Innocents Abroad", "Mark Twain", "Innocents Abroad"),
+    Book(86, "A Connecticut Yankee in King Arthur's Court", "Mark Twain", "Connecticut Yankee"),
+    Book(245, "Life on the Mississippi", "Mark Twain", "Mississippi"),
+    Book(16389, "The Enchanted April", "Elizabeth von Arnim", "Enchanted April"),
+    Book(1228, "On the Origin of Species", "Charles Darwin", "Origin of Species"),
+    Book(3300, "The Wealth of Nations", "Adam Smith", "Wealth of Nations"),
+    Book(34901, "On Liberty", "John Stuart Mill", "On Liberty"),
+    Book(1404, "The Federalist Papers", "Alexander Hamilton, James Madison and John Jay", "Federalist"),
+    Book(147, "Common Sense", "Thomas Paine", "Common Sense"),
+    Book(7370, "Second Treatise of Government", "John Locke", "Second Treatise"),
+    Book(5827, "The Problems of Philosophy", "Bertrand Russell", "Problems of Philosophy"),
+    Book(3207, "Leviathan", "Thomas Hobbes", "Leviathan"),
 )
 
 _START = re.compile(r"^\*\*\*\s*START OF (?:THE|THIS) PROJECT GUTENBERG EBOOK.*$", re.I | re.M)
@@ -121,7 +182,7 @@ def _download(url: str, timeout: float = 60.0) -> str:
 
 def build_corpus(output: Path, *, books: tuple[Book, ...] = BOOKS,
                  fetch: Callable[[str], str] = _download, delay: float = 2.0,
-                 force: bool = False) -> dict:
+                 force: bool = False, log: Callable[[str], None] = lambda message: None) -> dict:
     """Download, clean and join the books into one UTF-8 corpus file.
 
     An existing corpus is never replaced unless ``force`` is set, because a
@@ -136,13 +197,24 @@ def build_corpus(output: Path, *, books: tuple[Book, ...] = BOOKS,
     sources: list[dict] = []
     skipped: list[dict] = []
     for index, book in enumerate(books):
-        url = SOURCE_URL.format(id=book.gutenberg_id)
-        try:
-            raw = fetch(url)
-            check_header(raw, book)
-            text = strip_gutenberg(raw)
-        except Exception as exc:  # one bad book must not stop the rest
-            skipped.append({"id": book.gutenberg_id, "title": book.title, "reason": str(exc)})
+        text = None
+        url = ""
+        reasons: list[str] = []
+        for template in SOURCE_URLS:
+            url = template.format(id=book.gutenberg_id)
+            try:
+                raw = fetch(url)
+                check_header(raw, book)
+                text = strip_gutenberg(raw)
+                break
+            except SourceCheckError as exc:  # the right file but the wrong book: don't try mirrors
+                reasons.append(f"{url}: {exc}")
+                break
+            except Exception as exc:  # network trouble: try the next address
+                reasons.append(f"{url}: {type(exc).__name__}: {exc}")
+        if text is None:
+            skipped.append({"id": book.gutenberg_id, "title": book.title, "reason": " | ".join(reasons)})
+            log(f"skip  {book.gutenberg_id:>6} {book.title}: {reasons[-1] if reasons else 'unknown'}")
         else:
             parts.append(text)
             sources.append({
@@ -150,11 +222,13 @@ def build_corpus(output: Path, *, books: tuple[Book, ...] = BOOKS,
                 "source": url, "license": LICENSE, "characters": len(text),
                 "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
             })
+            log(f"ok    {book.gutenberg_id:>6} {book.title} ({len(text):,} characters)")
         if delay and index + 1 < len(books):
             time.sleep(delay)
 
     if not parts:
-        raise RuntimeError("No books could be downloaded; check the internet connection and the skipped list.")
+        first = skipped[0]["reason"] if skipped else "no books listed"
+        raise RuntimeError(f"No books could be downloaded. First error: {first}")
 
     output.parent.mkdir(parents=True, exist_ok=True)
     temporary = output.with_name(output.name + ".tmp")
@@ -183,7 +257,8 @@ def main() -> None:
             print(f"{book.gutenberg_id:>6}  {book.title} ({book.author})")
         print(f"\nLicense for all: {LICENSE}")
         return
-    report = build_corpus(Path(args.output), delay=args.delay, force=args.force)
+    report = build_corpus(Path(args.output), delay=args.delay, force=args.force,
+                          log=lambda message: print(message, flush=True))
     print(json.dumps({k: v for k, v in report.items() if k != "sources"}, indent=2, ensure_ascii=False))
     print(f"Per-book sources and licenses: {args.output}.sources.json")
 
