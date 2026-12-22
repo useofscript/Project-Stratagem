@@ -33,5 +33,5 @@ jobs:
       - name: Checkout trusted training code
         uses: actions/checkout@v4
       - name: Run resumable training session
-        shell: pwsh
+        shell: powershell
         run: ./scripts/train-session.ps1

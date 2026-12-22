@@ -15,16 +15,10 @@ starts when you press **Run workflow** or turn on the schedule (step 8).
 If it shows **Offline**, start the runner on your PC (run `run.cmd` in the
 runner folder, or start the "GitHub Actions Runner" service).
 
-## 2. Install PowerShell 7
+## 2. PowerShell
 
-The workflows use `pwsh`, which is PowerShell 7. Windows only ships the older
-Windows PowerShell 5, so install PowerShell 7 once:
-
-```powershell
-winget install --id Microsoft.PowerShell --source winget
-```
-
-Restart the runner afterwards so it can find `pwsh`.
+The workflows use Windows PowerShell (`shell: powershell`), which comes with
+every copy of Windows 10 and 11, so there is nothing extra to install.
 
 ## 3. Know which Windows account runs the runner
 
