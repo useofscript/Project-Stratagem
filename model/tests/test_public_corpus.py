@@ -94,3 +94,27 @@ def test_manifest_has_unique_ids_and_title_checks():
     ids = [book.gutenberg_id for book in BOOKS]
     assert len(ids) == len(set(ids))
     assert all(book.title_check for book in BOOKS)
+
+
+def test_build_corpus_falls_back_to_the_next_address_and_logs(tmp_path):
+    book = Book(7, "Seven", "G", "Seven")
+
+    def flaky(url):
+        if "cache/epub" in url and "pglaf" not in url:
+            raise OSError("connection reset")
+        return fake_book(title="Seven", body="Seventh book. " * 200)
+
+    messages = []
+    report = build_corpus(tmp_path / "corpus.txt", books=(book,), fetch=flaky, delay=0, log=messages.append)
+
+    assert report["books"] == 1
+    assert report["sources"][0]["source"].endswith("/ebooks/7.txt.utf-8")
+    assert messages and messages[0].startswith("ok")
+
+
+def test_build_corpus_failure_message_names_the_first_error(tmp_path):
+    def offline(url):
+        raise OSError("certificate verify failed")
+
+    with pytest.raises(RuntimeError, match="certificate verify failed"):
+        build_corpus(tmp_path / "corpus.txt", books=BOOKS[:1], fetch=offline, delay=0)
