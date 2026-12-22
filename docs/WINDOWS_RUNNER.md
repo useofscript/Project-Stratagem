@@ -19,6 +19,9 @@ runner folder, or start the "GitHub Actions Runner" service).
 
 The workflows use Windows PowerShell (`shell: powershell`), which comes with
 every copy of Windows 10 and 11, so there is nothing extra to install.
+Windows blocks PowerShell scripts by default. The workflows allow scripts
+only for their own PowerShell process (`-ExecutionPolicy Bypass`), so you
+don't need to change any setting on your PC.
 
 ## 3. Know which Windows account runs the runner
 
