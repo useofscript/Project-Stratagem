@@ -32,6 +32,12 @@ don't need to change any setting on your PC.
 
 The runner check in step 6 prints the account name, so you can confirm.
 
+The simplest setup is to run the service as your own account, so it sees the
+Python and PyTorch you installed: open `services.msc`, right-click
+**GitHub Actions Runner (...)** > **Properties** > **Log On** > **This
+account**, enter your Windows user name and password, click OK, then
+**Restart** the service.
+
 ## 4. Install Python and CUDA PyTorch for that account
 
 1. Install Python 3.10 or newer from python.org (tick "Add python.exe to PATH").
@@ -52,6 +58,11 @@ If Python is not on the runner account's PATH, set the environment variable
 `STRATAGEM_PYTHON` to the full path of `python.exe` and restart the runner.
 
 ## 5. Put a training corpus in place
+
+The easy way: go to **Actions > Stratagem prepare training text > Run
+workflow**. It downloads a public-domain starter set of books (see
+`docs/STARTER_CORPUS.md`) into the place the training script looks. It does
+not train. To use your own text instead, read on.
 
 The training script reads one UTF-8 text file. By default it looks here:
 
