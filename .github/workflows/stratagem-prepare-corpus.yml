@@ -1,0 +1,21 @@
+name: Stratagem prepare training text
+
+# Manual only. Downloads the public-domain starter corpus onto the Windows
+# training runner (about 20 MB of books). It does not train and never
+# replaces an existing corpus.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  corpus:
+    runs-on: [self-hosted, windows, x64]
+    timeout-minutes: 15
+    steps:
+      - name: Checkout trusted code
+        uses: actions/checkout@v4
+      - name: Download public-domain books
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"
+        run: ./scripts/fetch-corpus.ps1

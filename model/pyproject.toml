@@ -22,6 +22,7 @@ stratagem-sft = "stratagem_model.sft_train:main"
 stratagem-prepare-sft = "stratagem_model.dataset_prep:main"
 stratagem-tokenizer-train = "stratagem_model.tokenizer_train:main"
 stratagem-check-contamination = "stratagem_model.contamination:main"
+stratagem-fetch-public-corpus = "stratagem_model.public_corpus:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
