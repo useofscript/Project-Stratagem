@@ -107,6 +107,9 @@ the first training run. The script reports whether CUDA is visible; it does
 not install or replace PyTorch with a CPU build. Check the report before
 allowing unattended training.
 
+For a beginner-friendly, step-by-step setup guide and a read-only runner
+check you can run from the Actions tab, see `docs/WINDOWS_RUNNER.md`.
+
 The 30-minute schedule is off by default, so nothing trains on its own
 before you have a reviewed corpus and a working runner. Manual runs work at
 any time. To turn the schedule on, add a repository variable named

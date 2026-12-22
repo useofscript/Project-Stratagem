@@ -1,0 +1,21 @@
+name: Stratagem runner check
+
+# Manual, read-only check of the Windows self-hosted training runner.
+# It installs nothing and does not train; it only reports Python, PyTorch,
+# GPU, disk space and whether the training corpus is in place.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: [self-hosted, windows, x64]
+    timeout-minutes: 10
+    steps:
+      - name: Checkout trusted code
+        uses: actions/checkout@v4
+      - name: Check the runner
+        shell: pwsh
+        run: ./scripts/runner-check.ps1

@@ -1,0 +1,106 @@
+# Setting up the Windows training runner
+
+This guide gets your own Windows PC ready to train Stratagem through GitHub
+Actions. Do the steps in order. Nothing here trains by itself: training only
+starts when you press **Run workflow** or turn on the schedule (step 8).
+
+## 1. Check that GitHub sees your runner
+
+1. Open the repository on GitHub.
+2. Go to **Settings > Actions > Runners**.
+3. Your PC should be listed with a green dot and the word **Idle**.
+4. Its labels must include all three of: `self-hosted`, `windows`, `x64`.
+   A runner installed on 64-bit Windows gets these by default.
+
+If it shows **Offline**, start the runner on your PC (run `run.cmd` in the
+runner folder, or start the "GitHub Actions Runner" service).
+
+## 2. Install PowerShell 7
+
+The workflows use `pwsh`, which is PowerShell 7. Windows only ships the older
+Windows PowerShell 5, so install PowerShell 7 once:
+
+```powershell
+winget install --id Microsoft.PowerShell --source winget
+```
+
+Restart the runner afterwards so it can find `pwsh`.
+
+## 3. Know which Windows account runs the runner
+
+- If you start the runner with `run.cmd`, it runs as **you**.
+- If it runs as a Windows service, it may run as a different account (often
+  `NETWORK SERVICE`). That account has its own user folder and its own
+  settings, so Python and the training folder must be set up for it.
+
+The runner check in step 6 prints the account name, so you can confirm.
+
+## 4. Install Python and CUDA PyTorch for that account
+
+1. Install Python 3.10 or newer from python.org (tick "Add python.exe to PATH").
+2. Install the **CUDA** build of PyTorch. Use the selector at
+   pytorch.org (Get Started) and pick Windows, Pip, Python and your CUDA
+   version. It gives you one `pip install` command to paste.
+3. Check it:
+
+```powershell
+python -c "import torch; print(torch.cuda.is_available(), torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'no GPU')"
+```
+
+It should print `True` and your GPU's name. Install CUDA PyTorch **before** the
+first training run: if PyTorch is missing, the training script installs the
+default package, which is CPU-only on Windows.
+
+If Python is not on the runner account's PATH, set the environment variable
+`STRATAGEM_PYTHON` to the full path of `python.exe` and restart the runner.
+
+## 5. Put a training corpus in place
+
+The training script reads one UTF-8 text file. By default it looks here:
+
+```
+%USERPROFILE%\StratagemTraining\corpus.txt
+```
+
+`%USERPROFILE%` is the runner account's user folder (see step 3). To use
+another location, set `STRATAGEM_CORPUS_PATH` (the file) and
+`STRATAGEM_TRAINING_DIR` (where checkpoints go) as environment variables for
+the runner account, then restart the runner.
+
+Only use text you are allowed to train on, and nothing private (no passwords,
+personal messages or credentials). The roadmap asks for the corpus to be
+reviewed before unattended training starts.
+
+## 6. Run the runner check
+
+1. Go to **Actions > Stratagem runner check > Run workflow**.
+2. Open the finished run. The summary lists each item as **OK** or
+   **Needs fixing**: Python, PyTorch, GPU, NVIDIA driver, free disk space and
+   the corpus.
+
+The check installs nothing and does not train. Fix anything marked
+**Needs fixing** and run it again until it says **Ready**.
+
+## 7. Try one manual training session
+
+Go to **Actions > Stratagem local training sessions > Run workflow**. Leave
+the steps at 500 for a short first session (it stops after 25 minutes at most).
+Checkpoints are saved under the training folder, and the next session
+resumes from them.
+
+## 8. Turn on scheduled training (optional)
+
+Scheduled sessions every 30 minutes are **off** until you turn them on:
+
+1. Go to **Settings > Secrets and variables > Actions > Variables**.
+2. Click **New repository variable**.
+3. Name: `STRATAGEM_SCHEDULED_TRAINING`, value: `true`.
+
+To turn it off again, delete the variable or set it to anything else. Your PC
+has to stay awake and online for scheduled sessions to run.
+
+## Safety
+
+A self-hosted runner runs repository code on your PC. Keep the repository's
+Actions setting that requires approval for workflows from outside
+contributors, and don't let pull requests from forks run on this runner.
