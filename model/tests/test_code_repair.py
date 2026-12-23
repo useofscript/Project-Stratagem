@@ -88,3 +88,31 @@ def test_repair_loop_rejects_unbounded_attempt_counts(attempts):
     task = {"id": "x", "language": "python", "prompt": "pass", "tests": ""}
     with pytest.raises(ValueError, match="max_attempts"):
         repair.run_repair_task(object(), object(), task, max_attempts=attempts)
+
+
+
+def test_empty_candidate_is_recorded_as_failure_and_retried(monkeypatch):
+    responses = iter(["", "print('recovered')"])
+    calls = []
+
+    def fake_generate(*args, **kwargs):
+        return next(responses), 2, 0
+
+    def fake_run(language, source, tests, **kwargs):
+        calls.append(source)
+        if not source:
+            raise ValueError("source must be a non-empty string")
+        return SimpleNamespace(
+            passed=True, exit_code=0, timed_out=False, elapsed_seconds=0.1,
+            stdout="ok", stderr="", error=None,
+        )
+
+    monkeypatch.setattr(repair, "generate_completion", fake_generate)
+    monkeypatch.setattr(repair, "run_code", fake_run)
+    task = {"id": "recover", "language": "python", "prompt": "Print recovered", "tests": ""}
+    report = repair.run_repair_task(object(), object(), task, max_attempts=2)
+
+    assert report["passed"]
+    assert report["attempt_count"] == 2
+    assert report["attempts"][0]["error"] == "source must be a non-empty string"
+    assert calls == ["", "print('recovered')"]
