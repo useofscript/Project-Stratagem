@@ -15,13 +15,14 @@ One UTF-8 JSON object per line:
 ```
 
 Task IDs must be unique. Language must be `python` or `rust`. Prompt and
-tests are strings; the combined size is limited to 128 KiB per task and the
-dataset to 256 KiB.
+tests must be non-empty strings; the combined size is limited to 128 KiB per
+task and the dataset to 256 KiB. Empty test harnesses are rejected so a
+compile-only run cannot be counted as a successful repair.
 
 ## Run
 
 ```powershell
-stratagem-code-repair --checkpoint .\checkpoints\stratagem-60m --dataset .\coding-tasks.jsonl --device cuda --max-attempts 3 --timeout 10 --output .\coding-report.json
+stratagem-code-repair --checkpoint .\\checkpoints\\stratagem-60m --dataset .\\coding-tasks.jsonl --device cuda --max-attempts 3 --timeout 10 --output .\\coding-report.json
 ```
 
 The defaults are greedy decoding, three attempts, 384 generated tokens, and a
