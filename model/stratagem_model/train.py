@@ -73,6 +73,22 @@ def save_checkpoint(
     tokenizer.save(output / "tokenizer.json")
 
 
+def load_initial_weights(path: Path, model: StratagemLM, config: ModelConfig, device: torch.device) -> None:
+    """Copy model weights from an earlier run into a fresh run.
+
+    ``path`` is a ``model.pt`` file or a checkpoint folder that holds one.
+    Only the weights move over: the optimizer, step count and schedule start
+    fresh, so this is how training continues on a changed corpus.
+    """
+    weights_path = path / "model.pt" if path.is_dir() else path
+    if not weights_path.is_file():
+        raise FileNotFoundError(f"initial weights not found: {weights_path}")
+    saved = torch.load(weights_path, map_location=device, weights_only=True)
+    if saved.get("config") != config.__dict__:
+        raise ValueError("initial weights were trained with a different model configuration")
+    model.load_state_dict(saved["model"])
+
+
 def cpu_rng_states(states: list[torch.Tensor]) -> list[torch.Tensor]:
     """Return RNG states as CPU byte tensors, wherever torch.load put them."""
     return [state.detach().to(device="cpu", dtype=torch.uint8) for state in states]
@@ -194,6 +210,10 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=1337)
     parser.add_argument("--checkpoint-every", type=int, default=100)
     parser.add_argument("--resume", action="store_true", help="resume optimizer, RNG, and model state")
+    parser.add_argument(
+        "--init-from",
+        help="start a new run from the weights of an earlier checkpoint folder or model.pt (ignored with --resume)",
+    )
     args = parser.parse_args()
     if min(args.steps, args.batch_size, args.checkpoint_every, args.eval_batches) < 1:
         parser.error("--steps, --batch-size, --checkpoint-every, and --eval-batches must be positive")
@@ -265,6 +285,9 @@ def main() -> None:
             training_options=training_options,
         )
         print(f"Resumed from global step {start_step}")
+    elif args.init_from:
+        load_initial_weights(Path(args.init_from), model, config, device)
+        print(f"Started from the weights in {args.init_from}")
     batches = make_batches(tokens, args.batch_size, args.context, device)
     print(
         f"Precision: {'bf16 autocast' if precision is not None else 'fp32'} | "

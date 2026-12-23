@@ -2,7 +2,7 @@ import torch
 import pytest
 
 from stratagem_model import ModelConfig, StratagemLM
-from stratagem_model.train import cpu_rng_states, load_checkpoint, save_checkpoint
+from stratagem_model.train import cpu_rng_states, load_checkpoint, load_initial_weights, save_checkpoint
 from stratagem_model.tokenizer import ByteTokenizer
 
 
@@ -48,3 +48,24 @@ def test_cpu_rng_states_returns_cpu_byte_tensors():
         assert after.device.type == "cpu"
         assert after.dtype == torch.uint8
         assert torch.equal(before, after)
+
+
+def test_initial_weights_copy_model_from_an_earlier_run(tmp_path):
+    config = ModelConfig(vocab_size=259, context_length=8, d_model=16, n_heads=2, n_layers=1)
+    trained = StratagemLM(config)
+    with torch.no_grad():
+        for parameter in trained.parameters():
+            parameter.add_(0.5)
+    optimizer = torch.optim.AdamW(trained.parameters(), lr=1e-3)
+    save_checkpoint(tmp_path, trained, optimizer, config, ByteTokenizer(), 7, "old-corpus")
+
+    fresh = StratagemLM(config)
+    load_initial_weights(tmp_path, fresh, config, torch.device("cpu"))
+    for key, value in fresh.state_dict().items():
+        assert torch.equal(value, trained.state_dict()[key])
+
+    other = ModelConfig(vocab_size=259, context_length=8, d_model=32, n_heads=2, n_layers=1)
+    with pytest.raises(ValueError):
+        load_initial_weights(tmp_path / "model.pt", StratagemLM(other), other, torch.device("cpu"))
+    with pytest.raises(FileNotFoundError):
+        load_initial_weights(tmp_path / "missing", fresh, config, torch.device("cpu"))

@@ -64,6 +64,10 @@ workflow**. It downloads a public-domain starter set of books (see
 `docs/STARTER_CORPUS.md`) into the place the training script looks. It does
 not train. To use your own text instead, read on.
 
+To add code (Luau, Roblox projects and Guts & Bolts), run **Actions >
+Stratagem add code data > Run workflow** afterwards. See
+`docs/CODE_CORPUS.md`.
+
 The training script reads one UTF-8 text file. By default it looks here:
 
 ```

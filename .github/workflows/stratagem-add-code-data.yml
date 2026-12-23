@@ -1,0 +1,22 @@
+name: Stratagem add code data
+
+# Manual only. Downloads openly licensed Luau/Roblox code and the owner's
+# Guts & Bolts code onto the Windows training runner and adds it to the
+# corpus. It does not train. The single Windows runner runs one job at a
+# time, so it never changes the corpus while a training session is running.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  code:
+    runs-on: [self-hosted, windows, x64]
+    timeout-minutes: 45
+    steps:
+      - name: Checkout trusted code
+        uses: actions/checkout@v4
+      - name: Download code and add it to the corpus
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"
+        run: ./scripts/fetch-code-corpus.ps1

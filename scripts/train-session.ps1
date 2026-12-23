@@ -46,8 +46,24 @@ try {
         "--layers", "4",
         "--batch-size", "8"
     )
-    if (Test-Path -LiteralPath (Join-Path $checkpoint "training_state.pt")) {
-        $trainArgs += "--resume"
+    $statePath = Join-Path $checkpoint "training_state.pt"
+    if (Test-Path -LiteralPath $statePath) {
+        # A checkpoint only resumes on the exact corpus it was trained on. When
+        # the corpus has changed (for example new data was added), keep the
+        # old run in its own folder and start a new run from its weights, so
+        # nothing the model learned is lost.
+        $currentSha = (Get-FileHash -LiteralPath $corpus -Algorithm SHA256).Hash.ToLowerInvariant()
+        $savedSha = (& $python -c "import sys, torch; print(torch.load(sys.argv[1], map_location='cpu', weights_only=True)['corpus_sha256'])" $statePath | Select-Object -Last 1)
+        if ($LASTEXITCODE -ne 0 -or -not $savedSha) { throw "Could not read the saved checkpoint at '$statePath'." }
+        if ($savedSha.Trim() -eq $currentSha) {
+            $trainArgs += "--resume"
+        } else {
+            $archive = "$checkpoint-$($savedSha.Trim().Substring(0, 12))"
+            if (Test-Path -LiteralPath $archive) { $archive = "$archive-$(Get-Date -Format yyyyMMddHHmmss)" }
+            Write-Host "The corpus changed since the last session. Keeping the old run in '$archive' and continuing from its weights."
+            Move-Item -LiteralPath $checkpoint -Destination $archive
+            $trainArgs += @("--init-from", $archive)
+        }
     }
     & $python @trainArgs
     if ($LASTEXITCODE -ne 0) { throw "Stratagem training session failed with exit code $LASTEXITCODE." }
