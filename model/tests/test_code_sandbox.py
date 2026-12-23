@@ -28,12 +28,17 @@ def test_rejects_invalid_requests(language, source, tests, timeout, message):
         sandbox.run_code(language, source, tests, timeout_seconds=timeout)
 
 
-def test_python_execution_uses_restricted_docker_and_mounts_source_read_only(tmp_path, monkeypatch):
+def test_python_execution_uses_restricted_docker_and_mounts_source_read_only(monkeypatch):
     captured = {}
 
     def fake_run(command, **kwargs):
         captured["command"] = command
-        captured["workspace"] = Path(command[command.index("--mount") + 1].split("source=", 1)[1].split(",target=", 1)[0])
+        mount = command[command.index("--mount") + 1]
+        workspace = Path(mount.split("source=", 1)[1].split(",target=", 1)[0])
+        candidate = workspace / "submission.py"
+        captured["workspace_mode"] = workspace.stat().st_mode & 0o777
+        captured["file_mode"] = candidate.stat().st_mode & 0o777
+        captured["script"] = candidate.read_text(encoding="utf-8")
         return SimpleNamespace(returncode=0, stdout="OK", stderr="")
 
     monkeypatch.setattr(sandbox.shutil, "which", lambda name: "/usr/bin/docker")
@@ -50,7 +55,11 @@ def test_python_execution_uses_restricted_docker_and_mounts_source_read_only(tmp
     assert "--memory" in command and command[command.index("--memory") + 1] == "512m"
     assert "--cpus" in command and command[command.index("--cpus") + 1] == "1"
     assert command[command.index("--mount") + 1].endswith("target=/workspace,readonly")
-    assert command[-3:] == ["python", "-I", "-B"] or command[-4:] == ["python", "-I", "-B", "/workspace/submission.py"]
+    assert command[command.index("--tmpfs") + 1].endswith("mode=1777")
+    assert command[-4:] == ["python", "-I", "-B", "/workspace/submission.py"]
+    assert captured["workspace_mode"] == 0o755
+    assert captured["file_mode"] == 0o644
+    assert "unittest.main()" in captured["script"]
 
 
 def test_rust_runner_compiles_test_harness_inside_container(monkeypatch):
