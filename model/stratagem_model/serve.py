@@ -10,9 +10,55 @@ from .config import ModelConfig
 from .model import StratagemLM
 from .inference import forward_with_cache
 from .tokenizer_loader import load_tokenizer
+from .file_input import FileInputError, decode_data_url, read_file_bytes
 
 MODEL_ID = "stratagem-native"
-MAX_REQUEST_BYTES = 2 * 1024 * 1024
+MAX_REQUEST_BYTES = 24 * 1024 * 1024
+MAX_FILES_PER_REQUEST = 16
+
+def message_text(content: Any) -> tuple[str, int]:
+    """Flatten OpenAI-style message content into text. Returns (text, files read).
+
+    Accepts a plain string, or a list of parts: ``{"type":"text"}`` and
+    ``{"type":"file","file":{"filename":...,"file_data":"data:...;base64,..."}}``.
+    Text files, code and PDFs become tagged ``<file>`` blocks. Images are
+    refused until a checkpoint with a trained vision encoder is loaded.
+    """
+    if isinstance(content, str):
+        return content, 0
+    if not isinstance(content, list) or not content:
+        raise ValueError("content must be a string or a non-empty array of parts")
+    pieces: list[str] = []
+    files = 0
+    for index, part in enumerate(content):
+        if not isinstance(part, dict):
+            raise ValueError(f"content part {index} must be an object")
+        kind = part.get("type")
+        if kind == "text":
+            text = part.get("text")
+            if not isinstance(text, str):
+                raise ValueError(f"content part {index} text must be a string")
+            pieces.append(text)
+        elif kind == "file":
+            details = part.get("file")
+            if not isinstance(details, dict):
+                raise ValueError(f"content part {index} file must be an object")
+            files += 1
+            if files > MAX_FILES_PER_REQUEST:
+                raise ValueError(f"at most {MAX_FILES_PER_REQUEST} files per request")
+            try:
+                _, data = decode_data_url(details.get("file_data"))
+                attachment = read_file_bytes(str(details.get("filename") or "file"), data)
+            except FileInputError as exc:
+                raise ValueError(f"content part {index}: {exc}") from exc
+            if attachment.kind == "image":
+                raise ValueError("this Stratagem checkpoint can't see images yet")
+            pieces.append(attachment.as_prompt_text())
+        elif kind in {"image_url", "input_image", "image"}:
+            raise ValueError("this Stratagem checkpoint can't see images yet")
+        else:
+            raise ValueError(f"content part {index} has an unsupported type")
+    return "\n".join(pieces), files
 
 def encode_chat_prompt(messages: list[dict[str, Any]], tokenizer: Any) -> list[int]:
     if not isinstance(messages, list) or not messages:
@@ -24,8 +70,9 @@ def encode_chat_prompt(messages: list[dict[str, Any]], tokenizer: Any) -> list[i
         role, content = message.get("role"), message.get("content")
         if role not in {"system", "user", "assistant", "tool"}:
             raise ValueError(f"message {index} has an unsupported role")
-        if not isinstance(content, str) or not content.strip():
-            raise ValueError(f"message {index} content must be a non-empty string")
+        content, _ = message_text(content)
+        if not content.strip():
+            raise ValueError(f"message {index} content must not be empty")
         ids.extend(tokenizer.encode(f"\n<{role}>\n"))
         ids.extend(tokenizer.encode(content))
         ids.append(tokenizer.eos_id)
@@ -156,7 +203,7 @@ def make_handler(model: StratagemLM, tokenizer: Any, model_lock: threading.Lock,
             try:
                 length = int(self.headers.get("Content-Length","0"))
                 if length < 1 or length > MAX_REQUEST_BYTES:
-                    raise ValueError("request body must be between 1 byte and 2 MiB")
+                    raise ValueError("request body must be between 1 byte and 24 MiB")
                 payload = json.loads(self.rfile.read(length))
                 if not isinstance(payload, dict):
                     raise ValueError("request body must be a JSON object")

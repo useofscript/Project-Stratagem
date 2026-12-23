@@ -21,6 +21,22 @@ The initial tokenizer is still a reversible byte tokenizer, not a trained BPE
 vocabulary. This milestone makes training restartable; it does not make the
 model an assistant yet.
 
+## Reading files
+
+Stratagem can read text files, code and PDFs you give it. They are turned
+into text locally (no outside services) and placed in the prompt inside a
+`<file name="..." type="...">` block:
+
+```powershell
+stratagem-read-file .\notes.pdf            # show what Stratagem would read
+stratagem-generate --checkpoint .\checkpoints\stratagem-60m --file .\Sword.luau --prompt "What does this do?"
+```
+
+`stratagem-serve` accepts the same files as OpenAI-style `file` content
+parts. Images are recognised but refused until a vision checkpoint exists.
+The current model only reads 512 bytes at a time, so long files are cut.
+See `docs/MULTIMODAL.md` for the plan, including images.
+
 ## Local training
 
 Install Python 3.10+ and a PyTorch build appropriate for your machine. For
