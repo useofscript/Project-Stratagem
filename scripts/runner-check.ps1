@@ -6,7 +6,7 @@ $ErrorActionPreference = "Continue"
 
 $trainingRoot = if ($env:STRATAGEM_TRAINING_DIR) { $env:STRATAGEM_TRAINING_DIR } else { Join-Path $env:USERPROFILE "StratagemTraining" }
 $corpus = if ($env:STRATAGEM_CORPUS_PATH) { $env:STRATAGEM_CORPUS_PATH } else { Join-Path $trainingRoot "corpus.txt" }
-$checkpoint = Join-Path $trainingRoot "checkpoints\stratagem-base"
+$checkpoint = Join-Path $trainingRoot "checkpoints\stratagem-60m"
 $python = if ($env:STRATAGEM_PYTHON) { $env:STRATAGEM_PYTHON } else { "python" }
 
 $results = New-Object System.Collections.Generic.List[object]

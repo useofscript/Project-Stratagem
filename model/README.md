@@ -86,13 +86,19 @@ Actions > Stratagem local training sessions > Run workflow.
 
 By default, the script expects:
 - Corpus: `%USERPROFILE%\StratagemTraining\corpus.txt`
-- Checkpoints: `%USERPROFILE%\StratagemTraining\checkpoints\stratagem-base`
-- Session length: 30000 optimizer steps (about 14 minutes on an RTX 5070)
+- Checkpoints: `%USERPROFILE%\StratagemTraining\checkpoints\stratagem-60m` (the earlier
+  3.3M-parameter run stays in `stratagem-base`)
+- Model: about 60 million parameters (12 layers, width 640, 10 heads,
+  512-byte context), bf16, batch 16 with 2-step gradient accumulation,
+  1000 warmup steps
+- Session length: up to 18 minutes of training (`STRATAGEM_SESSION_MINUTES`),
+  then a checkpoint
 
 Override these with runner-account environment variables:
 - `STRATAGEM_CORPUS_PATH`: absolute path to the UTF-8 corpus.
 - `STRATAGEM_TRAINING_DIR`: persistent directory for checkpoints.
-- `STRATAGEM_SESSION_STEPS`: number of optimizer steps per session.
+- `STRATAGEM_SESSION_STEPS`: most optimizer steps per session.
+- `STRATAGEM_SESSION_MINUTES`: most minutes of training per session.
 - `STRATAGEM_PYTHON`: optional path to the Python executable.
 - `STRATAGEM_ALLOW_CPU=1`: explicit opt-in to CPU training when CUDA is unavailable. GPU training is required by default for unattended sessions.
 

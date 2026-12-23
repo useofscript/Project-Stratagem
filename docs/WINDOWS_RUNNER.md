@@ -95,9 +95,9 @@ The check installs nothing and does not train. Fix anything marked
 
 ## 7. Try one manual training session
 
-Go to **Actions > Stratagem local training sessions > Run workflow**. A session runs
-30000 steps by default (about 14 minutes on an RTX 5070) and stops after 25
-minutes at most.
+Go to **Actions > Stratagem local training sessions > Run workflow**. A session trains
+for up to 18 minutes, saves a checkpoint, and the next session carries on
+from it.
 Checkpoints are saved under the training folder, and the next session
 resumes from them.
 
