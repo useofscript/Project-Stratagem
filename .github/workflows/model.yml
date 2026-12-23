@@ -24,7 +24,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
-          python -m pip install -e ".[dev]"
+          python -m pip install -e ".[dev,vision]"
         working-directory: model
       - name: Run model tests
         run: python -m pytest -q

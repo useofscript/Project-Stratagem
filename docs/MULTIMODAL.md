@@ -167,11 +167,39 @@ text checkpoint.
 
 ## Order of work (small PRs)
 
-1. This document + file reading in inference (text, code, PDF). Done.
+1. This document + file reading in inference (text, code, PDF). Done (#83).
 2. Vision encoder, projector, image-aware forward pass, synthetic shapes
-   data and a captioning trainer, all tested on CPU in CI.
+   data and a captioning trainer, all tested on CPU in CI. Done.
 3. COCO fetch script for the runner (filters licences, writes shards and a
-   licence manifest). Not run in CI.
+   licence manifest). Not run in CI. Done, not yet run.
 4. Image parts in `stratagem-serve` once a vision checkpoint exists.
 5. Pick-the-relevant-chunk for long files.
 6. V1 training on Script's PC, after Script agrees how GPU time is shared.
+
+## Commands
+
+```powershell
+cd model
+python -m pip install -e ".[vision]"   # Pillow, to decode pictures
+
+# Warm-up on drawn shapes (no downloads). --tiny-lm trains a small throwaway
+# language model too; this only proves the pipeline learns.
+stratagem-vision-train --tiny-lm --data synthetic --image-size 64 --patch-size 8 --out .\checkpoints\vision-shapes
+
+# Count, then fetch, licence-checked COCO pictures (on the training PC only).
+stratagem-fetch-coco --out $env:USERPROFILE\StratagemTraining\images\coco128 --list-only
+stratagem-fetch-coco --out $env:USERPROFILE\StratagemTraining\images\coco128
+
+# Stage V1: frozen text model, train the vision encoder. Bounded session.
+stratagem-vision-train --lm-checkpoint $env:USERPROFILE\StratagemTraining\checkpoints\stratagem-60m `
+  --data $env:USERPROFILE\StratagemTraining\images\coco128 --max-minutes 18 --resume `
+  --out $env:USERPROFILE\StratagemTraining\checkpoints\vision-v1
+
+# Ask it about a picture.
+stratagem-describe --checkpoint $env:USERPROFILE\StratagemTraining\checkpoints\vision-v1 .\photo.jpg
+```
+
+The vision checkpoint records the SHA-256 of the text model it was trained
+against. If the text model keeps training, its weights change, so stage V1
+should use a frozen copy of the text checkpoint (copy the folder once) rather
+than the live one that the text sessions keep updating.
