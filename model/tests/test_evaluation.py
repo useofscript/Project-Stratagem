@@ -57,7 +57,7 @@ def test_load_tasks_rejects_invalid_records(tmp_path, record, message):
 )
 def test_load_tasks_rejects_blank_scoring_targets(tmp_path, record, message):
     path = tmp_path / "blank-target.jsonl"
-    path.write_text(json.dumps(record) + "\\n", encoding="utf-8")
+    path.write_text(json.dumps(record) + "\n", encoding="utf-8")
     with pytest.raises(ValueError, match=message):
         load_tasks(path)
 
