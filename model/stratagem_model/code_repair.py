@@ -72,11 +72,12 @@ def extract_source(response: str) -> str:
     return match.group(1).strip() if match else text
 
 
-def _feedback(result: CodeRun) -> str:
+def _feedback(result: CodeRun, source: str) -> str:
     parts = [
         "The candidate did not pass. Correct the implementation using the diagnostics below.",
         f"Error: {result.error or 'none'}",
         f"Timed out: {result.timed_out}",
+        "Previous candidate source:\\n" + source[-MAX_FEEDBACK_CHARS:],
         "stdout (retained tail):\n" + result.stdout[-MAX_FEEDBACK_CHARS:],
         "stderr (retained tail):\n" + result.stderr[-MAX_FEEDBACK_CHARS:],
         "Return only the complete corrected source file. Do not use Markdown fences.",
@@ -171,7 +172,7 @@ def run_repair_task(
             break
         if number < max_attempts:
             messages = _messages_with_feedback(
-                task["prompt"], _feedback(result), tokenizer, context_length
+                task["prompt"], _feedback(result, source), tokenizer, context_length
             )
     return {
         "id": task["id"],
