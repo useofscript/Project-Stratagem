@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       steps:
-        description: Training steps for this session
+        description: Most training steps for this session (sessions also stop after 18 minutes)
         required: false
-        default: "30000"
+        default: "1000000"
         type: string
   schedule:
     - cron: "*/30 * * * *"
@@ -32,11 +32,12 @@ jobs:
     # Delete the variable to stop after the current session.
     if: github.event_name != 'schedule' || vars.STRATAGEM_SCHEDULED_TRAINING == 'true'
     runs-on: [self-hosted, windows, x64]
-    timeout-minutes: 25
+    timeout-minutes: 30
     env:
-      # About 37 steps a second on an RTX 5070 with the current small model,
-      # so 30000 steps is roughly 14 minutes, inside the 25 minute limit.
-      STRATAGEM_SESSION_STEPS: ${{ inputs.steps || '30000' }}
+      # Each session trains for up to 18 minutes, then saves a checkpoint,
+      # leaving room for setup inside the 30 minute job limit.
+      STRATAGEM_SESSION_STEPS: ${{ inputs.steps || '1000000' }}
+      STRATAGEM_SESSION_MINUTES: "18"
       PYTHONUNBUFFERED: "1"
     steps:
       - name: Checkout trusted training code

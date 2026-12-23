@@ -8,19 +8,25 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 $modelDir = Join-Path $repoRoot "model"
 $trainingRoot = if ($env:STRATAGEM_TRAINING_DIR) { $env:STRATAGEM_TRAINING_DIR } else { Join-Path $env:USERPROFILE "StratagemTraining" }
 $corpus = if ($env:STRATAGEM_CORPUS_PATH) { $env:STRATAGEM_CORPUS_PATH } else { Join-Path $trainingRoot "corpus.txt" }
-$checkpoint = Join-Path $trainingRoot "checkpoints\stratagem-base"
+# The current model: about 60 million parameters (12 layers, width 640,
+# 10 heads, 512-byte context). The earlier 3.3 million parameter run stays
+# untouched in checkpoints\stratagem-base.
+$checkpoint = Join-Path $trainingRoot "checkpoints\stratagem-60m"
 $python = if ($env:STRATAGEM_PYTHON) { $env:STRATAGEM_PYTHON } else { "python" }
-$steps = if ($env:STRATAGEM_SESSION_STEPS) { [int]$env:STRATAGEM_SESSION_STEPS } else { 30000 }
+# Sessions are bounded by time, so they fit the job limit whatever the speed.
+$steps = if ($env:STRATAGEM_SESSION_STEPS) { [int]$env:STRATAGEM_SESSION_STEPS } else { 1000000 }
+$minutes = if ($env:STRATAGEM_SESSION_MINUTES) { [double]$env:STRATAGEM_SESSION_MINUTES } else { 18 }
 
 if (-not (Test-Path -LiteralPath $corpus -PathType Leaf)) {
     throw "Training corpus not found at '$corpus'. Set STRATAGEM_CORPUS_PATH to a UTF-8 text corpus you are licensed to use."
 }
 if ($steps -lt 1) { throw "STRATAGEM_SESSION_STEPS must be positive." }
+if ($minutes -le 0) { throw "STRATAGEM_SESSION_MINUTES must be positive." }
 
 Write-Host "Stratagem training session"
 Write-Host "Corpus: $corpus"
 Write-Host "Checkpoint: $checkpoint"
-Write-Host "Steps this session: $steps"
+Write-Host "Steps this session: up to $steps, for at most $minutes minutes"
 
 Push-Location $modelDir
 try {
@@ -40,11 +46,14 @@ try {
         "--out", $checkpoint,
         "--steps", "$steps",
         "--checkpoint-every", "500",
-        "--context", "256",
-        "--width", "256",
-        "--heads", "4",
-        "--layers", "4",
-        "--batch-size", "8"
+        "--max-minutes", "$minutes",
+        "--context", "512",
+        "--width", "640",
+        "--heads", "10",
+        "--layers", "12",
+        "--batch-size", "16",
+        "--grad-accum", "2",
+        "--warmup-steps", "1000"
     )
     $statePath = Join-Path $checkpoint "training_state.pt"
     if (Test-Path -LiteralPath $statePath) {

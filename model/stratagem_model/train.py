@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import math
 import os
+import time
 from pathlib import Path
 from typing import Any
 
@@ -11,19 +12,40 @@ import torch
 from .config import ModelConfig
 from .model import StratagemLM
 from .optim import PRECISIONS, LRSchedule, resolve_precision, train_step
-from .tokenizer import ByteTokenizer
+from .tokenizer import BYTE_OFFSET, ByteTokenizer
 from .tokenizer_loader import load_tokenizer
 
 
-def make_batches(tokens: torch.Tensor, batch_size: int, context: int, device: torch.device):
+def make_batches(tokens: torch.Tensor, batch_size: int, context: int, device: torch.device,
+                 offset: int = 0):
+    """Yield random training windows.
+
+    ``tokens`` may be stored compactly (for example raw UTF-8 bytes as
+    uint8); each batch is converted to int64 and shifted by ``offset``.
+    """
     max_start = tokens.numel() - context - 1
     if max_start < 0:
         raise ValueError(f"corpus is too small: need at least {context + 2} encoded tokens")
     while True:
         starts = torch.randint(0, max_start + 1, (batch_size,))
-        x = torch.stack([tokens[i : i + context] for i in starts.tolist()])
-        y = torch.stack([tokens[i + 1 : i + context + 1] for i in starts.tolist()])
-        yield x.to(device), y.to(device)
+        window = torch.stack([tokens[i : i + context + 1] for i in starts.tolist()]).long()
+        if offset:
+            window += offset
+        yield window[:, :-1].to(device), window[:, 1:].to(device)
+
+
+def load_byte_tokens(path: Path) -> torch.Tensor:
+    """Read a UTF-8 corpus as raw bytes, one uint8 per byte.
+
+    The byte tokenizer's ids are these bytes plus ``BYTE_OFFSET``, so this
+    is the same token stream as ``ByteTokenizer().encode(text)`` at an eighth
+    of the memory, without building a Python list. That matters once the
+    corpus is gigabytes.
+    """
+    size = path.stat().st_size
+    if size == 0:
+        return torch.empty(0, dtype=torch.uint8)
+    return torch.from_file(str(path), shared=False, size=size, dtype=torch.uint8)
 
 
 def corpus_digest(path: Path) -> str:
@@ -209,6 +231,10 @@ def main() -> None:
     )
     parser.add_argument("--seed", type=int, default=1337)
     parser.add_argument("--checkpoint-every", type=int, default=100)
+    parser.add_argument(
+        "--max-minutes", type=float,
+        help="end the session after this many minutes of training, saving a checkpoint first",
+    )
     parser.add_argument("--resume", action="store_true", help="resume optimizer, RNG, and model state")
     parser.add_argument(
         "--init-from",
@@ -228,7 +254,6 @@ def main() -> None:
         parser.error(str(exc))
 
     data_path = Path(args.data)
-    text = data_path.read_text(encoding="utf-8")
     tokenizer_path = Path(args.tokenizer) if args.tokenizer else None
     if tokenizer_path is not None and not tokenizer_path.is_file():
         parser.error(f"tokenizer file not found: {tokenizer_path}")
@@ -238,7 +263,13 @@ def main() -> None:
         if tokenizer_path
         else hashlib.sha256(b"stratagem-byte-v1").hexdigest()
     )
-    tokens = torch.tensor(tokenizer.encode(text), dtype=torch.long)
+    if tokenizer_path is None:
+        # Byte tokenizer: keep the corpus as raw bytes and shift each batch.
+        tokens = load_byte_tokens(data_path)
+        token_offset = BYTE_OFFSET
+    else:
+        tokens = torch.tensor(tokenizer.encode(data_path.read_text(encoding="utf-8")), dtype=torch.long)
+        token_offset = 0
     digest = corpus_digest(data_path)
 
     validation_path = Path(args.validation_data) if args.validation_data else None
@@ -288,13 +319,15 @@ def main() -> None:
     elif args.init_from:
         load_initial_weights(Path(args.init_from), model, config, device)
         print(f"Started from the weights in {args.init_from}")
-    batches = make_batches(tokens, args.batch_size, args.context, device)
+    batches = make_batches(tokens, args.batch_size, args.context, device, offset=token_offset)
     print(
         f"Precision: {'bf16 autocast' if precision is not None else 'fp32'} | "
         f"effective batch: {args.batch_size * args.grad_accum} sequences"
     )
 
     model.train()
+    deadline = time.monotonic() + args.max_minutes * 60 if args.max_minutes else None
+    global_step = start_step
     for local_step in range(1, args.steps + 1):
         global_step = start_step + local_step
         lr = schedule.lr_at(global_step)
@@ -302,13 +335,15 @@ def main() -> None:
             model, optimizer, batches, lr=lr, grad_accum=args.grad_accum,
             device=device, precision=precision,
         )
-        if local_step == 1 or local_step % 50 == 0 or local_step == args.steps:
+        out_of_time = deadline is not None and time.monotonic() >= deadline
+        last = local_step == args.steps or out_of_time
+        if local_step == 1 or local_step % 50 == 0 or last:
             perplexity = math.exp(min(loss_value, 20))
             print(
                 f"step {global_step:>8} | session {local_step:>5}/{args.steps} | loss {loss_value:.4f} "
                 f"| ppl {perplexity:.2f} | lr {lr:.2e} | grad-norm {grad_norm:.3f}"
             )
-        if local_step % args.checkpoint_every == 0 or local_step == args.steps:
+        if local_step % args.checkpoint_every == 0 or last:
             save_checkpoint(
                 output, model, optimizer, config, tokenizer, global_step, digest,
                 tokenizer_fingerprint=tokenizer_fingerprint, validation_digest=validation_digest,
@@ -321,9 +356,11 @@ def main() -> None:
                     device, args.eval_batches
                 )
                 print(f"validation | loss {val_loss:.4f} | ppl {val_ppl:.2f}")
+        if out_of_time:
+            print(f"Time limit of {args.max_minutes:g} minutes reached.")
+            break
 
-    print(f"Session complete. Global step: {start_step + args.steps}. Checkpoint: {output.resolve()}")
-
+    print(f"Session complete. Global step: {global_step}. Checkpoint: {output.resolve()}")
 
 if __name__ == "__main__":
     main()

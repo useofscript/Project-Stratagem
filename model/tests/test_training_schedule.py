@@ -176,3 +176,36 @@ def test_cli_trains_resumes_and_guards_schedule(tmp_path, monkeypatch, capsys):
     changed = [value if value != 10 else 20 for value in common]
     with pytest.raises(ValueError, match="training schedule changed"):
         _run_cli(monkeypatch, *changed, "--resume")
+
+
+def test_byte_tokens_match_the_tokenizer_and_batches_shift_them(tmp_path):
+    from stratagem_model.tokenizer import BYTE_OFFSET
+    from stratagem_model.train import load_byte_tokens, make_batches
+
+    corpus = tmp_path / "corpus.txt"
+    text = "Héllo, Stratagem! local x = 1\n" * 4
+    corpus.write_text(text, encoding="utf-8", newline="\n")
+    raw = load_byte_tokens(corpus)
+    assert raw.dtype == torch.uint8
+    assert (raw.long() + BYTE_OFFSET).tolist() == ByteTokenizer().encode(text)
+
+    x, y = next(make_batches(raw, 3, 8, torch.device("cpu"), offset=BYTE_OFFSET))
+    assert x.dtype == torch.long and x.shape == (3, 8)
+    assert int(x.min()) >= BYTE_OFFSET
+    assert torch.equal(x[:, 1:], y[:, :-1])
+
+
+def test_cli_stops_at_the_time_limit_and_saves(tmp_path, monkeypatch, capsys):
+    corpus = tmp_path / "corpus.txt"
+    corpus.write_text("Stratagem trains its own weights from scratch. " * 20, encoding="utf-8")
+    out = tmp_path / "run"
+    _run_cli(
+        monkeypatch, "--data", corpus, "--out", out, "--steps", 1000, "--checkpoint-every", 500,
+        "--context", 8, "--width", 16, "--heads", 2, "--layers", 1, "--batch-size", 2,
+        "--precision", "fp32", "--max-minutes", 1e-9,
+    )
+    printed = capsys.readouterr().out
+    assert "Time limit of" in printed
+    assert "Checkpoint saved at global step 1" in printed
+    assert "Global step: 1." in printed
+    assert (out / "training_state.pt").is_file()
