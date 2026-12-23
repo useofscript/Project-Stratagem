@@ -95,7 +95,8 @@ By default, the script expects:
   then a checkpoint
 
 Override these with runner-account environment variables:
-- `STRATAGEM_CORPUS_PATH`: absolute path to the UTF-8 corpus.
+- `STRATAGEM_CORPUS_PATH`: path to the UTF-8 training corpus.
+- `STRATAGEM_VALIDATION_CORPUS_PATH`: optional path to a separate UTF-8 held-out corpus. When configured, every saved session checkpoint is evaluated against it and the summary records validation loss/perplexity and its SHA-256. Keep the file unchanged when resuming; changing it starts a new checkpoint lineage from the previous model weights.
 - `STRATAGEM_TRAINING_DIR`: persistent directory for checkpoints.
 - `STRATAGEM_SESSION_STEPS`: most optimizer steps per session.
 - `STRATAGEM_SESSION_MINUTES`: most minutes of training per session.
