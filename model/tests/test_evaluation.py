@@ -37,6 +37,31 @@ def test_load_tasks_rejects_invalid_records(tmp_path, record, message):
         load_tasks(path)
 
 
+
+@pytest.mark.parametrize(
+    "record, message",
+    [
+        ({
+            "id": "empty-phrase",
+            "category": "reasoning",
+            "prompt": "Answer this",
+            "expected_contains": ["   "],
+        }, "expected_contains"),
+        ({
+            "id": "empty-exact",
+            "category": "reasoning",
+            "prompt": "Answer this",
+            "expected_exact": "  ",
+        }, "expected_exact must be a non-empty string"),
+    ],
+)
+def test_load_tasks_rejects_blank_scoring_targets(tmp_path, record, message):
+    path = tmp_path / "blank-target.jsonl"
+    path.write_text(json.dumps(record) + "\\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=message):
+        load_tasks(path)
+
+
 def test_load_tasks_rejects_duplicate_ids(tmp_path):
     path = tmp_path / "duplicate.jsonl"
     row = {"id": "same", "category": "writing", "prompt": "Write something", "expected_contains": ["something"]}
