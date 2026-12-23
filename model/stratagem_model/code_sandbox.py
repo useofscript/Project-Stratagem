@@ -136,7 +136,10 @@ def run_code(
             except subprocess.TimeoutExpired:
                 timed_out = True
                 _stop_container(docker, name)
-                process.kill()
+                try:
+                    process.kill()
+                except ProcessLookupError:
+                    pass
                 exit_code = process.wait(timeout=5)
             stdout_thread.join(timeout=5)
             stderr_thread.join(timeout=5)
