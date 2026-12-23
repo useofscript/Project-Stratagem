@@ -127,7 +127,8 @@ jobs:
         shell: bash
         run: |
           echo "This content changes the validation dataset." >> smoke-validation.txt
-          if python -m stratagem_model.train \
+          set +e
+          python -m stratagem_model.train \
             --data smoke-corpus.txt \
             --validation-data smoke-validation.txt \
             --out smoke-checkpoint \
@@ -140,9 +141,18 @@ jobs:
             --batch-size 2 \
             --grad-accum 1 \
             --warmup-steps 0 \
-            --resume; then
+            --resume > changed-validation.log 2>&1
+          status=$?
+          set -e
+          if [ "$status" -eq 0 ]; then
+            cat changed-validation.log
             echo "ERROR: changed validation corpus was accepted on resume"
             exit 1
-          else
-            echo "Correctly rejected a changed validation corpus."
           fi
+          grep -Fq "validation corpus changed; refusing an unsafe resume" changed-validation.log
+          python - <<'PY'
+          import torch
+          state = torch.load("smoke-checkpoint/training_state.pt", map_location="cpu", weights_only=True)
+          assert state["step"] == 4, f"rejected resume modified checkpoint step: {state['step']}"
+          print("Verified changed validation data was rejected without modifying the checkpoint.")
+          PY
