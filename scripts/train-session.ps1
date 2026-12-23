@@ -189,6 +189,23 @@ print(json.dumps({
     if ($env:GITHUB_STEP_SUMMARY) {
         "## Stratagem training session`n`n- **Status:** verified success`n- **Runner:** $env:COMPUTERNAME`n- **Device:** $($deviceInfo.device_name)`n- **Global step:** $finalStep (advanced $($finalStep - $initialStep))`n- **Elapsed:** $([math]::Round(([DateTime]::UtcNow - $sessionStarted).TotalMinutes, 2)) minutes" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
     }
+} catch {
+    $failureMessage = $_.Exception.Message
+    if ($env:GITHUB_WORKSPACE) {
+        if (Test-Path -LiteralPath $trainingLog -PathType Leaf) {
+            Copy-Item -LiteralPath $trainingLog -Destination (Join-Path $env:GITHUB_WORKSPACE "training-session.log") -Force
+        }
+        $failureSummary = [ordered]@{
+            status = "failed"
+            started_at_utc = $sessionStarted.ToString("o")
+            failed_at_utc = [DateTime]::UtcNow.ToString("o")
+            runner = $env:COMPUTERNAME
+            error = $failureMessage
+            training_log = $trainingLog
+        }
+        $failureSummary | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $summaryPath -Encoding UTF8
+    }
+    throw
 } finally {
     Pop-Location
 }
