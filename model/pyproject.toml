@@ -25,6 +25,7 @@ stratagem-check-contamination = "stratagem_model.contamination:main"
 stratagem-fetch-public-corpus = "stratagem_model.public_corpus:main"
 stratagem-code-corpus = "stratagem_model.code_corpus:main"
 stratagem-evaluate = "stratagem_model.evaluation:main"
+stratagem-code-evaluate = "stratagem_model.code_sandbox:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
