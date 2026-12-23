@@ -124,3 +124,23 @@ license record, as the roadmap describes.
 | 3207 | Leviathan | Thomas Hobbes |
 
 License for all: Public domain in the USA (Project Gutenberg marking; header, footer and license text removed).
+
+## More books
+
+**Actions > Stratagem add more books > Run workflow** grows the book text to
+about 1.5 GB (several thousand books), roughly the amount a 60-million
+parameter model can use well at the byte level. It reads Project
+Gutenberg's catalog, downloads English texts from Project Gutenberg's
+mirrors (as its robot policy asks for bulk downloads), and for each book:
+
+- skips any file whose header says it is copyrighted, so only books marked
+  public domain in the USA are used;
+- checks the language in the file's own header;
+- removes Project Gutenberg's header, footer and license;
+- skips another edition of a book already kept (same title and author) and
+  any book whose text matches one already kept at three sample points.
+
+The books above come first. Downloads are cached in
+`StratagemTraining\gutenberg-cache`, one file per book, so a second run
+continues where the first stopped (each run downloads for up to 5 hours).
+`books.txt.sources.json` lists every book, its source address and license.

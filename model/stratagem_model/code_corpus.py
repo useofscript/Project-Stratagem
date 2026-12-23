@@ -229,14 +229,32 @@ def build_code_corpus(output: Path, *, repos: tuple[Repo, ...] = REPOS,
 
 
 def combine(parts: list[Path], output: Path) -> dict:
-    """Join several corpus files into one training corpus, atomically."""
-    texts = [part.read_text(encoding="utf-8").strip() for part in parts]
+    """Join several corpus files into one training corpus, atomically.
+
+    Streams the files so a corpus of several gigabytes needs little memory.
+    Parts are separated by one blank line.
+    """
     output.parent.mkdir(parents=True, exist_ok=True)
     temporary = output.with_name(output.name + ".tmp")
-    temporary.write_text("\n\n".join(texts) + "\n", encoding="utf-8", newline="\n")
+    digest = hashlib.sha256()
+    with temporary.open("wb") as target:
+        last = b"\n\n"
+        for position, part in enumerate(parts):
+            if position:
+                gap = b"\n" if last.endswith(b"\n") else b"\n\n"
+                target.write(gap)
+                digest.update(gap)
+            with part.open("rb") as source:
+                for chunk in iter(lambda: source.read(1 << 20), b""):
+                    target.write(chunk)
+                    digest.update(chunk)
+                    last = chunk
+        if not last.endswith(b"\n"):
+            target.write(b"\n")
+            digest.update(b"\n")
     os.replace(temporary, output)
     return {"output": str(output), "parts": [str(part) for part in parts], "bytes": output.stat().st_size,
-            "sha256": hashlib.sha256(output.read_bytes()).hexdigest()}
+            "sha256": digest.hexdigest()}
 
 
 def main() -> None:
