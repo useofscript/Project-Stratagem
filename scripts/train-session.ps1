@@ -116,13 +116,9 @@ print(json.dumps({
     }
     if ($validationCorpus) { $trainArgs += @("--validation-data", $validationCorpus) }
 
-    $statePath = Join-Path $checkpoint "training_state.pt"
-    $initialStep = 0
-    if (Test-Path -LiteralPath $statePath -PathType Leaf) {
-        # Hash and inspect the checkpoint through Python, which is already a
-        # required runtime dependency. This avoids relying on optional
-        # PowerShell cmdlets such as Get-FileHash on a self-hosted runner.
-        $checkpointProbe = @'
+    # Used before training (to decide whether to resume) and after it (to
+    # verify the saved checkpoint), so define it for both paths.
+    $checkpointProbe = @'
 import hashlib, json, sys, torch
 state_path, corpus_path = sys.argv[1], sys.argv[2]
 validation_path = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] else None
@@ -141,6 +137,14 @@ print(json.dumps({
     "step": int(state.get("step", -1))
 }))
 '@
+
+    $statePath = Join-Path $checkpoint "training_state.pt"
+    $initialStep = 0
+    if (Test-Path -LiteralPath $statePath -PathType Leaf) {
+        # Hash and inspect the checkpoint through Python, which is already a
+        # required runtime dependency. This avoids relying on optional
+        # PowerShell cmdlets such as Get-FileHash on a self-hosted runner.
+
         $checkpointJson = Invoke-PythonSnippet -Code $checkpointProbe -Arguments @($statePath, $corpus, $validationCorpus)
         if ($LASTEXITCODE -ne 0 -or -not $checkpointJson) { throw "Could not inspect the existing checkpoint '$statePath'." }
         try { $checkpointInfo = $checkpointJson | ConvertFrom-Json } catch { throw "Checkpoint inspection returned invalid JSON: $checkpointJson" }
