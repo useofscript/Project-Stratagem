@@ -73,6 +73,11 @@ def save_checkpoint(
     tokenizer.save(output / "tokenizer.json")
 
 
+def cpu_rng_states(states: list[torch.Tensor]) -> list[torch.Tensor]:
+    """Return RNG states as CPU byte tensors, wherever torch.load put them."""
+    return [state.detach().to(device="cpu", dtype=torch.uint8) for state in states]
+
+
 def load_checkpoint(
     path: Path,
     model: StratagemLM,
@@ -114,7 +119,9 @@ def load_checkpoint(
     optimizer.load_state_dict(state["optimizer"])
     torch.set_rng_state(state["torch_rng_state"].cpu())
     if device.type == "cuda" and state.get("cuda_rng_states"):
-        torch.cuda.set_rng_state_all(state["cuda_rng_states"])
+        # torch.load(map_location="cuda") moves these to the GPU, but CUDA
+        # only accepts RNG states as CPU byte tensors.
+        torch.cuda.set_rng_state_all(cpu_rng_states(state["cuda_rng_states"]))
     return int(state["step"])
 
 

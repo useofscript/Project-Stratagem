@@ -18,7 +18,7 @@ from .model import StratagemLM
 from .optim import PRECISIONS, LRSchedule, resolve_precision, train_step
 from .sft import IGNORE_INDEX, SFTDataset
 from .tokenizer_loader import load_tokenizer
-from .train import atomic_torch_save
+from .train import atomic_torch_save, cpu_rng_states
 
 SFT_STATE_VERSION = 1
 
@@ -134,7 +134,9 @@ def load_sft_state(
     stopper.checks_without_improvement = int(state["checks_without_improvement"])
     torch.set_rng_state(state["torch_rng_state"].cpu())
     if device.type == "cuda" and state.get("cuda_rng_states"):
-        torch.cuda.set_rng_state_all(state["cuda_rng_states"])
+        # torch.load(map_location="cuda") moves these to the GPU, but CUDA
+        # only accepts RNG states as CPU byte tensors.
+        torch.cuda.set_rng_state_all(cpu_rng_states(state["cuda_rng_states"]))
     return int(state["step"]), list(state["history"])
 
 
