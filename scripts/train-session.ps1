@@ -49,12 +49,26 @@ Write-Host "Steps this session: up to $steps, for at most $minutes minutes"
 # a temporary .py file instead.
 function Invoke-PythonSnippet {
     param([string]$Code, [string[]]$Arguments = @())
-    $snippet = Join-Path ([IO.Path]::GetTempPath()) ("stratagem-" + [guid]::NewGuid().ToString("N") + ".py")
+    $id = [guid]::NewGuid().ToString("N")
+    $snippet = Join-Path ([IO.Path]::GetTempPath()) "stratagem-$id.py"
+    $outFile = Join-Path ([IO.Path]::GetTempPath()) "stratagem-$id.out"
+    $errFile = Join-Path ([IO.Path]::GetTempPath()) "stratagem-$id.err"
     [IO.File]::WriteAllText($snippet, $Code, (New-Object System.Text.UTF8Encoding($false)))
+    $argumentList = @('"' + $snippet + '"') + @($Arguments | Where-Object { $_ } | ForEach-Object { '"' + $_ + '"' })
     try {
-        & $python $snippet @($Arguments | Where-Object { $_ })
+        # Start-Process keeps Python's stderr out of PowerShell's error stream
+        # and returns the real exit code.
+        $process = Start-Process -FilePath $python -ArgumentList $argumentList -NoNewWindow -Wait -PassThru `
+            -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+        $global:LASTEXITCODE = $process.ExitCode
+        $empty = -not (Test-Path -LiteralPath $outFile) -or (Get-Item -LiteralPath $outFile).Length -eq 0
+        if ($process.ExitCode -ne 0 -or $empty) {
+            Write-Host "Python check failed (exit code $($process.ExitCode)):"
+            Get-Content -LiteralPath $errFile | ForEach-Object { Write-Host "  $_" }
+        }
+        Get-Content -LiteralPath $outFile
     } finally {
-        Remove-Item -LiteralPath $snippet -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $snippet, $outFile, $errFile -Force -ErrorAction SilentlyContinue
     }
 }
 
