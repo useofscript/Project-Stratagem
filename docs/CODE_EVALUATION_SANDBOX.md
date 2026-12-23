@@ -9,10 +9,12 @@ stratagem-code-evaluate --language rust --source .\candidate.rs --tests .\tests.
 ```
 
 The candidate and test source are concatenated into one file. Python tests can
-use ordinary assertions or `unittest`; Rust tests can use `#[test]`. A zero
-exit status means the candidate and appended checks completed successfully.
-Compiler errors, assertion failures, and non-zero exits are recorded as failed
-runs. A timeout terminates the named container and attempts forced removal.
+use ordinary assertions or `unittest`; the runner invokes `unittest.main()`
+after the appended source. Rust tests can use `#[test]` and are compiled with
+`rustc --test`. A zero exit status means the candidate and appended checks
+completed successfully. Compiler errors, assertion failures, and non-zero
+exits are recorded as failed runs. A timeout terminates the named container
+and attempts forced removal.
 
 ## Container restrictions
 
