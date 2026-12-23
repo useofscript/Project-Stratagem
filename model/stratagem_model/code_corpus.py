@@ -1,5 +1,9 @@
 """Build a code corpus from openly licensed Luau and Roblox projects.
 
+A second set, "3d", holds openly licensed 3D modelling and animation code:
+Blender Python add-ons and scripts, mesh-processing libraries, and Roblox
+motion, tween and CFrame libraries, with their documentation.
+
 Each source is a public GitHub repository. Before any of its code is used,
 the downloader asks GitHub which license the repository declares and keeps
 the repository only if that license allows training (MIT, Apache-2.0, BSD,
@@ -77,6 +81,25 @@ REPOS: tuple[Repo, ...] = (
     Repo("1ForeverHD", "TopbarPlus"),
     Repo("guts-bolts", "guts-bolts", GAME_CODE, owners_own=True, note="Guts & Bolts, the owner's own project"),
 )
+
+MODELLING = (".py", ".md")
+MOTION = (".lua", ".luau", ".md")
+
+# 3D modelling and animation. Every repository still has to pass the license
+# check when it is downloaded.
+REPOS_3D: tuple[Repo, ...] = (
+    Repo("KhronosGroup", "glTF-Blender-IO", MODELLING, note="Blender's glTF import and export: meshes, rigs, animation"),
+    Repo("EpicGames", "BlenderTools", MODELLING, note="Blender add-ons for game rigs and animation export"),
+    Repo("njanakiev", "blender-scripting", MODELLING, note="Blender Python scripting examples"),
+    Repo("mikedh", "trimesh", MODELLING, note="mesh loading, editing and processing in Python"),
+    Repo("fogleman", "sdf", MODELLING, note="building meshes from signed distance functions"),
+    Repo("Reselim", "Flipper", MOTION, note="Roblox motion and animation library"),
+    Repo("fraktality", "spr", MOTION, note="Roblox spring animation"),
+    Repo("ffrostfall", "crunchyroll", MOTION, note="Roblox custom animation solver"),
+    Repo("isoopod", "Quaternion-RBLX", MOTION, note="Roblox rotations with quaternions and CFrames"),
+    Repo("MrChickenRocket", "sdf-procedural-toolkit", MOTION, note="Roblox procedural mesh toolkit"),
+)
+REPO_SETS: dict[str, tuple[Repo, ...]] = {"code": REPOS, "3d": REPOS_3D}
 
 _EXCLUDED_PARTS = {
     "node_modules", "vendor", "vendored", "third_party", "third-party", "thirdparty",
@@ -264,19 +287,22 @@ def main() -> None:
     fetch_cmd.add_argument("--output", required=True)
     fetch_cmd.add_argument("--force", action="store_true")
     fetch_cmd.add_argument("--delay", type=float, default=1.0)
+    fetch_cmd.add_argument("--set", choices=sorted(REPO_SETS), default="code",
+                           help="which repositories: Luau/Roblox code, or 3D modelling and animation")
     combine_cmd = sub.add_parser("combine", help="join corpus files into one")
     combine_cmd.add_argument("--output", required=True)
     combine_cmd.add_argument("parts", nargs="+")
-    sub.add_parser("list", help="print the repository list")
+    list_cmd = sub.add_parser("list", help="print the repository list")
+    list_cmd.add_argument("--set", choices=sorted(REPO_SETS), default="code")
     args = parser.parse_args()
     if args.command == "list":
-        for repo in REPOS:
+        for repo in REPO_SETS[args.set]:
             print(f"{repo.full_name}{'  (owner' + chr(39) + 's own)' if repo.owners_own else ''}")
         return
     if args.command == "combine":
         print(json.dumps(combine([Path(part) for part in args.parts], Path(args.output)), indent=2))
         return
-    report = build_code_corpus(Path(args.output), delay=args.delay, force=args.force,
+    report = build_code_corpus(Path(args.output), repos=REPO_SETS[args.set], delay=args.delay, force=args.force,
                                log=lambda message: print(message, flush=True))
     print(json.dumps({k: v for k, v in report.items() if k != "sources"}, indent=2, ensure_ascii=False))
     print(f"Per-repository sources and licenses: {args.output}.sources.json")

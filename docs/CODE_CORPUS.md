@@ -61,3 +61,30 @@ passwords or tokens).
 
 The model is still small, so this teaches it what Luau and these codebases
 look like. Writing whole games needs a much larger model and far more code.
+
+## 3D modelling and animation
+
+`code_corpus.py fetch --set 3d` builds a second file, `3d.txt`, from these
+repositories. The **Stratagem add more books** workflow downloads it once and
+mixes it in. Each license is checked at download time, like the rest.
+
+| Repository | License when added | Files used | What it teaches |
+| --- | --- | --- | --- |
+| KhronosGroup/glTF-Blender-IO | Apache-2.0 | .py, .md | Blender glTF import and export: meshes, rigs, animation |
+| EpicGames/BlenderTools | MIT | .py, .md | Blender add-ons for game rigs and animation export |
+| njanakiev/blender-scripting | MIT | .py, .md | Blender Python scripting examples |
+| mikedh/trimesh | MIT | .py, .md | mesh loading, editing and processing |
+| fogleman/sdf | MIT | .py, .md | building meshes from signed distance functions |
+| Reselim/Flipper | MIT | .lua, .luau, .md | Roblox motion and animation |
+| fraktality/spr | MIT | .lua, .luau, .md | Roblox spring animation |
+| ffrostfall/crunchyroll | MIT | .lua, .luau, .md | Roblox custom animation solver |
+| isoopod/Quaternion-RBLX | MIT | .lua, .luau, .md | Roblox rotations with quaternions and CFrames |
+| MrChickenRocket/sdf-procedural-toolkit | MIT | .lua, .luau, .md | Roblox procedural meshes |
+
+Left out on purpose: Blender itself and most Blender add-ons (GPL), the glTF
+tutorials (CC BY 4.0, which asks for credit the model can't give), and mesh
+model files, whose licenses vary model by model.
+
+Code and 3D files are a few percent of the corpus, so the corpus includes each
+of them 4 times (`STRATAGEM_CODE_REPEAT`). Training picks random windows, so
+this makes the model see them 4 times as often without downloading more.

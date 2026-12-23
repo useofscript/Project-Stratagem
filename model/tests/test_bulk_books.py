@@ -140,3 +140,48 @@ def test_other_network_errors_are_not_retried_with_curl(monkeypatch):
         pass
     else:
         raise AssertionError("expected the 404 to be raised")
+
+
+SUBJECT_CATALOG = (
+    "Text#,Type,Issued,Title,Language,Authors,Subjects,LoCC,Bookshelves\n"
+    "201,Text,2000-01-01,A Novel,en,\"Writer, A\",Fiction,PR,\n"
+    "202,Text,2000-01-01,Chemistry Basics,en,\"Writer, B\",Chemistry,QD,\n"
+    "203,Text,2000-01-01,Rome,en,\"Writer, C\",Rome -- History,DG,\n"
+    "204,Text,2000-01-01,Algebra,en,\"Writer, D\",Algebra,QA,\n"
+    "205,Text,2000-01-01,Unsorted,en,\"Writer, E\",,,\n"
+    "206,Text,2000-01-01,Sea Stories,en,\"Writer, F\",Sea stories; Fiction,V,\n"
+    "207,Text,2000-01-01,Woodwork,en,\"Writer, G\",Woodwork,TT,\n"
+)
+
+
+def test_subject_class_keeps_stories_out_of_non_fiction():
+    assert bulk_books.subject_class("QA", "Algebra") == "Q"
+    assert bulk_books.subject_class("PR", "English fiction") == ""
+    assert bulk_books.subject_class("V", "Sea stories; Fiction") == ""
+    assert bulk_books.subject_class("", "") == ""
+    assert bulk_books.subject_class("PE; QA", "Grammar") == ""
+
+
+def test_non_fiction_comes_first_taking_subjects_in_turn(monkeypatch):
+    monkeypatch.setattr(bulk_books, "BOOKS", ())
+    ids = [entry["id"] for entry in bulk_books.ordered_ids(parse_catalog(SUBJECT_CATALOG))]
+    # D, Q, T in turn, then the second Q book, then stories and unclassified books by number.
+    assert ids == [203, 202, 207, 204, 201, 205, 206]
+
+
+def test_fetch_and_build_record_each_book_subject(tmp_path, monkeypatch):
+    monkeypatch.setattr(bulk_books, "BOOKS", ())
+    pages = {202: page("Chemistry Basics", words("c")), 201: page("A Novel", words("n"))}
+
+    def fake_fetch(url):
+        for book_id, body in pages.items():
+            if f"/{book_id}/" in url:
+                return body
+        raise urllib.error.HTTPError(url, 404, "missing", None, None)
+
+    result = fetch_books(tmp_path, target_chars=10**9, fetch=fake_fetch, delay=0,
+                         catalog_text=SUBJECT_CATALOG.replace("203,", "903,").replace("204,", "904,")
+                         .replace("207,", "907,").replace("205,", "905,").replace("206,", "906,"))
+    assert set(result["subjects"]) == {"science and maths", "stories and other books"}
+    report = build_books(tmp_path, tmp_path / "books.txt")
+    assert {source["id"]: source["subject"] for source in report["sources"]} == {202: "science and maths", 201: ""}

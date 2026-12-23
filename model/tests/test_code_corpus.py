@@ -109,3 +109,13 @@ def test_repo_list_is_unique_and_only_owners_own_skip_license_checks():
     names = [repo.full_name.lower() for repo in REPOS]
     assert len(names) == len(set(names))
     assert [repo.full_name for repo in REPOS if repo.owners_own] == ["guts-bolts/guts-bolts"]
+
+
+def test_3d_set_is_unique_licensed_and_separate_from_the_code_set():
+    from stratagem_model.code_corpus import REPO_SETS, REPOS_3D
+    names = [repo.full_name.lower() for repo in REPOS_3D]
+    assert len(names) == len(set(names))
+    assert not any(repo.owners_own for repo in REPOS_3D)
+    assert not set(names) & {repo.full_name.lower() for repo in REPOS}
+    assert REPO_SETS["3d"] is REPOS_3D
+    assert all(".md" in repo.extensions for repo in REPOS_3D)

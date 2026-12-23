@@ -12,6 +12,11 @@ falling back to the main site only when a mirror lacks a book. Every book:
 - is skipped if it repeats a book already kept, either the same title and
   author (another edition) or the same text at three sample points.
 
+After the hand-picked books, non-fiction comes first: science, history,
+maths, technology, philosophy, how-to and reference books, taken in turn
+from each Library of Congress subject class so no one subject crowds out the
+rest. Novels, poetry and plays follow.
+
 Downloads are cached one file per book, so an interrupted run picks up where
 it stopped. Uses only the Python standard library, so it runs as a script.
 """
@@ -43,6 +48,16 @@ MAIN_SITE = "https://www.gutenberg.org/cache/epub/{id}/pg{id}.txt"
 USER_AGENT = "Mozilla/5.0 (compatible; stratagem-corpus-fetcher/0.3)"
 MIN_BOOK_CHARS = 20_000
 _LANGUAGE = re.compile(r"^Language:\s*(.+)$", re.M)
+# Library of Congress class letters, as Project Gutenberg's catalog lists them.
+SUBJECT_CLASSES = {
+    "A": "general works and reference", "B": "philosophy, psychology and religion",
+    "C": "history: auxiliary sciences", "D": "world history", "E": "history of the Americas",
+    "F": "history of the Americas", "G": "geography and anthropology", "H": "social sciences",
+    "J": "political science", "K": "law", "L": "education", "M": "music", "N": "fine arts",
+    "Q": "science and maths", "R": "medicine", "S": "agriculture", "T": "technology and how-to",
+    "U": "military science", "V": "naval science", "Z": "libraries and bibliography",
+}
+_STORY_SUBJECTS = re.compile(r"\b(fiction|poetry|poems|drama|plays|juvenile|fairy tales|short stories)\b", re.I)
 _COPYRIGHTED = re.compile(r"\bcopyrighted project gutenberg\b|\bthis is a copyrighted\b", re.I)
 
 
@@ -83,18 +98,38 @@ def parse_catalog(text: str) -> list[dict]:
         except (KeyError, ValueError):
             continue
         rows.append({"id": book_id, "title": (row.get("Title") or "").strip(),
-                     "author": (row.get("Authors") or "").strip()})
+                     "author": (row.get("Authors") or "").strip(),
+                     "subject": subject_class(row.get("LoCC") or "", row.get("Subjects") or "")})
     return rows
 
 
+def subject_class(locc: str, subjects: str) -> str:
+    """The non-fiction class letter of a catalog entry, or "" for stories and unclassified books."""
+    if _STORY_SUBJECTS.search(subjects):
+        return ""
+    letters = [code.strip()[:1].upper() for code in locc.split(";") if code.strip()]
+    if not letters or any(letter == "P" for letter in letters):
+        return ""
+    return letters[0] if letters[0] in SUBJECT_CLASSES else ""
+
+
 def ordered_ids(catalog: list[dict]) -> list[dict]:
-    """The hand-picked books first, then the rest of the catalog by number."""
+    """The hand-picked books, then non-fiction one subject at a time in turn, then the rest by number."""
     by_id = {entry["id"]: entry for entry in catalog}
-    first = [by_id.get(book.gutenberg_id, {"id": book.gutenberg_id, "title": book.title, "author": book.author})
+    first = [by_id.get(book.gutenberg_id, {"id": book.gutenberg_id, "title": book.title, "author": book.author,
+                                           "subject": ""})
              for book in BOOKS]
     chosen = {book.gutenberg_id for book in BOOKS}
     rest = sorted((entry for entry in catalog if entry["id"] not in chosen), key=lambda entry: entry["id"])
-    return first + rest
+    queues: dict[str, list[dict]] = {}
+    for entry in rest:
+        if entry.get("subject"):
+            queues.setdefault(entry["subject"], []).append(entry)
+    nonfiction: list[dict] = []
+    for depth in range(max((len(queue) for queue in queues.values()), default=0)):
+        nonfiction.extend(queues[letter][depth] for letter in sorted(queues) if depth < len(queues[letter]))
+    stories = [entry for entry in rest if not entry.get("subject")]
+    return first + nonfiction + stories
 
 
 def edition_key(title: str, author: str) -> str:
@@ -214,7 +249,8 @@ def fetch_books(cache_dir: Path, *, target_chars: int, max_minutes: float | None
         if book_id in cache.entries:
             continue
         key = edition_key(entry["title"], entry["author"])
-        base = {"id": book_id, "title": entry["title"], "author": entry["author"], "order": order[book_id]}
+        base = {"id": book_id, "title": entry["title"], "author": entry["author"], "order": order[book_id],
+                "subject": entry.get("subject", "")}
         if key in editions:
             cache.record({**base, "status": "skipped", "reason": "another edition already kept"})
             continue
@@ -253,7 +289,19 @@ def fetch_books(cache_dir: Path, *, target_chars: int, max_minutes: float | None
     else:
         stopped = "catalog exhausted"
     kept = cache.kept()
-    return {"books": len(kept), "characters": sum(e["characters"] for e in kept), "stopped": stopped}
+    return {"books": len(kept), "characters": sum(e["characters"] for e in kept), "stopped": stopped,
+            "subjects": subject_totals(kept, plan)}
+
+
+def subject_totals(kept: list[dict], plan: list[dict] | None = None) -> dict:
+    """Characters kept per subject, in millions; books cached before subjects were recorded are looked up."""
+    lookup = {entry["id"]: entry.get("subject", "") for entry in plan or []}
+    totals: dict[str, float] = {}
+    for entry in kept:
+        letter = entry.get("subject") or lookup.get(entry["id"], "")
+        name = SUBJECT_CLASSES.get(letter, "stories and other books")
+        totals[name] = totals.get(name, 0) + entry["characters"]
+    return {name: round(chars / 1e6, 1) for name, chars in sorted(totals.items(), key=lambda item: -item[1])}
 
 
 def build_books(cache_dir: Path, output: Path) -> dict:
@@ -271,7 +319,11 @@ def build_books(cache_dir: Path, output: Path) -> dict:
             stream.write((cache.books / f"{entry['id']}.txt").read_text(encoding="utf-8").strip())
         stream.write("\n")
     os.replace(temporary, output)
-    sources = [{key: entry[key] for key in ("id", "title", "author", "source", "license", "characters", "sha256")}
+    catalog_path = cache_dir / "pg_catalog.csv"
+    lookup = ({entry["id"]: entry["subject"] for entry in parse_catalog(catalog_path.read_text(encoding="utf-8"))}
+              if catalog_path.exists() else {})
+    sources = [{**{key: entry[key] for key in ("id", "title", "author", "source", "license", "characters", "sha256")},
+                "subject": SUBJECT_CLASSES.get(entry.get("subject") or lookup.get(entry["id"], ""), "")}
                for entry in kept]
     report = {"format_version": 1, "output": str(output), "books": len(kept), "bytes": output.stat().st_size,
               "sha256": _file_sha256(output), "sources": sources}

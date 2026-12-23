@@ -140,7 +140,15 @@ mirrors (as its robot policy asks for bulk downloads), and for each book:
 - skips another edition of a book already kept (same title and author) and
   any book whose text matches one already kept at three sample points.
 
-The books above come first. Downloads are cached in
+The books above come first. Next comes non-fiction: science, maths, history,
+technology and how-to, philosophy, law, medicine, music, art and reference
+books, using the Library of Congress class in Project Gutenberg's catalog.
+Subjects take turns, so no one subject crowds out the rest. Novels, poetry
+and plays come after that. Each book's subject is recorded in
+`books.txt.sources.json`. These books are old (mostly before 1930), so their
+science and history can be out of date.
+
+Downloads are cached in
 `StratagemTraining\gutenberg-cache`, one file per book, so a second run
 continues where the first stopped (each run downloads for up to 5 hours).
 `books.txt.sources.json` lists every book, its source address and license.
