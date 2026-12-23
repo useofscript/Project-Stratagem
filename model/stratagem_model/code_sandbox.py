@@ -10,6 +10,7 @@ import json
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import uuid
 from dataclasses import asdict, dataclass
@@ -72,6 +73,14 @@ def _stop_container(docker: str, name: str) -> None:
             pass
 
 
+def _drain_limited(stream, destination: bytearray) -> None:
+    """Drain a pipe fully while retaining only a bounded tail in memory."""
+    while chunk := stream.read(4096):
+        destination.extend(chunk)
+        if len(destination) > MAX_OUTPUT_CHARS:
+            del destination[:-MAX_OUTPUT_CHARS]
+
+
 def run_code(
     language: str,
     source: str,
@@ -114,42 +123,38 @@ def run_code(
         command = _container_command(language, workspace, name)
         command[command.index("docker")] = docker
         try:
-            completed = subprocess.run(
-                command,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=timeout_seconds,
-                check=False,
-            )
+            process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            stdout_buffer = bytearray()
+            stderr_buffer = bytearray()
+            stdout_thread = threading.Thread(target=_drain_limited, args=(process.stdout, stdout_buffer), daemon=True)
+            stderr_thread = threading.Thread(target=_drain_limited, args=(process.stderr, stderr_buffer), daemon=True)
+            stdout_thread.start()
+            stderr_thread.start()
+            timed_out = False
+            try:
+                exit_code = process.wait(timeout=timeout_seconds)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                _stop_container(docker, name)
+                process.kill()
+                exit_code = process.wait(timeout=5)
+            stdout_thread.join(timeout=5)
+            stderr_thread.join(timeout=5)
+            stdout = bytes(stdout_buffer).decode("utf-8", "replace")
+            stderr = bytes(stderr_buffer).decode("utf-8", "replace")
+            if timed_out:
+                error = f"Execution exceeded the {timeout_seconds}-second timeout."
+            else:
+                error = None if exit_code == 0 else "Submission or tests failed."
             return CodeRun(
                 language=language,
-                passed=completed.returncode == 0,
-                exit_code=completed.returncode,
-                timed_out=False,
+                passed=(exit_code == 0 and not timed_out),
+                exit_code=None if timed_out else exit_code,
+                timed_out=timed_out,
                 elapsed_seconds=time.perf_counter() - started,
-                stdout=completed.stdout[-MAX_OUTPUT_CHARS:],
-                stderr=completed.stderr[-MAX_OUTPUT_CHARS:],
-                error=None if completed.returncode == 0 else "Submission or tests failed.",
-            )
-        except subprocess.TimeoutExpired as exc:
-            _stop_container(docker, name)
-            stdout = exc.stdout or ""
-            stderr = exc.stderr or ""
-            if isinstance(stdout, bytes):
-                stdout = stdout.decode("utf-8", "replace")
-            if isinstance(stderr, bytes):
-                stderr = stderr.decode("utf-8", "replace")
-            return CodeRun(
-                language=language,
-                passed=False,
-                exit_code=None,
-                timed_out=True,
-                elapsed_seconds=time.perf_counter() - started,
-                stdout=stdout[-MAX_OUTPUT_CHARS:],
-                stderr=stderr[-MAX_OUTPUT_CHARS:],
-                error=f"Execution exceeded the {timeout_seconds}-second timeout.",
+                stdout=stdout,
+                stderr=stderr,
+                error=error,
             )
         except OSError as exc:
             return CodeRun(language, False, None, False, time.perf_counter() - started,
