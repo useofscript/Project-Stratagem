@@ -43,6 +43,21 @@ if ($validationCorpus) { Write-Host "Validation corpus: $validationCorpus" } els
 Write-Host "Checkpoint: $checkpoint"
 Write-Host "Steps this session: up to $steps, for at most $minutes minutes"
 
+# Windows PowerShell 5.1 drops the double quotes inside an argument it passes
+# to a program, so a Python snippet given with "python -c" arrives broken
+# (for example "cuda_available" turns into a bare name). Run each snippet from
+# a temporary .py file instead.
+function Invoke-PythonSnippet {
+    param([string]$Code, [string[]]$Arguments = @())
+    $snippet = Join-Path ([IO.Path]::GetTempPath()) ("stratagem-" + [guid]::NewGuid().ToString("N") + ".py")
+    [IO.File]::WriteAllText($snippet, $Code, (New-Object System.Text.UTF8Encoding($false)))
+    try {
+        & $python $snippet @($Arguments | Where-Object { $_ })
+    } finally {
+        Remove-Item -LiteralPath $snippet -Force -ErrorAction SilentlyContinue
+    }
+}
+
 Push-Location $modelDir
 try {
     & $python -m pip install -e .
@@ -61,7 +76,7 @@ print(json.dumps({
     "cuda_version": torch.version.cuda
 }))
 '@
-    $deviceJson = & $python -c $deviceProbe
+    $deviceJson = Invoke-PythonSnippet -Code $deviceProbe
     if ($LASTEXITCODE -ne 0 -or -not $deviceJson) { throw "Could not inspect the PyTorch/CUDA runtime." }
     try { $deviceInfo = $deviceJson | ConvertFrom-Json } catch { throw "PyTorch device probe returned invalid JSON: $deviceJson" }
     Write-Host "PyTorch: $($deviceInfo.torch_version); CUDA runtime: $($deviceInfo.cuda_version)"
@@ -77,15 +92,14 @@ print(json.dumps({
         "--out", $checkpoint,
         "--steps", "$steps",
         "--checkpoint-every", "500",
-        "--max-minutes", "$minutes",
-        "--context", "512",
-        "--width", "640",
-        "--heads", "10",
-        "--layers", "12",
-        "--batch-size", "16",
-        "--grad-accum", "2",
-        "--warmup-steps", "1000"
+        "--max-minutes", "$minutes"
     )
+    if ($env:STRATAGEM_TINY_MODEL -eq "1") {
+        # Only for the CI check of this script on a CPU-only Windows machine.
+        $trainArgs += @("--context", "32", "--width", "32", "--heads", "2", "--layers", "1", "--batch-size", "2", "--grad-accum", "1", "--warmup-steps", "2")
+    } else {
+        $trainArgs += @("--context", "512", "--width", "640", "--heads", "10", "--layers", "12", "--batch-size", "16", "--grad-accum", "2", "--warmup-steps", "1000")
+    }
     if ($validationCorpus) { $trainArgs += @("--validation-data", $validationCorpus) }
 
     $statePath = Join-Path $checkpoint "training_state.pt"
@@ -113,7 +127,7 @@ print(json.dumps({
     "step": int(state.get("step", -1))
 }))
 '@
-        $checkpointJson = & $python -c $checkpointProbe $statePath $corpus $validationCorpus
+        $checkpointJson = Invoke-PythonSnippet -Code $checkpointProbe -Arguments @($statePath, $corpus, $validationCorpus)
         if ($LASTEXITCODE -ne 0 -or -not $checkpointJson) { throw "Could not inspect the existing checkpoint '$statePath'." }
         try { $checkpointInfo = $checkpointJson | ConvertFrom-Json } catch { throw "Checkpoint inspection returned invalid JSON: $checkpointJson" }
         if (-not $checkpointInfo.saved_corpus_sha256 -or [int]$checkpointInfo.step -lt 0) {
@@ -145,7 +159,7 @@ print(json.dumps({
         throw "Training exited successfully but did not produce both training_state.pt and model.pt."
     }
 
-    $finalJson = & $python -c $checkpointProbe $statePath $corpus $validationCorpus
+    $finalJson = Invoke-PythonSnippet -Code $checkpointProbe -Arguments @($statePath, $corpus, $validationCorpus)
     if ($LASTEXITCODE -ne 0 -or -not $finalJson) { throw "Could not verify the checkpoint after training." }
     try { $finalInfo = $finalJson | ConvertFrom-Json } catch { throw "Final checkpoint verification returned invalid JSON: $finalJson" }
     if ($finalInfo.saved_corpus_sha256 -ne $finalInfo.corpus_sha256) {
