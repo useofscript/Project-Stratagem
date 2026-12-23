@@ -43,7 +43,7 @@ jobs:
       - name: Checkout trusted training code
         uses: actions/checkout@v4
       - name: Run resumable training session
-        shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"
+        shell: powershell
         run: ./scripts/train-session.ps1
       - name: Upload training diagnostics
         if: always()
