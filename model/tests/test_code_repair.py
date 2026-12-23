@@ -1,10 +1,32 @@
 import json
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 import stratagem_model.code_repair as repair
+
+
+class ByteTokenizer:
+    bos_id = 1
+    eos_id = 2
+
+    def encode(self, text):
+        return list(text.encode("utf-8"))
+
+
+def test_messages_with_feedback_preserves_task_and_fits_context():
+    tokenizer = ByteTokenizer()
+    prompt = "Implement a function that adds two integers."
+    messages = repair._messages_with_feedback(prompt, "diagnostic " * 100, tokenizer, 512)
+    assert messages[0]["role"] == "system"
+    assert prompt in messages[1]["content"]
+    assert len(repair.encode_chat_prompt(messages, tokenizer)) <= 512
+    assert "diagnostic" in messages[1]["content"]
+
+
+def test_messages_with_feedback_rejects_prompt_larger_than_context():
+    with pytest.raises(ValueError, match="exceeds the model context"):
+        repair._messages_with_feedback("x" * 1000, "", ByteTokenizer(), 512)
 
 
 def test_extracts_single_complete_code_fence():
@@ -50,6 +72,9 @@ def test_repair_loop_retries_with_feedback_and_stops_on_success(monkeypatch):
         return next(responses), 12, 8
 
     monkeypatch.setattr(repair, "generate_completion", fake_generate)
+    monkeypatch.setattr(repair, "_messages_with_feedback", lambda prompt, feedback, tokenizer, context: [
+        {"role": "system", "content": "system"}, {"role": "user", "content": prompt + feedback}
+    ])
     monkeypatch.setattr(repair, "run_code", lambda *args, **kwargs: next(results))
     task = {"id": "add", "language": "python", "prompt": "Write add", "tests": "assert add(1, 2) == 3"}
     report = repair.run_repair_task(object(), object(), task, max_attempts=4)
@@ -66,6 +91,11 @@ def test_repair_loop_honors_attempt_limit(monkeypatch):
     monkeypatch.setattr(
         repair, "generate_completion",
         lambda *args, **kwargs: ("pass", 1, 1),
+    )
+    monkeypatch.setattr(
+        repair, "_messages_with_feedback", lambda prompt, feedback, tokenizer, context: [
+            {"role": "system", "content": "system"}, {"role": "user", "content": prompt + feedback}
+        ],
     )
     monkeypatch.setattr(
         repair, "run_code",
@@ -90,7 +120,6 @@ def test_repair_loop_rejects_unbounded_attempt_counts(attempts):
         repair.run_repair_task(object(), object(), task, max_attempts=attempts)
 
 
-
 def test_empty_candidate_is_recorded_as_failure_and_retried(monkeypatch):
     responses = iter(["", "print('recovered')"])
     calls = []
@@ -108,6 +137,9 @@ def test_empty_candidate_is_recorded_as_failure_and_retried(monkeypatch):
         )
 
     monkeypatch.setattr(repair, "generate_completion", fake_generate)
+    monkeypatch.setattr(repair, "_messages_with_feedback", lambda prompt, feedback, tokenizer, context: [
+        {"role": "system", "content": "system"}, {"role": "user", "content": prompt + feedback}
+    ])
     monkeypatch.setattr(repair, "run_code", fake_run)
     task = {"id": "recover", "language": "python", "prompt": "Print recovered", "tests": ""}
     report = repair.run_repair_task(object(), object(), task, max_attempts=2)
