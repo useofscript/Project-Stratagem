@@ -43,7 +43,8 @@ jobs:
       - name: Checkout trusted training code
         uses: actions/checkout@v4
       - name: Run resumable training session
-        shell: powershell
+        # Windows blocks scripts by default; allow them for this process only.
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"
         run: ./scripts/train-session.ps1
       - name: Upload training diagnostics
         if: always()
@@ -64,6 +65,12 @@ jobs:
           DISPATCH_URL: ${{ github.api_url }}/repos/${{ github.repository }}/actions/workflows/stratagem-local-training.yml/dispatches
           DISPATCH_REF: ${{ github.event.repository.default_branch }}
         run: |
+          # Only chain after a session that verifiably trained, so a broken
+          # setup can't start sessions back to back without training.
+          $summaryPath = Join-Path $env:GITHUB_WORKSPACE "training-session-summary.json"
+          if (-not (Test-Path -LiteralPath $summaryPath)) { Write-Host "No session summary; not starting another session."; exit 0 }
+          $summary = Get-Content -LiteralPath $summaryPath -Raw | ConvertFrom-Json
+          if ($summary.status -ne "success" -or [int]$summary.steps_completed -lt 1) { Write-Host "The session did not train; not starting another session."; exit 0 }
           $body = @{ ref = $env:DISPATCH_REF } | ConvertTo-Json
           $headers = @{ Authorization = "Bearer $env:GITHUB_TOKEN"; Accept = "application/vnd.github+json" }
           Invoke-RestMethod -Method Post -Uri $env:DISPATCH_URL -Headers $headers -Body $body -ContentType "application/json"
