@@ -2,7 +2,7 @@ import torch
 import pytest
 
 from stratagem_model import ModelConfig, StratagemLM
-from stratagem_model.train import load_checkpoint, save_checkpoint
+from stratagem_model.train import cpu_rng_states, load_checkpoint, save_checkpoint
 from stratagem_model.tokenizer import ByteTokenizer
 
 
@@ -36,3 +36,15 @@ def test_training_checkpoint_rejects_changed_corpus(tmp_path):
     save_checkpoint(tmp_path, model, optimizer, config, ByteTokenizer(), 5, "original")
     with pytest.raises(ValueError, match="corpus changed"):
         load_checkpoint(tmp_path, model, optimizer, config, "different", torch.device("cpu"))
+
+
+def test_cpu_rng_states_returns_cpu_byte_tensors():
+    # torch.load(map_location="cuda") puts saved CUDA RNG states on the GPU, and
+    # torch.cuda.set_rng_state_all then rejects them. The helper must always
+    # hand back CPU uint8 tensors with the same bytes.
+    saved = [torch.get_rng_state(), torch.arange(16, dtype=torch.uint8)]
+    restored = cpu_rng_states([state.clone() for state in saved])
+    for before, after in zip(saved, restored):
+        assert after.device.type == "cpu"
+        assert after.dtype == torch.uint8
+        assert torch.equal(before, after)
