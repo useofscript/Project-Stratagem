@@ -106,7 +106,7 @@ def test_evaluate_checkpoint_reports_fingerprints_and_category_summary(tmp_path,
             "category": "reasoning",
             "prompt": "What is 2 + 2?",
             "expected_exact": "4",
-        }) + "\\n",
+        }) + "\n",
         encoding="utf-8",
     )
 
