@@ -6,13 +6,15 @@ on:
       steps:
         description: Training steps for this session
         required: false
-        default: "10000"
+        default: "30000"
         type: string
   schedule:
     - cron: "*/30 * * * *"
 
 permissions:
   contents: read
+  # Only used to start the next session when continuous training is on.
+  actions: write
 
 concurrency:
   group: stratagem-local-training
@@ -24,13 +26,17 @@ jobs:
     # It intentionally uses bounded sessions so Actions can recover cleanly.
     # Scheduled runs stay off until the repository variable
     # STRATAGEM_SCHEDULED_TRAINING is set to "true". Manual runs always work.
+    # While that variable is "true", each successful session starts the next
+    # one, because GitHub often runs "*/30" schedules only every few hours.
+    # The schedule stays as a backup that restarts the chain after a failure.
+    # Delete the variable to stop after the current session.
     if: github.event_name != 'schedule' || vars.STRATAGEM_SCHEDULED_TRAINING == 'true'
     runs-on: [self-hosted, windows, x64]
     timeout-minutes: 25
     env:
-      # About 15 steps a second on an RTX 5070 with the current small model,
-      # so 10000 steps is roughly 12 minutes, well inside the 25 minute limit.
-      STRATAGEM_SESSION_STEPS: ${{ inputs.steps || '10000' }}
+      # About 37 steps a second on an RTX 5070 with the current small model,
+      # so 30000 steps is roughly 14 minutes, inside the 25 minute limit.
+      STRATAGEM_SESSION_STEPS: ${{ inputs.steps || '30000' }}
       PYTHONUNBUFFERED: "1"
     steps:
       - name: Checkout trusted training code
@@ -38,3 +44,15 @@ jobs:
       - name: Run resumable training session
         shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"
         run: ./scripts/train-session.ps1
+      - name: Start the next session
+        if: success() && vars.STRATAGEM_SCHEDULED_TRAINING == 'true'
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          DISPATCH_URL: ${{ github.api_url }}/repos/${{ github.repository }}/actions/workflows/stratagem-local-training.yml/dispatches
+          DISPATCH_REF: ${{ github.event.repository.default_branch }}
+        run: |
+          $body = @{ ref = $env:DISPATCH_REF } | ConvertTo-Json
+          $headers = @{ Authorization = "Bearer $env:GITHUB_TOKEN"; Accept = "application/vnd.github+json" }
+          Invoke-RestMethod -Method Post -Uri $env:DISPATCH_URL -Headers $headers -Body $body -ContentType "application/json"
+          Write-Host "Started the next training session."

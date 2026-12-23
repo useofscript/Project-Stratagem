@@ -96,7 +96,7 @@ The check installs nothing and does not train. Fix anything marked
 ## 7. Try one manual training session
 
 Go to **Actions > Stratagem local training sessions > Run workflow**. A session runs
-10000 steps by default (about 12 minutes on an RTX 5070) and stops after 25
+30000 steps by default (about 14 minutes on an RTX 5070) and stops after 25
 minutes at most.
 Checkpoints are saved under the training folder, and the next session
 resumes from them.
@@ -109,8 +109,14 @@ Scheduled sessions every 30 minutes are **off** until you turn them on:
 2. Click **New repository variable**.
 3. Name: `STRATAGEM_SCHEDULED_TRAINING`, value: `true`.
 
-To turn it off again, delete the variable or set it to anything else. Your PC
-has to stay awake and online for scheduled sessions to run.
+While the variable is `true`, each finished session starts the next one right
+away, so training runs back to back. GitHub often runs the 30-minute schedule
+only every few hours, so the schedule is just a backup that restarts training
+after a failed session.
+
+To turn it off again, delete the variable or set it to anything else; the
+current session finishes and no new one starts. Your PC has to stay awake and
+online, with the runner running, for sessions to run.
 
 ## Safety
 
