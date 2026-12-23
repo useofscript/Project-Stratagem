@@ -461,7 +461,8 @@ Run the evaluator against a saved checkpoint:
 stratagem-evaluate --checkpoint .\\checkpoints\\stratagem-sft --dataset .\\evaluations\\v1.jsonl --device auto --max-tokens 128 --output .\\evaluation-report.json
 ```
 
-The report includes the checkpoint and dataset SHA-256 hashes, deterministic
+The report includes separate SHA-256 fingerprints for model weights, model
+configuration, tokenizer, and dataset, plus deterministic
 greedy-decoding settings, per-task outputs, aggregate and per-category pass
 rates, token counts, and runtime environment. Compare reports only when the
 dataset hash and decoding settings match. Use held-out, reviewed task sets and
