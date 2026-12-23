@@ -39,7 +39,7 @@ def test_load_tasks_rejects_invalid_records(tmp_path, record, message):
 
 def test_load_tasks_rejects_duplicate_ids(tmp_path):
     path = tmp_path / "duplicate.jsonl"
-    row = {"id": "same", "category": "writing", "prompt": "Write something"}
+    row = {"id": "same", "category": "writing", "prompt": "Write something", "expected_contains": ["something"]}
     path.write_text(json.dumps(row) + "\n" + json.dumps(row) + "\n", encoding="utf-8")
     with pytest.raises(ValueError, match="duplicate task id"):
         load_tasks(path)
