@@ -6,7 +6,7 @@ on:
       steps:
         description: Training steps for this session
         required: false
-        default: "500"
+        default: "10000"
         type: string
   schedule:
     - cron: "*/30 * * * *"
@@ -28,7 +28,10 @@ jobs:
     runs-on: [self-hosted, windows, x64]
     timeout-minutes: 25
     env:
-      STRATAGEM_SESSION_STEPS: ${{ inputs.steps || '500' }}
+      # About 15 steps a second on an RTX 5070 with the current small model,
+      # so 10000 steps is roughly 12 minutes, well inside the 25 minute limit.
+      STRATAGEM_SESSION_STEPS: ${{ inputs.steps || '10000' }}
+      PYTHONUNBUFFERED: "1"
     steps:
       - name: Checkout trusted training code
         uses: actions/checkout@v4

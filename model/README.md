@@ -87,7 +87,7 @@ Actions > Stratagem local training sessions > Run workflow.
 By default, the script expects:
 - Corpus: `%USERPROFILE%\StratagemTraining\corpus.txt`
 - Checkpoints: `%USERPROFILE%\StratagemTraining\checkpoints\stratagem-base`
-- Session length: 500 optimizer steps
+- Session length: 10000 optimizer steps (about 12 minutes on an RTX 5070)
 
 Override these with runner-account environment variables:
 - `STRATAGEM_CORPUS_PATH`: absolute path to the UTF-8 corpus.
