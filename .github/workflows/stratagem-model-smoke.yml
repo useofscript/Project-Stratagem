@@ -38,6 +38,44 @@ jobs:
             exit 1
           }
           Write-Host "Training wrapper parses successfully in Windows PowerShell."
+
+  powershell-wrapper-run:
+    # Runs scripts/train-session.ps1 for real on Windows PowerShell 5.1, with
+    # the same shell line as the training workflow, a tiny model on the CPU,
+    # then again to exercise resume and the checkpoint checks.
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      STRATAGEM_ALLOW_CPU: "1"
+      STRATAGEM_TINY_MODEL: "1"
+      STRATAGEM_SESSION_STEPS: "3"
+      STRATAGEM_SESSION_MINUTES: "5"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install CPU PyTorch
+        run: python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - name: Make a small corpus
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP "StratagemTraining"
+          New-Item -ItemType Directory -Force -Path $root | Out-Null
+          $text = ("Stratagem trains its own weights. local x = 1`n" * 200)
+          [IO.File]::WriteAllText((Join-Path $root "corpus.txt"), $text)
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "STRATAGEM_TRAINING_DIR=$root`n")
+      - name: First session
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"
+        run: ./scripts/train-session.ps1
+      - name: Resumed session
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"
+        run: |
+          ./scripts/train-session.ps1
+          $summary = Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE "training-session-summary.json") -Raw | ConvertFrom-Json
+          if ($summary.status -ne "success" -or [int]$summary.previous_global_step -lt 1) { throw "The second session did not resume." }
+          Write-Host "Resumed from step $($summary.previous_global_step) to $($summary.global_step)."
   cpu-training-smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 15

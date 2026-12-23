@@ -43,6 +43,35 @@ if ($validationCorpus) { Write-Host "Validation corpus: $validationCorpus" } els
 Write-Host "Checkpoint: $checkpoint"
 Write-Host "Steps this session: up to $steps, for at most $minutes minutes"
 
+# Windows PowerShell 5.1 drops the double quotes inside an argument it passes
+# to a program, so a Python snippet given with "python -c" arrives broken
+# (for example "cuda_available" turns into a bare name). Run each snippet from
+# a temporary .py file instead.
+function Invoke-PythonSnippet {
+    param([string]$Code, [string[]]$Arguments = @())
+    $id = [guid]::NewGuid().ToString("N")
+    $snippet = Join-Path ([IO.Path]::GetTempPath()) "stratagem-$id.py"
+    $outFile = Join-Path ([IO.Path]::GetTempPath()) "stratagem-$id.out"
+    $errFile = Join-Path ([IO.Path]::GetTempPath()) "stratagem-$id.err"
+    [IO.File]::WriteAllText($snippet, $Code, (New-Object System.Text.UTF8Encoding($false)))
+    $argumentList = @('"' + $snippet + '"') + @($Arguments | Where-Object { $_ } | ForEach-Object { '"' + $_ + '"' })
+    try {
+        # Start-Process keeps Python's stderr out of PowerShell's error stream
+        # and returns the real exit code.
+        $process = Start-Process -FilePath $python -ArgumentList $argumentList -NoNewWindow -Wait -PassThru `
+            -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+        $global:LASTEXITCODE = $process.ExitCode
+        $empty = -not (Test-Path -LiteralPath $outFile) -or (Get-Item -LiteralPath $outFile).Length -eq 0
+        if ($process.ExitCode -ne 0 -or $empty) {
+            Write-Host "Python check failed (exit code $($process.ExitCode)):"
+            Get-Content -LiteralPath $errFile | ForEach-Object { Write-Host "  $_" }
+        }
+        Get-Content -LiteralPath $outFile
+    } finally {
+        Remove-Item -LiteralPath $snippet, $outFile, $errFile -Force -ErrorAction SilentlyContinue
+    }
+}
+
 Push-Location $modelDir
 try {
     & $python -m pip install -e .
@@ -61,7 +90,7 @@ print(json.dumps({
     "cuda_version": torch.version.cuda
 }))
 '@
-    $deviceJson = & $python -c $deviceProbe
+    $deviceJson = Invoke-PythonSnippet -Code $deviceProbe
     if ($LASTEXITCODE -ne 0 -or -not $deviceJson) { throw "Could not inspect the PyTorch/CUDA runtime." }
     try { $deviceInfo = $deviceJson | ConvertFrom-Json } catch { throw "PyTorch device probe returned invalid JSON: $deviceJson" }
     Write-Host "PyTorch: $($deviceInfo.torch_version); CUDA runtime: $($deviceInfo.cuda_version)"
@@ -77,24 +106,19 @@ print(json.dumps({
         "--out", $checkpoint,
         "--steps", "$steps",
         "--checkpoint-every", "500",
-        "--max-minutes", "$minutes",
-        "--context", "512",
-        "--width", "640",
-        "--heads", "10",
-        "--layers", "12",
-        "--batch-size", "16",
-        "--grad-accum", "2",
-        "--warmup-steps", "1000"
+        "--max-minutes", "$minutes"
     )
+    if ($env:STRATAGEM_TINY_MODEL -eq "1") {
+        # Only for the CI check of this script on a CPU-only Windows machine.
+        $trainArgs += @("--context", "32", "--width", "32", "--heads", "2", "--layers", "1", "--batch-size", "2", "--grad-accum", "1", "--warmup-steps", "2")
+    } else {
+        $trainArgs += @("--context", "512", "--width", "640", "--heads", "10", "--layers", "12", "--batch-size", "16", "--grad-accum", "2", "--warmup-steps", "1000")
+    }
     if ($validationCorpus) { $trainArgs += @("--validation-data", $validationCorpus) }
 
-    $statePath = Join-Path $checkpoint "training_state.pt"
-    $initialStep = 0
-    if (Test-Path -LiteralPath $statePath -PathType Leaf) {
-        # Hash and inspect the checkpoint through Python, which is already a
-        # required runtime dependency. This avoids relying on optional
-        # PowerShell cmdlets such as Get-FileHash on a self-hosted runner.
-        $checkpointProbe = @'
+    # Used before training (to decide whether to resume) and after it (to
+    # verify the saved checkpoint), so define it for both paths.
+    $checkpointProbe = @'
 import hashlib, json, sys, torch
 state_path, corpus_path = sys.argv[1], sys.argv[2]
 validation_path = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] else None
@@ -113,7 +137,15 @@ print(json.dumps({
     "step": int(state.get("step", -1))
 }))
 '@
-        $checkpointJson = & $python -c $checkpointProbe $statePath $corpus $validationCorpus
+
+    $statePath = Join-Path $checkpoint "training_state.pt"
+    $initialStep = 0
+    if (Test-Path -LiteralPath $statePath -PathType Leaf) {
+        # Hash and inspect the checkpoint through Python, which is already a
+        # required runtime dependency. This avoids relying on optional
+        # PowerShell cmdlets such as Get-FileHash on a self-hosted runner.
+
+        $checkpointJson = Invoke-PythonSnippet -Code $checkpointProbe -Arguments @($statePath, $corpus, $validationCorpus)
         if ($LASTEXITCODE -ne 0 -or -not $checkpointJson) { throw "Could not inspect the existing checkpoint '$statePath'." }
         try { $checkpointInfo = $checkpointJson | ConvertFrom-Json } catch { throw "Checkpoint inspection returned invalid JSON: $checkpointJson" }
         if (-not $checkpointInfo.saved_corpus_sha256 -or [int]$checkpointInfo.step -lt 0) {
@@ -145,7 +177,7 @@ print(json.dumps({
         throw "Training exited successfully but did not produce both training_state.pt and model.pt."
     }
 
-    $finalJson = & $python -c $checkpointProbe $statePath $corpus $validationCorpus
+    $finalJson = Invoke-PythonSnippet -Code $checkpointProbe -Arguments @($statePath, $corpus, $validationCorpus)
     if ($LASTEXITCODE -ne 0 -or -not $finalJson) { throw "Could not verify the checkpoint after training." }
     try { $finalInfo = $finalJson | ConvertFrom-Json } catch { throw "Final checkpoint verification returned invalid JSON: $finalJson" }
     if ($finalInfo.saved_corpus_sha256 -ne $finalInfo.corpus_sha256) {
