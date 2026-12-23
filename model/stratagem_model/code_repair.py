@@ -16,7 +16,7 @@ from typing import Any
 import torch
 
 from .code_sandbox import CodeRun, run_code
-from .serve import generate_completion, load_model
+from .serve import encode_chat_prompt, generate_completion, load_model
 
 MAX_TASK_BYTES = 256 * 1024
 MAX_ATTEMPTS = 5
@@ -84,6 +84,38 @@ def _feedback(result: CodeRun) -> str:
     return "\n\n".join(parts)
 
 
+def _messages_with_feedback(prompt: str, feedback: str, tokenizer: Any, context_length: int) -> list[dict[str, str]]:
+    """Keep the original task in context and fit the newest diagnostics to the model window."""
+    system = (
+        "You are solving a programming task. Return a complete source file only. "
+        "Do not include explanations or Markdown fences. The source will be compiled "
+        "and tested in a restricted offline environment."
+    )
+    base = [{"role": "system", "content": system}, {"role": "user", "content": prompt}]
+    if len(encode_chat_prompt(base, tokenizer)) > context_length:
+        raise ValueError(
+            f"task prompt exceeds the model context window ({context_length} tokens); shorten the prompt"
+        )
+    if not feedback:
+        return base
+
+    low, high = 0, len(feedback)
+    best = base
+    while low <= high:
+        size = (low + high) // 2
+        candidate_feedback = feedback[-size:] if size else ""
+        candidate = [
+            {"role": "system", "content": system},
+            {"role": "user", "content": prompt + "\n\nPrevious attempt feedback:\n" + candidate_feedback},
+        ]
+        if len(encode_chat_prompt(candidate, tokenizer)) <= context_length:
+            best = candidate
+            low = size + 1
+        else:
+            high = size - 1
+    return best
+
+
 def run_repair_task(
     model: Any,
     tokenizer: Any,
@@ -102,14 +134,8 @@ def run_repair_task(
     if task.get("language") not in {"python", "rust"}:
         raise ValueError("language must be python or rust")
 
-    messages = [
-        {"role": "system", "content": (
-            "You are solving a programming task. Return a complete source file only. "
-            "Do not include explanations or Markdown fences. The source will be compiled "
-            "and tested in a restricted offline environment."
-        )},
-        {"role": "user", "content": task["prompt"]},
-    ]
+    context_length = getattr(getattr(model, "config", None), "context_length", 512)
+    messages = _messages_with_feedback(task["prompt"], "", tokenizer, context_length)
     attempts: list[dict[str, Any]] = []
     started = time.perf_counter()
     for number in range(1, max_attempts + 1):
@@ -123,8 +149,6 @@ def run_repair_task(
                 timeout_seconds=timeout_seconds,
             )
         except ValueError as exc:
-            # Empty model output or invalid generated source is a failed attempt,
-            # not a reason to abort the whole evaluation run.
             result = CodeRun(
                 language=task["language"], passed=False, exit_code=None,
                 timed_out=False, elapsed_seconds=0.0, stdout="", stderr="",
@@ -146,10 +170,9 @@ def run_repair_task(
         if result.passed:
             break
         if number < max_attempts:
-            messages.extend([
-                {"role": "assistant", "content": response},
-                {"role": "user", "content": _feedback(result)},
-            ])
+            messages = _messages_with_feedback(
+                task["prompt"], _feedback(result), tokenizer, context_length
+            )
     return {
         "id": task["id"],
         "language": task["language"],
