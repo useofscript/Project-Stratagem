@@ -117,10 +117,19 @@ def run_repair_task(
             model, tokenizer, messages, max_tokens=max_tokens, temperature=0
         )
         source = extract_source(response)
-        result = run_code(
-            task["language"], source, task.get("tests", ""),
-            timeout_seconds=timeout_seconds,
-        )
+        try:
+            result = run_code(
+                task["language"], source, task.get("tests", ""),
+                timeout_seconds=timeout_seconds,
+            )
+        except ValueError as exc:
+            # Empty model output or invalid generated source is a failed attempt,
+            # not a reason to abort the whole evaluation run.
+            result = CodeRun(
+                language=task["language"], passed=False, exit_code=None,
+                timed_out=False, elapsed_seconds=0.0, stdout="", stderr="",
+                error=str(exc),
+            )
         attempts.append({
             "attempt": number,
             "source_sha256": hashlib.sha256(source.encode("utf-8")).hexdigest(),
