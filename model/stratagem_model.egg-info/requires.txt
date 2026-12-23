@@ -1,7 +1,0 @@
-torch>=2.2
-
-[dev]
-pytest>=8
-
-[vision]
-pillow>=10
