@@ -55,8 +55,8 @@ def load_code_tasks(path: Path) -> tuple[list[dict[str, Any]], str]:
                 raise ValueError(f"line {line_number}: language must be python or rust")
             if not isinstance(prompt, str) or not prompt.strip():
                 raise ValueError(f"line {line_number}: prompt must be a non-empty string")
-            if not isinstance(tests, str):
-                raise ValueError(f"line {line_number}: tests must be a string")
+            if not isinstance(tests, str) or not tests.strip():
+                raise ValueError(f"line {line_number}: tests must be a non-empty string")
             if len(prompt.encode("utf-8")) + len(tests.encode("utf-8")) > 128 * 1024:
                 raise ValueError(f"line {line_number}: prompt and tests exceed 128 KiB")
             tasks.append({"id": task_id, "language": language, "prompt": prompt, "tests": tests})
@@ -134,6 +134,12 @@ def run_repair_task(
         raise ValueError("timeout_seconds must be between 1 and 60")
     if task.get("language") not in {"python", "rust"}:
         raise ValueError("language must be python or rust")
+    if not isinstance(task.get("prompt"), str) or not task["prompt"].strip():
+        raise ValueError("prompt must be a non-empty string")
+    if not isinstance(task.get("tests"), str) or not task["tests"].strip():
+        raise ValueError("tests must be a non-empty string")
+    if not isinstance(task.get("id"), str) or not task["id"].strip():
+        raise ValueError("id must be a non-empty string")
 
     context_length = getattr(getattr(model, "config", None), "context_length", 512)
     messages = _messages_with_feedback(task["prompt"], "", tokenizer, context_length)
@@ -146,7 +152,7 @@ def run_repair_task(
         source = extract_source(response)
         try:
             result = run_code(
-                task["language"], source, task.get("tests", ""),
+                task["language"], source, task["tests"],
                 timeout_seconds=timeout_seconds,
             )
         except ValueError as exc:
