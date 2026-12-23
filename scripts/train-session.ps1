@@ -155,6 +155,15 @@ print(json.dumps({
             }
         }
     }
+    if (-not $lastMetric) {
+        throw "Training advanced the checkpoint but emitted no parseable loss/learning-rate/gradient metrics. The run is not considered verified."
+    }
+    if ($lastMetric.global_step -ne $finalStep) {
+        throw "The final training metric step ($($lastMetric.global_step)) does not match the saved checkpoint step ($finalStep)."
+    }
+    if (-not [double]::IsFinite($lastMetric.loss) -or -not [double]::IsFinite($lastMetric.gradient_norm) -or $lastMetric.loss -lt 0 -or $lastMetric.gradient_norm -lt 0) {
+        throw "Training emitted invalid loss or gradient-norm metrics."
+    }
 
     $artifactLogPath = if ($env:GITHUB_WORKSPACE) { Join-Path $env:GITHUB_WORKSPACE "training-session.log" } else { $trainingLog }
     if ($env:GITHUB_WORKSPACE) { Copy-Item -LiteralPath $trainingLog -Destination $artifactLogPath -Force }
@@ -187,7 +196,7 @@ print(json.dumps({
     Write-Host "Session summary: $summaryPath"
     Write-Host "Training log: $trainingLog"
     if ($env:GITHUB_STEP_SUMMARY) {
-        "## Stratagem training session`n`n- **Status:** verified success`n- **Runner:** $env:COMPUTERNAME`n- **Device:** $($deviceInfo.device_name)`n- **Global step:** $finalStep (advanced $($finalStep - $initialStep))`n- **Elapsed:** $([math]::Round(([DateTime]::UtcNow - $sessionStarted).TotalMinutes, 2)) minutes" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+        "## Stratagem training session`n`n- **Status:** verified success`n- **Runner:** $env:COMPUTERNAME`n- **Device:** $($deviceInfo.device_name)`n- **Global step:** $finalStep (advanced $($finalStep - $initialStep))`n- **Final loss / perplexity:** $($lastMetric.loss) / $($lastMetric.perplexity)`n- **Learning rate / gradient norm:** $($lastMetric.learning_rate) / $($lastMetric.gradient_norm)`n- **Elapsed:** $([math]::Round(([DateTime]::UtcNow - $sessionStarted).TotalMinutes, 2)) minutes" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
     }
 } catch {
     $failureMessage = $_.Exception.Message
