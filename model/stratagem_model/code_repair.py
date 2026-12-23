@@ -77,7 +77,7 @@ def _feedback(result: CodeRun, source: str) -> str:
         "The candidate did not pass. Correct the implementation using the diagnostics below.",
         f"Error: {result.error or 'none'}",
         f"Timed out: {result.timed_out}",
-        "Previous candidate source:\\n" + source[-MAX_FEEDBACK_CHARS:],
+        "Previous candidate source:\n" + source[-MAX_FEEDBACK_CHARS:],
         "stdout (retained tail):\n" + result.stdout[-MAX_FEEDBACK_CHARS:],
         "stderr (retained tail):\n" + result.stderr[-MAX_FEEDBACK_CHARS:],
         "Return only the complete corrected source file. Do not use Markdown fences.",
