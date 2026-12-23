@@ -39,7 +39,7 @@ The output uses the existing SFT schema: `messages` plus `metadata.source`,
 `metadata.license`, and `metadata.domain`. A `metadata.curation` object records
 the task, test, candidate, repair-report, dataset, and checkpoint fingerprints,
 along with the explicit human approval marker. A companion manifest records
-the approved IDs and output hash.
+the approved IDs and output hash. Existing output files are protected; pass `--force` only when intentionally replacing a prior artifact.
 
 ## Review requirements and limitations
 
