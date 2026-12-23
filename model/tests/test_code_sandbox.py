@@ -100,7 +100,7 @@ def test_rust_runner_compiles_test_harness_inside_container(monkeypatch):
 
 def test_timeout_kills_container_and_returns_failure(monkeypatch):
     cleanup_calls = []
-    process = FakeProcess(timeout=True)
+    process = FakeProcess(stdout=b"partial", timeout=True)
 
     def fake_popen(command, **kwargs):
         return process
