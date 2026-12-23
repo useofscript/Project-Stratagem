@@ -42,6 +42,11 @@ jobs:
               "This is synthetic smoke-test text, not production training data. "
           )
           Path("smoke-corpus.txt").write_text(text * 400, encoding="utf-8")
+validation = (
+    "Held-out validation text for Stratagem. "
+    "This corpus is separate from training and checks generalization metrics. "
+)
+Path("smoke-validation.txt").write_text(validation * 120, encoding="utf-8")
           PY
       - name: Train and verify a tiny checkpoint
         shell: bash
@@ -57,7 +62,8 @@ jobs:
             --layers 1 \
             --batch-size 2 \
             --grad-accum 1 \
-            --warmup-steps 0
+            --warmup-steps 0 | tee smoke-training.log
+          grep -Eq '^validation \\| loss [0-9.eE+-]+ \\| ppl [0-9.eE+-]+' smoke-training.log
           python - <<'PY'
           from pathlib import Path
           import torch
@@ -67,6 +73,7 @@ jobs:
           assert model_path.is_file(), "model.pt was not written"
           state = torch.load(state_path, map_location="cpu", weights_only=True)
           assert state["step"] == 2, f"expected step 2, got {state['step']}"
+          assert state["validation_corpus_sha256"], "validation corpus hash was not saved"
           print(f"Verified first checkpoint at global step {state['step']}")
           PY
       - name: Resume and verify global-step continuity
@@ -89,5 +96,6 @@ jobs:
           import torch
           state = torch.load("smoke-checkpoint/training_state.pt", map_location="cpu", weights_only=True)
           assert state["step"] == 4, f"resume did not advance from step 2 to 4: {state['step']}"
+          assert state["validation_corpus_sha256"], "validation corpus hash was lost on resume"
           print(f"Verified resumed checkpoint at global step {state['step']}")
           PY
