@@ -161,7 +161,7 @@ print(json.dumps({
     if ($lastMetric.global_step -ne $finalStep) {
         throw "The final training metric step ($($lastMetric.global_step)) does not match the saved checkpoint step ($finalStep)."
     }
-    if (-not [double]::IsFinite($lastMetric.loss) -or -not [double]::IsFinite($lastMetric.gradient_norm) -or $lastMetric.loss -lt 0 -or $lastMetric.gradient_norm -lt 0) {
+    if ([double]::IsNaN($lastMetric.loss) -or [double]::IsInfinity($lastMetric.loss) -or [double]::IsNaN($lastMetric.gradient_norm) -or [double]::IsInfinity($lastMetric.gradient_norm) -or $lastMetric.loss -lt 0 -or $lastMetric.gradient_norm -lt 0) {
         throw "Training emitted invalid loss or gradient-norm metrics."
     }
 
