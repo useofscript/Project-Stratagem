@@ -76,3 +76,57 @@ def test_load_tasks_rejects_tasks_without_scoring_criteria(tmp_path):
     }) + "\n", encoding="utf-8")
     with pytest.raises(ValueError, match="needs expected_contains or expected_exact"):
         load_tasks(path)
+
+
+def test_evaluate_checkpoint_reports_fingerprints_and_category_summary(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import torch
+    import stratagem_model.evaluation as evaluation
+
+    class FakeModel:
+        config = SimpleNamespace(
+            vocab_size=259,
+            context_length=64,
+            d_model=32,
+            n_heads=4,
+            n_layers=2,
+        )
+
+        def parameters(self):
+            return iter([torch.nn.Parameter(torch.zeros(1))])
+
+    checkpoint = tmp_path / "checkpoint"
+    checkpoint.mkdir()
+    (checkpoint / "model.pt").write_bytes(b"deterministic test weights")
+    dataset = tmp_path / "tasks.jsonl"
+    dataset.write_text(
+        json.dumps({
+            "id": "math-001",
+            "category": "reasoning",
+            "prompt": "What is 2 + 2?",
+            "expected_exact": "4",
+        }) + "\\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(
+        evaluation,
+        "load_model",
+        lambda path, device: (FakeModel(), object(), torch.device("cpu")),
+    )
+    monkeypatch.setattr(
+        evaluation,
+        "generate_completion",
+        lambda *args, **kwargs: ("4", 5, 1),
+    )
+
+    report = evaluation.evaluate_checkpoint(checkpoint, dataset, max_tokens=8)
+
+    assert report["summary"]["passed"] == 1
+    assert report["summary"]["total"] == 1
+    assert report["summary"]["by_category"]["reasoning"]["pass_rate"] == 1.0
+    assert report["results"][0]["exact_match"] is True
+    assert len(report["checkpoint"]["model_sha256"]) == 64
+    assert len(report["evaluation"]["dataset_sha256"]) == 64
+    assert report["run"]["device"] == "cpu"
