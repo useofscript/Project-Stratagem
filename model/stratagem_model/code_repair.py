@@ -157,6 +157,7 @@ def run_repair_task(
             )
         attempts.append({
             "attempt": number,
+            "source": source,
             "source_sha256": hashlib.sha256(source.encode("utf-8")).hexdigest(),
             "prompt_tokens": prompt_tokens,
             "completion_tokens": completion_tokens,
