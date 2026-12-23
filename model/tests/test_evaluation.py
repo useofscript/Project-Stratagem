@@ -65,3 +65,14 @@ def test_score_response_supports_exact_match_and_case_sensitive_mode():
     }
     assert score_response(task, "Hello world")["passed"] is True
     assert score_response(task, "hello world")["passed"] is False
+
+
+def test_load_tasks_rejects_tasks_without_scoring_criteria(tmp_path):
+    path = tmp_path / "unscored.jsonl"
+    path.write_text(json.dumps({
+        "id": "unscored",
+        "category": "reasoning",
+        "prompt": "Solve this problem",
+    }) + "\\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="needs expected_contains or expected_exact"):
+        load_tasks(path)
