@@ -27,7 +27,7 @@ stratagem-code-repair --checkpoint .\checkpoints\stratagem-60m --dataset .\codin
 The defaults are greedy decoding, three attempts, 384 generated tokens, and a
 10-second execution limit. Attempts are capped at five, generation at 512
 tokens, and execution timeout at 60 seconds. The loop stops immediately when
-the tests pass. Failure output is truncated before being fed back to the model.
+the tests pass. On failure, the retry prompt retains the original task and includes the previous candidate source plus bounded diagnostics. Feedback is truncated to fit the model context window.
 The report records the dataset and checkpoint fingerprints, per-attempt source
 hashes, test results, timings, and aggregate pass rate.
 
