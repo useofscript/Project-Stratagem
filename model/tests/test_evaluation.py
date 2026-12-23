@@ -124,6 +124,8 @@ def test_evaluate_checkpoint_reports_fingerprints_and_category_summary(tmp_path,
     checkpoint = tmp_path / "checkpoint"
     checkpoint.mkdir()
     (checkpoint / "model.pt").write_bytes(b"deterministic test weights")
+    (checkpoint / "config.json").write_text("{}", encoding="utf-8")
+    (checkpoint / "tokenizer.json").write_text("{}", encoding="utf-8")
     dataset = tmp_path / "tasks.jsonl"
     dataset.write_text(
         json.dumps({
@@ -153,5 +155,7 @@ def test_evaluate_checkpoint_reports_fingerprints_and_category_summary(tmp_path,
     assert report["summary"]["by_category"]["reasoning"]["pass_rate"] == 1.0
     assert report["results"][0]["exact_match"] is True
     assert len(report["checkpoint"]["model_sha256"]) == 64
+    assert len(report["checkpoint"]["config_sha256"]) == 64
+    assert len(report["checkpoint"]["tokenizer_sha256"]) == 64
     assert len(report["evaluation"]["dataset_sha256"]) == 64
     assert report["run"]["device"] == "cpu"
