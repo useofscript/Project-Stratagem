@@ -438,3 +438,37 @@ when run on an NVIDIA GPU. Results are hardware- and workload-dependent; use
 the same checkpoint, prompt length, batch size, warmup, and iteration count
 when comparing runs. Hosted CI validates report structure on CPU; it does not
 produce representative RTX 5070 performance numbers.
+
+## Deterministic capability evaluation
+
+Use a versioned JSONL task set to measure mechanically checkable behavior across
+coding, reasoning, writing, instruction following, or structured-output tasks.
+Each record requires a unique `id`, a `category`, a `prompt`, and at least one
+scoring criterion: `expected_contains` (all listed phrases must appear) or
+`expected_exact` (the trimmed response must match exactly). Optional
+`messages` supplies a multi-message chat context; optional `ignore_case`
+defaults to true.
+
+Example task:
+
+```json
+{"id":"code-001","category":"coding","prompt":"Write a Python function named add that returns the sum of a and b.","expected_contains":["def add","return a + b"]}
+```
+
+Run the evaluator against a saved checkpoint:
+
+```powershell
+stratagem-evaluate --checkpoint .\\checkpoints\\stratagem-sft --dataset .\\evaluations\\v1.jsonl --device auto --max-tokens 128 --output .\\evaluation-report.json
+```
+
+The report includes the checkpoint and dataset SHA-256 hashes, deterministic
+greedy-decoding settings, per-task outputs, aggregate and per-category pass
+rates, token counts, and runtime environment. Compare reports only when the
+dataset hash and decoding settings match. Use held-out, reviewed task sets and
+the contamination checker before treating results as evaluation evidence.
+
+This is a transparent baseline harness, not a semantic judge: phrase matching
+can be gamed and does not establish correctness for open-ended answers. Build
+task-specific exact checks or independently reviewed reference answers for
+stronger coding and reasoning evaluation. Never treat a pass rate from a tiny
+smoke set as proof of general assistant capability.
