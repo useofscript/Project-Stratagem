@@ -116,14 +116,14 @@ print(json.dumps({
         if (-not $checkpointInfo.saved_corpus_sha256 -or [int]$checkpointInfo.step -lt 0) {
             throw "Existing checkpoint is missing its corpus hash or global step. It has been left untouched at '$statePath'."
         }
-        if ($checkpointInfo.saved_corpus_sha256 -eq $checkpointInfo.corpus_sha256) {
+        if ($checkpointInfo.saved_corpus_sha256 -eq $checkpointInfo.corpus_sha256 -and $checkpointInfo.saved_validation_corpus_sha256 -eq $checkpointInfo.validation_corpus_sha256) {
             $initialStep = [int]$checkpointInfo.step
             $trainArgs += "--resume"
-            Write-Host "Verified checkpoint corpus SHA-256. Resuming from global step $initialStep."
+            Write-Host "Verified training and validation corpus hashes. Resuming from global step $initialStep."
         } else {
             $archive = "$checkpoint-$($checkpointInfo.saved_corpus_sha256.Substring(0, 12))"
             if (Test-Path -LiteralPath $archive) { $archive = "$archive-$(Get-Date -Format yyyyMMddHHmmss)" }
-            Write-Host "Corpus changed. Preserving the previous run at '$archive' and initializing from its model weights."
+            Write-Host "Training or validation corpus changed. Preserving the previous run at '$archive' and initializing from its model weights."
             Move-Item -LiteralPath $checkpoint -Destination $archive -ErrorAction Stop
             $trainArgs += @("--init-from", $archive)
         }
