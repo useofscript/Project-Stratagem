@@ -95,7 +95,7 @@ def test_rust_runner_compiles_test_harness_inside_container(monkeypatch):
 
     assert result.passed
     assert "rust:1.83-slim" in captured["command"]
-    assert "rustc --edition=2021 --test /workspace/submission.rs" in captured["command"][-2]
+    assert "rustc --edition=2021 --test /workspace/submission.rs" in captured["command"][-1]
 
 
 def test_timeout_kills_container_and_returns_failure(monkeypatch):
