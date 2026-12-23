@@ -7,6 +7,7 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 $modelDir = Join-Path $repoRoot "model"
 $trainingRoot = if ($env:STRATAGEM_TRAINING_DIR) { $env:STRATAGEM_TRAINING_DIR } else { Join-Path $env:USERPROFILE "StratagemTraining" }
 $corpus = if ($env:STRATAGEM_CORPUS_PATH) { $env:STRATAGEM_CORPUS_PATH } else { Join-Path $trainingRoot "corpus.txt" }
+$validationCorpus = $env:STRATAGEM_VALIDATION_CORPUS_PATH
 $checkpoint = Join-Path $trainingRoot "checkpoints\stratagem-60m"
 $python = if ($env:STRATAGEM_PYTHON) { $env:STRATAGEM_PYTHON } else { "python" }
 $steps = if ($env:STRATAGEM_SESSION_STEPS) { [int]$env:STRATAGEM_SESSION_STEPS } else { 1000000 }
@@ -14,6 +15,12 @@ $minutes = if ($env:STRATAGEM_SESSION_MINUTES) { [double]$env:STRATAGEM_SESSION_
 
 if (-not (Test-Path -LiteralPath $corpus -PathType Leaf)) {
     throw "Training corpus not found at '$corpus'. Set STRATAGEM_CORPUS_PATH to a UTF-8 text corpus you are licensed to use."
+}
+if ($validationCorpus -and -not (Test-Path -LiteralPath $validationCorpus -PathType Leaf)) {
+    throw "Validation corpus not found at '$validationCorpus'. Set STRATAGEM_VALIDATION_CORPUS_PATH to a separate UTF-8 held-out corpus."
+}
+if ($validationCorpus -and [IO.Path]::GetFullPath($validationCorpus) -eq [IO.Path]::GetFullPath($corpus)) {
+    throw "Training and validation corpus paths must be different."
 }
 if ($steps -lt 1) { throw "STRATAGEM_SESSION_STEPS must be positive." }
 if ($minutes -le 0) { throw "STRATAGEM_SESSION_MINUTES must be positive." }
@@ -29,6 +36,7 @@ $sessionStarted = [DateTime]::UtcNow
 Write-Host "Stratagem training session"
 Write-Host "Runner: $env:COMPUTERNAME / $env:USERNAME"
 Write-Host "Corpus: $corpus"
+if ($validationCorpus) { Write-Host "Validation corpus: $validationCorpus" } else { Write-Host "Validation: not configured (set STRATAGEM_VALIDATION_CORPUS_PATH to enable)" }
 Write-Host "Checkpoint: $checkpoint"
 Write-Host "Steps this session: up to $steps, for at most $minutes minutes"
 
@@ -75,6 +83,7 @@ print(json.dumps({
         "--grad-accum", "2",
         "--warmup-steps", "1000"
     )
+    if ($validationCorpus) { $trainArgs += @("--validation-data", $validationCorpus) }
 
     $statePath = Join-Path $checkpoint "training_state.pt"
     $initialStep = 0
@@ -85,18 +94,23 @@ print(json.dumps({
         $checkpointProbe = @'
 import hashlib, json, sys, torch
 state_path, corpus_path = sys.argv[1], sys.argv[2]
-digest = hashlib.sha256()
-with open(corpus_path, "rb") as stream:
-    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-        digest.update(chunk)
+validation_path = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] else None
+def sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 state = torch.load(state_path, map_location="cpu", weights_only=True)
 print(json.dumps({
-    "corpus_sha256": digest.hexdigest(),
+    "corpus_sha256": sha256(corpus_path),
     "saved_corpus_sha256": state.get("corpus_sha256"),
+    "validation_corpus_sha256": sha256(validation_path) if validation_path else None,
+    "saved_validation_corpus_sha256": state.get("validation_corpus_sha256"),
     "step": int(state.get("step", -1))
 }))
 '@
-        $checkpointJson = & $python -c $checkpointProbe $statePath $corpus
+        $checkpointJson = & $python -c $checkpointProbe $statePath $corpus $validationCorpus
         if ($LASTEXITCODE -ne 0 -or -not $checkpointJson) { throw "Could not inspect the existing checkpoint '$statePath'." }
         try { $checkpointInfo = $checkpointJson | ConvertFrom-Json } catch { throw "Checkpoint inspection returned invalid JSON: $checkpointJson" }
         if (-not $checkpointInfo.saved_corpus_sha256 -or [int]$checkpointInfo.step -lt 0) {
@@ -128,11 +142,14 @@ print(json.dumps({
         throw "Training exited successfully but did not produce both training_state.pt and model.pt."
     }
 
-    $finalJson = & $python -c $checkpointProbe $statePath $corpus
+    $finalJson = & $python -c $checkpointProbe $statePath $corpus $validationCorpus
     if ($LASTEXITCODE -ne 0 -or -not $finalJson) { throw "Could not verify the checkpoint after training." }
     try { $finalInfo = $finalJson | ConvertFrom-Json } catch { throw "Final checkpoint verification returned invalid JSON: $finalJson" }
     if ($finalInfo.saved_corpus_sha256 -ne $finalInfo.corpus_sha256) {
         throw "Final checkpoint corpus hash does not match the current corpus. The checkpoint is not considered valid."
+    }
+    if ($finalInfo.saved_validation_corpus_sha256 -ne $finalInfo.validation_corpus_sha256) {
+        throw "Final checkpoint validation corpus hash does not match the configured held-out corpus. The checkpoint is not considered valid."
     }
     $finalStep = [int]$finalInfo.step
     if ($finalStep -le $initialStep) {
@@ -164,6 +181,20 @@ print(json.dumps({
     if ([double]::IsNaN($lastMetric.loss) -or [double]::IsInfinity($lastMetric.loss) -or [double]::IsNaN($lastMetric.gradient_norm) -or [double]::IsInfinity($lastMetric.gradient_norm) -or $lastMetric.loss -lt 0 -or $lastMetric.gradient_norm -lt 0) {
         throw "Training emitted invalid loss or gradient-norm metrics."
     }
+    $validationMetric = $null
+    if ($validationCorpus) {
+        $validationLines = Select-String -LiteralPath $trainingLog -Pattern '^validation\s+\|\s+loss\s+([0-9.eE+-]+)\s+\|\s+ppl\s+([0-9.eE+-]+)'
+        if ($validationLines) {
+            $validationMatch = [regex]::Match($validationLines[-1].Line, '^validation\s+\|\s+loss\s+([0-9.eE+-]+)\s+\|\s+ppl\s+([0-9.eE+-]+)')
+            if ($validationMatch.Success) {
+                $validationMetric = [ordered]@{ loss = [double]$validationMatch.Groups[1].Value; perplexity = [double]$validationMatch.Groups[2].Value }
+            }
+        }
+        if (-not $validationMetric) { throw "A validation corpus was configured, but no validation loss/perplexity was emitted." }
+        if ([double]::IsNaN($validationMetric.loss) -or [double]::IsInfinity($validationMetric.loss) -or [double]::IsNaN($validationMetric.perplexity) -or [double]::IsInfinity($validationMetric.perplexity) -or $validationMetric.loss -lt 0 -or $validationMetric.perplexity -lt 0) {
+            throw "Training emitted invalid validation loss/perplexity metrics."
+        }
+    }
 
     $artifactLogPath = if ($env:GITHUB_WORKSPACE) { Join-Path $env:GITHUB_WORKSPACE "training-session.log" } else { $trainingLog }
     if ($env:GITHUB_WORKSPACE) { Copy-Item -LiteralPath $trainingLog -Destination $artifactLogPath -Force }
@@ -183,11 +214,14 @@ print(json.dumps({
         device_memory_bytes = $deviceInfo.device_memory_bytes
         corpus_path = $corpus
         corpus_sha256 = $finalInfo.corpus_sha256
+        validation_corpus_path = $validationCorpus
+        validation_corpus_sha256 = $finalInfo.validation_corpus_sha256
         checkpoint_path = $checkpoint
         previous_global_step = $initialStep
         global_step = $finalStep
         steps_completed = ($finalStep - $initialStep)
         final_metrics = $lastMetric
+        validation_metrics = $validationMetric
         training_log = $trainingLog
         training_log_artifact = $artifactLogPath
     }
@@ -196,7 +230,7 @@ print(json.dumps({
     Write-Host "Session summary: $summaryPath"
     Write-Host "Training log: $trainingLog"
     if ($env:GITHUB_STEP_SUMMARY) {
-        "## Stratagem training session`n`n- **Status:** verified success`n- **Runner:** $env:COMPUTERNAME`n- **Device:** $($deviceInfo.device_name)`n- **Global step:** $finalStep (advanced $($finalStep - $initialStep))`n- **Final loss / perplexity:** $($lastMetric.loss) / $($lastMetric.perplexity)`n- **Learning rate / gradient norm:** $($lastMetric.learning_rate) / $($lastMetric.gradient_norm)`n- **Elapsed:** $([math]::Round(([DateTime]::UtcNow - $sessionStarted).TotalMinutes, 2)) minutes" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+        "## Stratagem training session`n`n- **Status:** verified success`n- **Runner:** $env:COMPUTERNAME`n- **Device:** $($deviceInfo.device_name)`n- **Global step:** $finalStep (advanced $($finalStep - $initialStep))`n- **Final loss / perplexity:** $($lastMetric.loss) / $($lastMetric.perplexity)`n- **Validation loss / perplexity:** $(if ($validationMetric) { "$($validationMetric.loss) / $($validationMetric.perplexity)" } else { "not configured" })`n- **Learning rate / gradient norm:** $($lastMetric.learning_rate) / $($lastMetric.gradient_norm)`n- **Elapsed:** $([math]::Round(([DateTime]::UtcNow - $sessionStarted).TotalMinutes, 2)) minutes" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
     }
 } catch {
     $failureMessage = $_.Exception.Message
