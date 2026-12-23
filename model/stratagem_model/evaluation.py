@@ -66,12 +66,12 @@ def load_tasks(path: Path) -> tuple[list[dict[str, Any]], str]:
             required = task.get("expected_contains", [])
             if (
                 not isinstance(required, list)
-                or any(not isinstance(item, str) or not item for item in required)
+                or any(not isinstance(item, str) or not item.strip() for item in required)
             ):
                 raise ValueError(f"line {line_number}: expected_contains must be an array of non-empty strings")
             exact = task.get("expected_exact")
-            if exact is not None and not isinstance(exact, str):
-                raise ValueError(f"line {line_number}: expected_exact must be a string")
+            if exact is not None and (not isinstance(exact, str) or not exact.strip()):
+                raise ValueError(f"line {line_number}: expected_exact must be a non-empty string")
             if not required and exact is None:
                 raise ValueError(f"line {line_number}: each task needs expected_contains or expected_exact")
             flags = task.get("ignore_case", True)
