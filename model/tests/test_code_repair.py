@@ -46,9 +46,10 @@ def test_load_code_tasks_validates_and_fingerprints(tmp_path):
 
 
 @pytest.mark.parametrize("payload", [
-    {"id": "x", "language": "javascript", "prompt": "x"},
-    {"id": "x", "language": "python", "prompt": ""},
+    {"id": "x", "language": "javascript", "prompt": "x", "tests": "assert True"},
+    {"id": "x", "language": "python", "prompt": "", "tests": "assert True"},
     {"id": "x", "language": "python", "prompt": "x", "tests": []},
+    {"id": "x", "language": "python", "prompt": "x", "tests": ""},
 ])
 def test_load_code_tasks_rejects_invalid_records(tmp_path, payload):
     dataset = tmp_path / "bad.jsonl"
@@ -109,7 +110,7 @@ def test_repair_loop_honors_attempt_limit(monkeypatch):
             )
         ),
     )
-    task = {"id": "x", "language": "python", "prompt": "pass", "tests": ""}
+    task = {"id": "x", "language": "python", "prompt": "pass", "tests": "assert False"}
     report = repair.run_repair_task(object(), object(), task, max_attempts=2)
     assert not report["passed"]
     assert report["attempt_count"] == 2
@@ -118,9 +119,15 @@ def test_repair_loop_honors_attempt_limit(monkeypatch):
 
 @pytest.mark.parametrize("attempts", [0, 6])
 def test_repair_loop_rejects_unbounded_attempt_counts(attempts):
-    task = {"id": "x", "language": "python", "prompt": "pass", "tests": ""}
+    task = {"id": "x", "language": "python", "prompt": "pass", "tests": "assert True"}
     with pytest.raises(ValueError, match="max_attempts"):
         repair.run_repair_task(object(), object(), task, max_attempts=attempts)
+
+
+def test_repair_loop_rejects_missing_tests_before_generation():
+    task = {"id": "x", "language": "python", "prompt": "pass", "tests": ""}
+    with pytest.raises(ValueError, match="tests must be a non-empty string"):
+        repair.run_repair_task(object(), object(), task)
 
 
 def test_empty_candidate_is_recorded_as_failure_and_retried(monkeypatch):
@@ -144,7 +151,7 @@ def test_empty_candidate_is_recorded_as_failure_and_retried(monkeypatch):
         {"role": "system", "content": "system"}, {"role": "user", "content": prompt + feedback}
     ])
     monkeypatch.setattr(repair, "run_code", fake_run)
-    task = {"id": "recover", "language": "python", "prompt": "Print recovered", "tests": ""}
+    task = {"id": "recover", "language": "python", "prompt": "Print recovered", "tests": "assert True"}
     report = repair.run_repair_task(object(), object(), task, max_attempts=2)
 
     assert report["passed"]
