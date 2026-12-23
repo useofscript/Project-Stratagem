@@ -116,3 +116,27 @@ def test_requires_explicit_provenance(tmp_path):
             tasks, report, approvals, tmp_path / "out.jsonl",
             source="", license_name="",
         )
+
+
+def test_refuses_to_overwrite_existing_artifact_without_force(tmp_path):
+    tasks, report, approvals = write_inputs(tmp_path)
+    output = tmp_path / "existing.jsonl"
+    output.write_text("keep me", encoding="utf-8")
+    with pytest.raises(FileExistsError, match="already exists"):
+        curate_code_repairs(
+            tasks, report, approvals, output,
+            source="owned", license_name="user-owned",
+        )
+    assert output.read_text(encoding="utf-8") == "keep me"
+
+
+def test_rejects_repair_language_mismatch(tmp_path):
+    tasks, report, approvals = write_inputs(tmp_path)
+    data = json.loads(report.read_text())
+    data["results"][0]["language"] = "rust"
+    report.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(ValueError, match="language"):
+        curate_code_repairs(
+            tasks, report, approvals, tmp_path / "out.jsonl",
+            source="owned", license_name="user-owned",
+        )
