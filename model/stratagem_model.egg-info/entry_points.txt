@@ -1,0 +1,15 @@
+[console_scripts]
+stratagem-benchmark = stratagem_model.benchmark:main
+stratagem-check-contamination = stratagem_model.contamination:main
+stratagem-code-corpus = stratagem_model.code_corpus:main
+stratagem-code-evaluate = stratagem_model.code_sandbox:main
+stratagem-evaluate = stratagem_model.evaluation:main
+stratagem-fetch-public-corpus = stratagem_model.public_corpus:main
+stratagem-generate = stratagem_model.generate:main
+stratagem-prepare-corpus = stratagem_model.corpus:main
+stratagem-prepare-sft = stratagem_model.dataset_prep:main
+stratagem-read-file = stratagem_model.file_input:main
+stratagem-serve = stratagem_model.serve:main
+stratagem-sft = stratagem_model.sft_train:main
+stratagem-tokenizer-train = stratagem_model.tokenizer_train:main
+stratagem-train = stratagem_model.train:main
