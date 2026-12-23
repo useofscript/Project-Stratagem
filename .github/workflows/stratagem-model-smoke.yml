@@ -51,20 +51,20 @@ jobs:
       - name: Train and verify a tiny checkpoint
         shell: bash
         run: |
-          python -m stratagem_model.train \\
-            --data smoke-corpus.txt \\
-            --validation-data smoke-validation.txt \\
-            --out smoke-checkpoint \\
-            --steps 2 \\
-            --checkpoint-every 1 \\
-            --context 32 \\
-            --width 32 \\
-            --heads 4 \\
-            --layers 1 \\
-            --batch-size 2 \\
-            --grad-accum 1 \\
+          python -m stratagem_model.train \
+            --data smoke-corpus.txt \
+            --validation-data smoke-validation.txt \
+            --out smoke-checkpoint \
+            --steps 2 \
+            --checkpoint-every 1 \
+            --context 32 \
+            --width 32 \
+            --heads 4 \
+            --layers 1 \
+            --batch-size 2 \
+            --grad-accum 1 \
             --warmup-steps 0 | tee smoke-training.log
-          grep -Eq '^validation \\| loss [0-9.eE+-]+ \\| ppl [0-9.eE+-]+' smoke-training.log
+          grep -Eq '^validation [|] loss [0-9.eE+-]+ [|] ppl [0-9.eE+-]+' smoke-training.log
           python - <<'PY'
           from pathlib import Path
           import torch
@@ -80,21 +80,21 @@ jobs:
       - name: Resume and verify global-step continuity
         shell: bash
         run: |
-          python -m stratagem_model.train \\
-            --data smoke-corpus.txt \\
-            --validation-data smoke-validation.txt \\
-            --out smoke-checkpoint \\
-            --steps 2 \\
-            --checkpoint-every 1 \\
-            --context 32 \\
-            --width 32 \\
-            --heads 4 \\
-            --layers 1 \\
-            --batch-size 2 \\
-            --grad-accum 1 \\
-            --warmup-steps 0 \\
+          python -m stratagem_model.train \
+            --data smoke-corpus.txt \
+            --validation-data smoke-validation.txt \
+            --out smoke-checkpoint \
+            --steps 2 \
+            --checkpoint-every 1 \
+            --context 32 \
+            --width 32 \
+            --heads 4 \
+            --layers 1 \
+            --batch-size 2 \
+            --grad-accum 1 \
+            --warmup-steps 0 \
             --resume | tee smoke-resume.log
-          grep -Eq '^validation \\| loss [0-9.eE+-]+ \\| ppl [0-9.eE+-]+' smoke-resume.log
+          grep -Eq '^validation [|] loss [0-9.eE+-]+ [|] ppl [0-9.eE+-]+' smoke-resume.log
           python - <<'PY'
           import torch
           state = torch.load("smoke-checkpoint/training_state.pt", map_location="cpu", weights_only=True)
