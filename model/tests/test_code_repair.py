@@ -84,6 +84,7 @@ def test_repair_loop_retries_with_feedback_and_stops_on_success(monkeypatch):
     assert len(prompts) == 2
     assert prompts[1][-1]["role"] == "user"
     assert "AssertionError" in prompts[1][-1]["content"]
+    assert "def add(a, b): return a - b" in prompts[1][-1]["content"]
 
 
 def test_repair_loop_honors_attempt_limit(monkeypatch):
