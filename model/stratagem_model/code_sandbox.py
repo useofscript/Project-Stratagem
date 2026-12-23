@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+import uuid
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -32,7 +33,7 @@ class CodeRun:
     sandbox: str = "docker-no-network-readonly-root"
 
 
-def _container_command(language: str, workspace: Path, timeout: int) -> list[str]:
+def _container_command(language: str, workspace: Path, name: str) -> list[str]:
     image = IMAGES[language]
     command = (
         ["python", "-I", "-B", "/workspace/submission.py"]
@@ -40,7 +41,7 @@ def _container_command(language: str, workspace: Path, timeout: int) -> list[str
         else ["sh", "-lc", "rustc --edition=2021 --test /workspace/submission.rs -o /tmp/stratagem-tests && /tmp/stratagem-tests"]
     )
     return [
-        "docker", "run", "--rm", "--pull=never",
+        "docker", "run", "--rm", "--pull=never", "--name", name,
         "--network", "none",
         "--read-only",
         "--cap-drop", "ALL",
@@ -55,6 +56,20 @@ def _container_command(language: str, workspace: Path, timeout: int) -> list[str
         "--mount", f"type=bind,source={workspace.resolve()},target=/workspace,readonly",
         image, *command,
     ]
+
+
+def _stop_container(docker: str, name: str) -> None:
+    """Best-effort cleanup if the Docker client times out before the container."""
+    for action in ("kill", "rm"):
+        try:
+            subprocess.run(
+                [docker, action, "-f", name] if action == "rm" else [docker, action, name],
+                capture_output=True,
+                timeout=5,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            pass
 
 
 def run_code(
@@ -84,11 +99,12 @@ def run_code(
                        "", "", "Docker CLI not found; refusing to execute code on the host.")
 
     suffix = ".py" if language == "python" else ".rs"
+    name = f"stratagem-eval-{uuid.uuid4().hex[:16]}"
     with tempfile.TemporaryDirectory(prefix="stratagem-code-") as directory:
         workspace = Path(directory)
         submission = workspace / f"submission{suffix}"
         submission.write_text(source + "\n\n" + tests + "\n", encoding="utf-8")
-        command = _container_command(language, workspace, timeout_seconds)
+        command = _container_command(language, workspace, name)
         command[command.index("docker")] = docker
         try:
             completed = subprocess.run(
@@ -100,27 +116,32 @@ def run_code(
                 timeout=timeout_seconds,
                 check=False,
             )
-            stdout = completed.stdout[-MAX_OUTPUT_CHARS:]
-            stderr = completed.stderr[-MAX_OUTPUT_CHARS:]
             return CodeRun(
                 language=language,
                 passed=completed.returncode == 0,
                 exit_code=completed.returncode,
                 timed_out=False,
                 elapsed_seconds=time.perf_counter() - started,
-                stdout=stdout,
-                stderr=stderr,
+                stdout=completed.stdout[-MAX_OUTPUT_CHARS:],
+                stderr=completed.stderr[-MAX_OUTPUT_CHARS:],
                 error=None if completed.returncode == 0 else "Submission or tests failed.",
             )
         except subprocess.TimeoutExpired as exc:
+            _stop_container(docker, name)
+            stdout = exc.stdout or ""
+            stderr = exc.stderr or ""
+            if isinstance(stdout, bytes):
+                stdout = stdout.decode("utf-8", "replace")
+            if isinstance(stderr, bytes):
+                stderr = stderr.decode("utf-8", "replace")
             return CodeRun(
                 language=language,
                 passed=False,
                 exit_code=None,
                 timed_out=True,
                 elapsed_seconds=time.perf_counter() - started,
-                stdout=(exc.stdout or b"").decode("utf-8", "replace")[-MAX_OUTPUT_CHARS:] if isinstance(exc.stdout, bytes) else (exc.stdout or "")[-MAX_OUTPUT_CHARS:],
-                stderr=(exc.stderr or b"").decode("utf-8", "replace")[-MAX_OUTPUT_CHARS:] if isinstance(exc.stderr, bytes) else (exc.stderr or "")[-MAX_OUTPUT_CHARS:],
+                stdout=stdout[-MAX_OUTPUT_CHARS:],
+                stderr=stderr[-MAX_OUTPUT_CHARS:],
                 error=f"Execution exceeded the {timeout_seconds}-second timeout.",
             )
         except OSError as exc:
@@ -133,7 +154,7 @@ def main() -> None:
     parser.add_argument("--language", choices=sorted(IMAGES), required=True)
     parser.add_argument("--source", type=Path, required=True, help="candidate source file")
     parser.add_argument("--tests", type=Path, help="optional test source appended to the candidate")
-    parser.add_argument("--timeout", type=int, default=10, help="container wall-clock limit (1-60 seconds)")
+    parser.add_argument("--timeout", type=int, default=10, help="wall-clock limit (1-60 seconds)")
     parser.add_argument("--output", type=Path, help="optional JSON report path")
     args = parser.parse_args()
     try:
