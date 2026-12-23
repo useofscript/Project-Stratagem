@@ -52,7 +52,7 @@ def _container_command(language: str, workspace: Path, name: str) -> list[str]:
         "--cpus", "1",
         "--ulimit", "nofile=64:64",
         "--user", "65534:65534",
-        "--tmpfs", "/tmp:rw,nosuid,nodev,size=256m",
+        "--tmpfs", "/tmp:rw,nosuid,nodev,size=256m,mode=1777",
         "--mount", f"type=bind,source={workspace.resolve()},target=/workspace,readonly",
         image, *command,
     ]
@@ -102,8 +102,15 @@ def run_code(
     name = f"stratagem-eval-{uuid.uuid4().hex[:16]}"
     with tempfile.TemporaryDirectory(prefix="stratagem-code-") as directory:
         workspace = Path(directory)
+        # The container runs as UID 65534, so the mounted directory and file
+        # must be traversable/readable without granting write access.
+        workspace.chmod(0o755)
         submission = workspace / f"submission{suffix}"
         submission.write_text(source + "\n\n" + tests + "\n", encoding="utf-8")
+        submission.chmod(0o644)
+        if language == "python":
+            with submission.open("a", encoding="utf-8") as handle:
+                handle.write("\nif __name__ == '__main__':\n    import unittest\n    unittest.main()\n")
         command = _container_command(language, workspace, name)
         command[command.index("docker")] = docker
         try:
