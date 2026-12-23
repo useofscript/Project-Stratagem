@@ -73,6 +73,6 @@ def test_load_tasks_rejects_tasks_without_scoring_criteria(tmp_path):
         "id": "unscored",
         "category": "reasoning",
         "prompt": "Solve this problem",
-    }) + "\\n", encoding="utf-8")
+    }) + "\n", encoding="utf-8")
     with pytest.raises(ValueError, match="needs expected_contains or expected_exact"):
         load_tasks(path)
