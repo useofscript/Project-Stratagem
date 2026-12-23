@@ -48,6 +48,11 @@ def load_byte_tokens(path: Path) -> torch.Tensor:
     return torch.from_file(str(path), shared=False, size=size, dtype=torch.uint8)
 
 
+def _check_corpus_length(tokens: torch.Tensor, context: int, label: str) -> None:
+    if tokens.numel() < context + 2:
+        raise ValueError(f"{label} corpus is too small: need at least {context + 2} encoded tokens")
+
+
 def corpus_digest(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:
@@ -280,6 +285,12 @@ def main() -> None:
         torch.tensor(tokenizer.encode(validation_path.read_text(encoding="utf-8")), dtype=torch.long)
         if validation_path else None
     )
+    try:
+        _check_corpus_length(tokens, args.context, "training")
+        if validation_tokens is not None:
+            _check_corpus_length(validation_tokens, args.context, "validation")
+    except ValueError as exc:
+        parser.error(str(exc))
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     try:

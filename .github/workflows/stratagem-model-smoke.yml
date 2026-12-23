@@ -1,0 +1,158 @@
+name: Stratagem model training smoke test
+
+on:
+  pull_request:
+    paths:
+      - "model/**"
+      - "scripts/train-session.ps1"
+      - ".github/workflows/stratagem-model-smoke.yml"
+  push:
+    branches: [main]
+    paths:
+      - "model/**"
+      - "scripts/train-session.ps1"
+      - ".github/workflows/stratagem-model-smoke.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  powershell-wrapper-parse:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Parse training wrapper with Windows PowerShell
+        shell: powershell
+        run: |
+          $tokens = $null
+          $parseErrors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile(
+            (Join-Path $env:GITHUB_WORKSPACE "scripts/train-session.ps1"),
+            [ref]$tokens,
+            [ref]$parseErrors
+          ) | Out-Null
+          if ($parseErrors.Count -gt 0) {
+            $parseErrors | Format-List * | Out-String | Write-Error
+            exit 1
+          }
+          Write-Host "Training wrapper parses successfully in Windows PowerShell."
+  cpu-training-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: model/pyproject.toml
+      - name: Install model package
+        run: python -m pip install --upgrade pip && python -m pip install ./model
+      - name: Create deterministic smoke-test corpora
+        shell: bash
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          training = (
+              "Stratagem is a general-purpose assistant model. "
+              "It learns language, code, reasoning patterns, and tool use. "
+              "This is synthetic smoke-test text, not production training data. "
+          )
+          validation = (
+              "Held-out validation text for Stratagem. "
+              "This corpus is separate from training and checks generalization metrics. "
+          )
+          Path("smoke-corpus.txt").write_text(training * 400, encoding="utf-8")
+          Path("smoke-validation.txt").write_text(validation * 120, encoding="utf-8")
+          PY
+      - name: Train and verify a tiny checkpoint
+        shell: bash
+        run: |
+          python -m stratagem_model.train \
+            --data smoke-corpus.txt \
+            --validation-data smoke-validation.txt \
+            --out smoke-checkpoint \
+            --steps 2 \
+            --checkpoint-every 1 \
+            --context 32 \
+            --width 32 \
+            --heads 4 \
+            --layers 1 \
+            --batch-size 2 \
+            --grad-accum 1 \
+            --warmup-steps 0 | tee smoke-training.log
+          grep -Eq '^validation [|] loss [0-9.eE+-]+ [|] ppl [0-9.eE+-]+' smoke-training.log
+          python - <<'PY'
+          from pathlib import Path
+          import torch
+          state_path = Path("smoke-checkpoint/training_state.pt")
+          model_path = Path("smoke-checkpoint/model.pt")
+          assert state_path.is_file(), "training_state.pt was not written"
+          assert model_path.is_file(), "model.pt was not written"
+          state = torch.load(state_path, map_location="cpu", weights_only=True)
+          assert state["step"] == 2, f"expected step 2, got {state['step']}"
+          assert state["validation_corpus_sha256"], "validation corpus hash was not saved"
+          print(f"Verified first checkpoint at global step {state['step']}")
+          PY
+      - name: Resume and verify global-step continuity
+        shell: bash
+        run: |
+          python -m stratagem_model.train \
+            --data smoke-corpus.txt \
+            --validation-data smoke-validation.txt \
+            --out smoke-checkpoint \
+            --steps 2 \
+            --checkpoint-every 1 \
+            --context 32 \
+            --width 32 \
+            --heads 4 \
+            --layers 1 \
+            --batch-size 2 \
+            --grad-accum 1 \
+            --warmup-steps 0 \
+            --resume | tee smoke-resume.log
+          grep -Eq '^validation [|] loss [0-9.eE+-]+ [|] ppl [0-9.eE+-]+' smoke-resume.log
+          python - <<'PY'
+          import torch
+          state = torch.load("smoke-checkpoint/training_state.pt", map_location="cpu", weights_only=True)
+          assert state["step"] == 4, f"resume did not advance from step 2 to 4: {state['step']}"
+          assert state["validation_corpus_sha256"], "validation corpus hash was lost on resume"
+          print(f"Verified resumed checkpoint at global step {state['step']}")
+          PY
+      - name: Reject a changed validation corpus on resume
+        shell: bash
+        run: |
+          echo "This content changes the validation dataset." >> smoke-validation.txt
+          set +e
+          python -m stratagem_model.train \
+            --data smoke-corpus.txt \
+            --validation-data smoke-validation.txt \
+            --out smoke-checkpoint \
+            --steps 1 \
+            --checkpoint-every 1 \
+            --context 32 \
+            --width 32 \
+            --heads 4 \
+            --layers 1 \
+            --batch-size 2 \
+            --grad-accum 1 \
+            --warmup-steps 0 \
+            --resume > changed-validation.log 2>&1
+          status=$?
+          set -e
+          if [ "$status" -eq 0 ]; then
+            cat changed-validation.log
+            echo "ERROR: changed validation corpus was accepted on resume"
+            exit 1
+          fi
+          grep -Fq "validation corpus changed; refusing an unsafe resume" changed-validation.log
+          python - <<'PY'
+          import torch
+          state = torch.load("smoke-checkpoint/training_state.pt", map_location="cpu", weights_only=True)
+          assert state["step"] == 4, f"rejected resume modified checkpoint step: {state['step']}"
+          print("Verified changed validation data was rejected without modifying the checkpoint.")
+          PY

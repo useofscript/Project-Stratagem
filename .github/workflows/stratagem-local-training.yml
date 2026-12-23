@@ -43,8 +43,19 @@ jobs:
       - name: Checkout trusted training code
         uses: actions/checkout@v4
       - name: Run resumable training session
-        shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"
+        shell: powershell
         run: ./scripts/train-session.ps1
+      - name: Upload training diagnostics
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: stratagem-training-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            training-session-summary.json
+            training-session.log
+          if-no-files-found: warn
+          retention-days: 14
       - name: Start the next session
         if: success() && vars.STRATAGEM_SCHEDULED_TRAINING == 'true'
         shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"

@@ -1,44 +1,75 @@
-# Windows PowerShell 5.1 turns anything a program prints to stderr (pip and
-# PyTorch warnings, for example) into an error when output is captured, so
-# "Stop" would abort on harmless warnings. Each program's exit code is checked
-# explicitly below, and every real failure uses "throw".
+# Keep PowerShell's native-command stderr behavior from turning harmless
+# PyTorch/pip warnings into terminating errors. Every external exit code and
+# every checkpoint transition is checked explicitly below.
 $ErrorActionPreference = "Continue"
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $modelDir = Join-Path $repoRoot "model"
 $trainingRoot = if ($env:STRATAGEM_TRAINING_DIR) { $env:STRATAGEM_TRAINING_DIR } else { Join-Path $env:USERPROFILE "StratagemTraining" }
+$trainingRoot = [IO.Path]::GetFullPath($trainingRoot)
 $corpus = if ($env:STRATAGEM_CORPUS_PATH) { $env:STRATAGEM_CORPUS_PATH } else { Join-Path $trainingRoot "corpus.txt" }
-# The current model: about 60 million parameters (12 layers, width 640,
-# 10 heads, 512-byte context). The earlier 3.3 million parameter run stays
-# untouched in checkpoints\stratagem-base.
+$corpus = [IO.Path]::GetFullPath($corpus)
+$validationCorpus = $env:STRATAGEM_VALIDATION_CORPUS_PATH
+if ($validationCorpus) { $validationCorpus = [IO.Path]::GetFullPath($validationCorpus) }
 $checkpoint = Join-Path $trainingRoot "checkpoints\stratagem-60m"
 $python = if ($env:STRATAGEM_PYTHON) { $env:STRATAGEM_PYTHON } else { "python" }
-# Sessions are bounded by time, so they fit the job limit whatever the speed.
 $steps = if ($env:STRATAGEM_SESSION_STEPS) { [int]$env:STRATAGEM_SESSION_STEPS } else { 1000000 }
 $minutes = if ($env:STRATAGEM_SESSION_MINUTES) { [double]$env:STRATAGEM_SESSION_MINUTES } else { 18 }
 
 if (-not (Test-Path -LiteralPath $corpus -PathType Leaf)) {
     throw "Training corpus not found at '$corpus'. Set STRATAGEM_CORPUS_PATH to a UTF-8 text corpus you are licensed to use."
 }
+if ($validationCorpus -and -not (Test-Path -LiteralPath $validationCorpus -PathType Leaf)) {
+    throw "Validation corpus not found at '$validationCorpus'. Set STRATAGEM_VALIDATION_CORPUS_PATH to a separate UTF-8 held-out corpus."
+}
+if ($validationCorpus -and [IO.Path]::GetFullPath($validationCorpus) -eq [IO.Path]::GetFullPath($corpus)) {
+    throw "Training and validation corpus paths must be different."
+}
 if ($steps -lt 1) { throw "STRATAGEM_SESSION_STEPS must be positive." }
 if ($minutes -le 0) { throw "STRATAGEM_SESSION_MINUTES must be positive." }
 
+$null = New-Item -ItemType Directory -Force -Path $trainingRoot
+$logsDir = Join-Path $trainingRoot "logs"
+$null = New-Item -ItemType Directory -Force -Path $logsDir
+$stamp = Get-Date -Format "yyyyMMdd-HHmmss"
+$trainingLog = Join-Path $logsDir "training-$stamp.log"
+$summaryPath = if ($env:GITHUB_WORKSPACE) { Join-Path $env:GITHUB_WORKSPACE "training-session-summary.json" } else { Join-Path $trainingRoot "training-session-summary.json" }
+$sessionStarted = [DateTime]::UtcNow
+
 Write-Host "Stratagem training session"
+Write-Host "Runner: $env:COMPUTERNAME / $env:USERNAME"
 Write-Host "Corpus: $corpus"
+if ($validationCorpus) { Write-Host "Validation corpus: $validationCorpus" } else { Write-Host "Validation: not configured (set STRATAGEM_VALIDATION_CORPUS_PATH to enable)" }
 Write-Host "Checkpoint: $checkpoint"
 Write-Host "Steps this session: up to $steps, for at most $minutes minutes"
 
 Push-Location $modelDir
 try {
     & $python -m pip install -e .
-    if ($LASTEXITCODE -ne 0) { throw "Could not install Stratagem model dependencies." }
+    if ($LASTEXITCODE -ne 0) { throw "Could not install Stratagem model dependencies (exit code $LASTEXITCODE)." }
 
-    & $python -c "import torch; print(torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CUDA unavailable')"
-    $cudaAvailable = ($LASTEXITCODE -eq 0) -and ((& $python -c "import torch; print(int(torch.cuda.is_available()))") -eq "1")
-    if (-not $cudaAvailable -and $env:STRATAGEM_ALLOW_CPU -ne "1") {
+    $deviceProbe = @'
+import json, torch
+available = bool(torch.cuda.is_available())
+device = torch.cuda.get_device_properties(0) if available else None
+print(json.dumps({
+    "cuda_available": available,
+    "device_name": torch.cuda.get_device_name(0) if available else "CPU",
+    "device_capability": list(torch.cuda.get_device_capability(0)) if available else None,
+    "device_memory_bytes": int(device.total_memory) if device else None,
+    "torch_version": torch.__version__,
+    "cuda_version": torch.version.cuda
+}))
+'@
+    $deviceJson = & $python -c $deviceProbe
+    if ($LASTEXITCODE -ne 0 -or -not $deviceJson) { throw "Could not inspect the PyTorch/CUDA runtime." }
+    try { $deviceInfo = $deviceJson | ConvertFrom-Json } catch { throw "PyTorch device probe returned invalid JSON: $deviceJson" }
+    Write-Host "PyTorch: $($deviceInfo.torch_version); CUDA runtime: $($deviceInfo.cuda_version)"
+    Write-Host "Training device: $($deviceInfo.device_name)"
+    if (-not $deviceInfo.cuda_available -and $env:STRATAGEM_ALLOW_CPU -ne "1") {
         throw "CUDA is unavailable in this runner account. Install CUDA-enabled PyTorch, or set STRATAGEM_ALLOW_CPU=1 to explicitly permit CPU training."
     }
-    if (-not $cudaAvailable) { Write-Warning "CPU training explicitly enabled; this will be substantially slower." }
+    if (-not $deviceInfo.cuda_available) { Write-Warning "CPU training explicitly enabled; this will be substantially slower." }
 
     $trainArgs = @(
         "-m", "stratagem_model.train",
@@ -55,28 +86,172 @@ try {
         "--grad-accum", "2",
         "--warmup-steps", "1000"
     )
+    if ($validationCorpus) { $trainArgs += @("--validation-data", $validationCorpus) }
+
     $statePath = Join-Path $checkpoint "training_state.pt"
-    if (Test-Path -LiteralPath $statePath) {
-        # A checkpoint only resumes on the exact corpus it was trained on. When
-        # the corpus has changed (for example new data was added), keep the
-        # old run in its own folder and start a new run from its weights, so
-        # nothing the model learned is lost.
-        $currentSha = (Get-FileHash -LiteralPath $corpus -Algorithm SHA256).Hash.ToLowerInvariant()
-        $savedSha = (& $python -c "import sys, torch; print(torch.load(sys.argv[1], map_location='cpu', weights_only=True)['corpus_sha256'])" $statePath | Select-Object -Last 1)
-        if ($LASTEXITCODE -ne 0 -or -not $savedSha) { throw "Could not read the saved checkpoint at '$statePath'." }
-        if ($savedSha.Trim() -eq $currentSha) {
+    $initialStep = 0
+    if (Test-Path -LiteralPath $statePath -PathType Leaf) {
+        # Hash and inspect the checkpoint through Python, which is already a
+        # required runtime dependency. This avoids relying on optional
+        # PowerShell cmdlets such as Get-FileHash on a self-hosted runner.
+        $checkpointProbe = @'
+import hashlib, json, sys, torch
+state_path, corpus_path = sys.argv[1], sys.argv[2]
+validation_path = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] else None
+def sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+state = torch.load(state_path, map_location="cpu", weights_only=True)
+print(json.dumps({
+    "corpus_sha256": sha256(corpus_path),
+    "saved_corpus_sha256": state.get("corpus_sha256"),
+    "validation_corpus_sha256": sha256(validation_path) if validation_path else None,
+    "saved_validation_corpus_sha256": state.get("validation_corpus_sha256"),
+    "step": int(state.get("step", -1))
+}))
+'@
+        $checkpointJson = & $python -c $checkpointProbe $statePath $corpus $validationCorpus
+        if ($LASTEXITCODE -ne 0 -or -not $checkpointJson) { throw "Could not inspect the existing checkpoint '$statePath'." }
+        try { $checkpointInfo = $checkpointJson | ConvertFrom-Json } catch { throw "Checkpoint inspection returned invalid JSON: $checkpointJson" }
+        if (-not $checkpointInfo.saved_corpus_sha256 -or [int]$checkpointInfo.step -lt 0) {
+            throw "Existing checkpoint is missing its corpus hash or global step. It has been left untouched at '$statePath'."
+        }
+        if ($checkpointInfo.saved_corpus_sha256 -eq $checkpointInfo.corpus_sha256 -and $checkpointInfo.saved_validation_corpus_sha256 -eq $checkpointInfo.validation_corpus_sha256) {
+            $initialStep = [int]$checkpointInfo.step
             $trainArgs += "--resume"
+            Write-Host "Verified training and validation corpus hashes. Resuming from global step $initialStep."
         } else {
-            $archive = "$checkpoint-$($savedSha.Trim().Substring(0, 12))"
+            $archive = "$checkpoint-$($checkpointInfo.saved_corpus_sha256.Substring(0, 12))"
             if (Test-Path -LiteralPath $archive) { $archive = "$archive-$(Get-Date -Format yyyyMMddHHmmss)" }
-            Write-Host "The corpus changed since the last session. Keeping the old run in '$archive' and continuing from its weights."
-            Move-Item -LiteralPath $checkpoint -Destination $archive
+            Write-Host "Training or validation corpus changed. Preserving the previous run at '$archive' and initializing from its model weights."
+            Move-Item -LiteralPath $checkpoint -Destination $archive -ErrorAction Stop
             $trainArgs += @("--init-from", $archive)
         }
+    } else {
+        Write-Host "No existing training state found; starting a new run."
     }
-    & $python @trainArgs
-    if ($LASTEXITCODE -ne 0) { throw "Stratagem training session failed with exit code $LASTEXITCODE." }
-}
-finally {
+
+    # Capture both streams in a durable local log, then replay it into the
+    # Actions log. Native exit status is checked immediately after Python exits.
+    & $python @trainArgs *> $trainingLog
+    $trainingExitCode = $LASTEXITCODE
+    Get-Content -LiteralPath $trainingLog
+    if ($trainingExitCode -ne 0) { throw "Stratagem training failed with exit code $trainingExitCode. Full log: $trainingLog" }
+
+    if (-not (Test-Path -LiteralPath $statePath -PathType Leaf) -or -not (Test-Path -LiteralPath (Join-Path $checkpoint "model.pt") -PathType Leaf)) {
+        throw "Training exited successfully but did not produce both training_state.pt and model.pt."
+    }
+
+    $finalJson = & $python -c $checkpointProbe $statePath $corpus $validationCorpus
+    if ($LASTEXITCODE -ne 0 -or -not $finalJson) { throw "Could not verify the checkpoint after training." }
+    try { $finalInfo = $finalJson | ConvertFrom-Json } catch { throw "Final checkpoint verification returned invalid JSON: $finalJson" }
+    if ($finalInfo.saved_corpus_sha256 -ne $finalInfo.corpus_sha256) {
+        throw "Final checkpoint corpus hash does not match the current corpus. The checkpoint is not considered valid."
+    }
+    if ($finalInfo.saved_validation_corpus_sha256 -ne $finalInfo.validation_corpus_sha256) {
+        throw "Final checkpoint validation corpus hash does not match the configured held-out corpus. The checkpoint is not considered valid."
+    }
+    $finalStep = [int]$finalInfo.step
+    if ($finalStep -le $initialStep) {
+        throw "Training did not advance the global step (before=$initialStep, after=$finalStep)."
+    }
+
+    $lastMetric = $null
+    $metricLines = Select-String -LiteralPath $trainingLog -Pattern '^step\s+(\d+)\s+\|\s+session\s+(\d+)/(\d+)\s+\|\s+loss\s+([0-9.eE+-]+)\s+\|\s+ppl\s+([0-9.eE+-]+)\s+\|\s+lr\s+([0-9.eE+-]+)\s+\|\s+grad-norm\s+([0-9.eE+-]+)'
+    if ($metricLines) {
+        $match = [regex]::Match($metricLines[-1].Line, '^step\s+(\d+)\s+\|\s+session\s+(\d+)/(\d+)\s+\|\s+loss\s+([0-9.eE+-]+)\s+\|\s+ppl\s+([0-9.eE+-]+)\s+\|\s+lr\s+([0-9.eE+-]+)\s+\|\s+grad-norm\s+([0-9.eE+-]+)')
+        if ($match.Success) {
+            $lastMetric = [ordered]@{
+                global_step = [int]$match.Groups[1].Value
+                session_step = [int]$match.Groups[2].Value
+                requested_steps = [int]$match.Groups[3].Value
+                loss = [double]$match.Groups[4].Value
+                perplexity = [double]$match.Groups[5].Value
+                learning_rate = [double]$match.Groups[6].Value
+                gradient_norm = [double]$match.Groups[7].Value
+            }
+        }
+    }
+    if (-not $lastMetric) {
+        throw "Training advanced the checkpoint but emitted no parseable loss/learning-rate/gradient metrics. The run is not considered verified."
+    }
+    if ($lastMetric.global_step -ne $finalStep) {
+        throw "The final training metric step ($($lastMetric.global_step)) does not match the saved checkpoint step ($finalStep)."
+    }
+    if ([double]::IsNaN($lastMetric.loss) -or [double]::IsInfinity($lastMetric.loss) -or [double]::IsNaN($lastMetric.gradient_norm) -or [double]::IsInfinity($lastMetric.gradient_norm) -or $lastMetric.loss -lt 0 -or $lastMetric.gradient_norm -lt 0) {
+        throw "Training emitted invalid loss or gradient-norm metrics."
+    }
+    $validationMetric = $null
+    if ($validationCorpus) {
+        $validationLines = Select-String -LiteralPath $trainingLog -Pattern '^validation\s+\|\s+loss\s+([0-9.eE+-]+)\s+\|\s+ppl\s+([0-9.eE+-]+)'
+        if ($validationLines) {
+            $validationMatch = [regex]::Match($validationLines[-1].Line, '^validation\s+\|\s+loss\s+([0-9.eE+-]+)\s+\|\s+ppl\s+([0-9.eE+-]+)')
+            if ($validationMatch.Success) {
+                $validationMetric = [ordered]@{ loss = [double]$validationMatch.Groups[1].Value; perplexity = [double]$validationMatch.Groups[2].Value }
+            }
+        }
+        if (-not $validationMetric) { throw "A validation corpus was configured, but no validation loss/perplexity was emitted." }
+        if ([double]::IsNaN($validationMetric.loss) -or [double]::IsInfinity($validationMetric.loss) -or [double]::IsNaN($validationMetric.perplexity) -or [double]::IsInfinity($validationMetric.perplexity) -or $validationMetric.loss -lt 0 -or $validationMetric.perplexity -lt 0) {
+            throw "Training emitted invalid validation loss/perplexity metrics."
+        }
+    }
+
+    $artifactLogPath = if ($env:GITHUB_WORKSPACE) { Join-Path $env:GITHUB_WORKSPACE "training-session.log" } else { $trainingLog }
+    if ($env:GITHUB_WORKSPACE) { Copy-Item -LiteralPath $trainingLog -Destination $artifactLogPath -Force }
+
+    $summary = [ordered]@{
+        status = "success"
+        started_at_utc = $sessionStarted.ToString("o")
+        completed_at_utc = [DateTime]::UtcNow.ToString("o")
+        elapsed_seconds = [math]::Round(([DateTime]::UtcNow - $sessionStarted).TotalSeconds, 2)
+        runner = $env:COMPUTERNAME
+        runner_user = $env:USERNAME
+        python = $python
+        torch_version = $deviceInfo.torch_version
+        cuda_version = $deviceInfo.cuda_version
+        cuda_available = [bool]$deviceInfo.cuda_available
+        device_name = $deviceInfo.device_name
+        device_memory_bytes = $deviceInfo.device_memory_bytes
+        corpus_path = $corpus
+        corpus_sha256 = $finalInfo.corpus_sha256
+        validation_corpus_path = $validationCorpus
+        validation_corpus_sha256 = $finalInfo.validation_corpus_sha256
+        checkpoint_path = $checkpoint
+        previous_global_step = $initialStep
+        global_step = $finalStep
+        steps_completed = ($finalStep - $initialStep)
+        final_metrics = $lastMetric
+        validation_metrics = $validationMetric
+        training_log = $trainingLog
+        training_log_artifact = $artifactLogPath
+    }
+    $summary | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $summaryPath -Encoding UTF8
+    Write-Host "Verified training checkpoint at global step $finalStep (advanced $($finalStep - $initialStep) steps)."
+    Write-Host "Session summary: $summaryPath"
+    Write-Host "Training log: $trainingLog"
+    if ($env:GITHUB_STEP_SUMMARY) {
+        "## Stratagem training session`n`n- **Status:** verified success`n- **Runner:** $env:COMPUTERNAME`n- **Device:** $($deviceInfo.device_name)`n- **Global step:** $finalStep (advanced $($finalStep - $initialStep))`n- **Final loss / perplexity:** $($lastMetric.loss) / $($lastMetric.perplexity)`n- **Validation loss / perplexity:** $(if ($validationMetric) { "$($validationMetric.loss) / $($validationMetric.perplexity)" } else { "not configured" })`n- **Learning rate / gradient norm:** $($lastMetric.learning_rate) / $($lastMetric.gradient_norm)`n- **Elapsed:** $([math]::Round(([DateTime]::UtcNow - $sessionStarted).TotalMinutes, 2)) minutes" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+    }
+} catch {
+    $failureMessage = $_.Exception.Message
+    if ($env:GITHUB_WORKSPACE) {
+        if (Test-Path -LiteralPath $trainingLog -PathType Leaf) {
+            Copy-Item -LiteralPath $trainingLog -Destination (Join-Path $env:GITHUB_WORKSPACE "training-session.log") -Force
+        }
+        $failureSummary = [ordered]@{
+            status = "failed"
+            started_at_utc = $sessionStarted.ToString("o")
+            failed_at_utc = [DateTime]::UtcNow.ToString("o")
+            runner = $env:COMPUTERNAME
+            error = $failureMessage
+            training_log = $trainingLog
+        }
+        $failureSummary | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $summaryPath -Encoding UTF8
+    }
+    throw
+} finally {
     Pop-Location
 }
