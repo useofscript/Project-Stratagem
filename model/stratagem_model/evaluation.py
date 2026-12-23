@@ -8,9 +8,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import math
 import platform
-import re
 import time
 from collections import defaultdict
 from pathlib import Path
@@ -74,6 +72,8 @@ def load_tasks(path: Path) -> tuple[list[dict[str, Any]], str]:
             exact = task.get("expected_exact")
             if exact is not None and not isinstance(exact, str):
                 raise ValueError(f"line {line_number}: expected_exact must be a string")
+            if not required and exact is None:
+                raise ValueError(f"line {line_number}: each task needs expected_contains or expected_exact")
             flags = task.get("ignore_case", True)
             if not isinstance(flags, bool):
                 raise ValueError(f"line {line_number}: ignore_case must be a boolean")
