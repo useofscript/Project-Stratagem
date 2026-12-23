@@ -28,8 +28,9 @@ The defaults are greedy decoding, three attempts, 384 generated tokens, and a
 10-second execution limit. Attempts are capped at five, generation at 512
 tokens, and execution timeout at 60 seconds. The loop stops immediately when
 the tests pass. On failure, the retry prompt retains the original task and includes the previous candidate source plus bounded diagnostics. Feedback is truncated to fit the model context window.
-The report records the dataset and checkpoint fingerprints, per-attempt source
-hashes, test results, timings, and aggregate pass rate.
+The report records the dataset and checkpoint fingerprints, each generated
+candidate source and its hash, test results, timings, and aggregate pass rate.
+Review candidate source before reusing it; a passing test suite is not a security or correctness guarantee.
 
 ## Important limitations
 
