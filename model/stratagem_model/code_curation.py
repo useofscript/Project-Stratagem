@@ -100,6 +100,7 @@ def curate_code_repairs(
     source: str,
     license_name: str,
     heldout_paths: list[str | Path] | None = None,
+    overwrite: bool = False,
 ) -> dict[str, Any]:
     """Write approved passing repairs as SFT conversations and a provenance manifest."""
     tasks_file, report_file, approvals_file, output_file = map(
@@ -107,6 +108,9 @@ def curate_code_repairs(
     )
     if not source.strip() or not license_name.strip():
         raise ValueError("source and license_name must be explicit non-empty declarations")
+    manifest_path = output_file.with_suffix(output_file.suffix + ".manifest.json")
+    if not overwrite and (output_file.exists() or manifest_path.exists()):
+        raise FileExistsError(f"{output_file} or its manifest already exists; pass overwrite=True to replace")
     if output_file.resolve() in {
         tasks_file.resolve(), report_file.resolve(), approvals_file.resolve(),
         *(Path(p).resolve() for p in (heldout_paths or [])),
@@ -154,6 +158,8 @@ def curate_code_repairs(
         result = result_by_id.get(task_id)
         if result is None:
             raise ValueError(f"approved task {task_id!r} has no repair result")
+        if result.get("language") not in (None, task["language"]):
+            raise ValueError(f"approved task {task_id!r} repair language does not match its source task")
         attempts = result.get("attempts")
         if not isinstance(attempts, list) or not attempts:
             raise ValueError(f"approved task {task_id!r} has no recorded attempts")
@@ -215,7 +221,6 @@ def curate_code_repairs(
         "provenance": {"source": source.strip(), "license": license_name.strip()},
         "training_action": "none; output is a review artifact and is not ingested automatically",
     }
-    manifest_path = output_file.with_suffix(output_file.suffix + ".manifest.json")
     manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     return manifest
 
@@ -229,11 +234,13 @@ def main() -> None:
     parser.add_argument("--source", required=True, help="human-declared source/provenance label")
     parser.add_argument("--license", required=True, dest="license_name", help="human-declared SPDX/license or user-owned status")
     parser.add_argument("--output", required=True, type=Path, help="reviewable SFT JSONL output; never auto-ingested")
+    parser.add_argument("--force", action="store_true", help="replace an existing output and manifest")
     args = parser.parse_args()
     try:
         manifest = curate_code_repairs(
             args.tasks, args.report, args.approved_ids, args.output,
             source=args.source, license_name=args.license_name, heldout_paths=args.heldout,
+            overwrite=args.force,
         )
     except (OSError, UnicodeError, ValueError) as exc:
         parser.error(str(exc))
