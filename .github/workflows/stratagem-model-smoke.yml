@@ -123,3 +123,26 @@ jobs:
           assert state["validation_corpus_sha256"], "validation corpus hash was lost on resume"
           print(f"Verified resumed checkpoint at global step {state['step']}")
           PY
+      - name: Reject a changed validation corpus on resume
+        shell: bash
+        run: |
+          echo "This content changes the validation dataset." >> smoke-validation.txt
+          if python -m stratagem_model.train \
+            --data smoke-corpus.txt \
+            --validation-data smoke-validation.txt \
+            --out smoke-checkpoint \
+            --steps 1 \
+            --checkpoint-every 1 \
+            --context 32 \
+            --width 32 \
+            --heads 4 \
+            --layers 1 \
+            --batch-size 2 \
+            --grad-accum 1 \
+            --warmup-steps 0 \
+            --resume; then
+            echo "ERROR: changed validation corpus was accepted on resume"
+            exit 1
+          else
+            echo "Correctly rejected a changed validation corpus."
+          fi
