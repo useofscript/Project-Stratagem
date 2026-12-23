@@ -24,6 +24,9 @@ import io
 import json
 import os
 import re
+import shutil
+import ssl
+import subprocess
 import time
 import urllib.request
 from pathlib import Path
@@ -123,10 +126,39 @@ def check_book(raw: str) -> str:
     return text
 
 
+def _is_certificate_error(exc: BaseException) -> bool:
+    reason = getattr(exc, "reason", exc)
+    return isinstance(reason, ssl.SSLCertVerificationError) or "CERTIFICATE_VERIFY_FAILED" in str(exc)
+
+
+def _curl_get(url: str, timeout: float) -> bytes:
+    """Download with the system curl, which on Windows checks certificates
+    against the Windows certificate store (as browsers do). Verification
+    stays on; this only uses a different, system-provided trust store."""
+    curl = shutil.which("curl.exe") or shutil.which("curl")
+    if not curl:
+        raise RuntimeError("certificate check failed and no system curl is available")
+    result = subprocess.run(
+        [curl, "--fail", "--location", "--silent", "--show-error", "--max-time", str(int(timeout)),
+         "--user-agent", USER_AGENT, url],
+        capture_output=True, check=False,
+    )
+    if result.returncode != 0:
+        raise OSError(f"curl exit {result.returncode}: {result.stderr.decode('utf-8', 'replace').strip()[:200]}")
+    return result.stdout
+
+
 def _get(url: str, timeout: float = 60.0) -> bytes:
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 - fixed https hosts
-        return response.read()
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 - fixed https hosts
+            return response.read()
+    except Exception as exc:
+        # Python ships its own idea of which certificates to trust. When it
+        # can't verify a site that the system itself trusts, ask the system.
+        if _is_certificate_error(exc):
+            return _curl_get(url, timeout)
+        raise
 
 
 class Cache:

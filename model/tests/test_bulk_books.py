@@ -101,3 +101,42 @@ def test_fetch_resumes_and_stops_at_the_target(tmp_path, monkeypatch):
     second = fetch_books(cache, target_chars=10**9, fetch=fetch, delay=0, catalog_text=CATALOG)
     assert second["books"] == 4  # 101, then 105 and 106 and 107; 104 repeats 101's title and author
     assert all("/101-0.txt" not in url for url in calls[before:])
+
+
+def test_certificate_errors_fall_back_to_the_system_curl(monkeypatch):
+    import ssl
+    import subprocess
+    import urllib.error
+    import urllib.request
+
+    def refuse(request, timeout):
+        raise urllib.error.URLError(ssl.SSLCertVerificationError("CERTIFICATE_VERIFY_FAILED"))
+
+    calls = []
+
+    def fake_run(command, capture_output, check):
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 0, stdout=b"catalog bytes", stderr=b"")
+
+    monkeypatch.setattr(urllib.request, "urlopen", refuse)
+    monkeypatch.setattr(bulk_books.shutil, "which", lambda name: "/usr/bin/curl")
+    monkeypatch.setattr(bulk_books.subprocess, "run", fake_run)
+    assert bulk_books._get("https://example.org/pg_catalog.csv") == b"catalog bytes"
+    assert "--fail" in calls[0] and "--insecure" not in calls[0] and "-k" not in calls[0]
+
+
+def test_other_network_errors_are_not_retried_with_curl(monkeypatch):
+    import urllib.error
+    import urllib.request
+
+    def missing(request, timeout):
+        raise urllib.error.HTTPError("https://example.org/x", 404, "missing", None, None)
+
+    monkeypatch.setattr(urllib.request, "urlopen", missing)
+    monkeypatch.setattr(bulk_books.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no curl")))
+    try:
+        bulk_books._get("https://example.org/x")
+    except urllib.error.HTTPError:
+        pass
+    else:
+        raise AssertionError("expected the 404 to be raised")
