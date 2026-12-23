@@ -11,6 +11,7 @@ dependencies = ["torch>=2.2"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+vision = ["pillow>=10"]
 
 [project.scripts]
 stratagem-train = "stratagem_model.train:main"
@@ -27,6 +28,9 @@ stratagem-code-corpus = "stratagem_model.code_corpus:main"
 stratagem-evaluate = "stratagem_model.evaluation:main"
 stratagem-code-evaluate = "stratagem_model.code_sandbox:main"
 stratagem-read-file = "stratagem_model.file_input:main"
+stratagem-vision-train = "stratagem_model.vision_train:main"
+stratagem-describe = "stratagem_model.describe:main"
+stratagem-fetch-coco = "stratagem_model.coco_fetch:main"
 
 [tool.setuptools.packages.find]
 where = ["."]

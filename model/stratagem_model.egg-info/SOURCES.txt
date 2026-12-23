@@ -5,12 +5,14 @@ stratagem_model/agent_runtime.py
 stratagem_model/benchmark.py
 stratagem_model/bpe_tokenizer.py
 stratagem_model/bulk_books.py
+stratagem_model/coco_fetch.py
 stratagem_model/code_corpus.py
 stratagem_model/code_sandbox.py
 stratagem_model/config.py
 stratagem_model/contamination.py
 stratagem_model/corpus.py
 stratagem_model/dataset_prep.py
+stratagem_model/describe.py
 stratagem_model/evaluation.py
 stratagem_model/file_input.py
 stratagem_model/generate.py
@@ -30,6 +32,9 @@ stratagem_model/tokenizer.py
 stratagem_model/tokenizer_loader.py
 stratagem_model/tokenizer_train.py
 stratagem_model/train.py
+stratagem_model/vision.py
+stratagem_model/vision_data.py
+stratagem_model/vision_train.py
 stratagem_model.egg-info/PKG-INFO
 stratagem_model.egg-info/SOURCES.txt
 stratagem_model.egg-info/dependency_links.txt
@@ -40,6 +45,7 @@ tests/test_agent_runtime.py
 tests/test_benchmark.py
 tests/test_bpe_tokenizer.py
 tests/test_bulk_books.py
+tests/test_coco_fetch.py
 tests/test_code_corpus.py
 tests/test_code_sandbox.py
 tests/test_contamination.py
@@ -64,3 +70,4 @@ tests/test_streaming.py
 tests/test_training_checkpoint.py
 tests/test_training_schedule.py
 tests/test_validation.py
+tests/test_vision.py

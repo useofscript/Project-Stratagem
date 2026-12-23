@@ -296,7 +296,6 @@ def _parse_literal(content: bytes, index: int) -> tuple[bytes, int]:
 def _parse_value(content: bytes, index: int = 0):
     """Parse one PDF object (dict, array, ref, name, number, string). Returns (value, next_index)."""
     stack: list = []
-    pending_numbers: list = []
 
     def add(value):
         if stack:
@@ -308,9 +307,8 @@ def _parse_value(content: bytes, index: int = 0):
     for kind, value, index in tokens:
         if kind == "op" and value == "R" and stack and len(stack[-1]) >= 2 \
                 and isinstance(stack[-1][-1], float) and isinstance(stack[-1][-2], float):
-            generation = stack[-1].pop()
+            stack[-1].pop()  # generation number, not needed
             number = stack[-1].pop()
-            del generation
             if add(_Ref(int(number))):
                 return _Ref(int(number)), index
             continue
@@ -352,7 +350,6 @@ def _parse_value(content: bytes, index: int = 0):
                     return _Ref(int(value)), rest[1][2]
             return value, index
         stack[-1].append(value)
-    del pending_numbers
     return None, index
 
 
