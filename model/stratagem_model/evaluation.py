@@ -179,6 +179,8 @@ def evaluate_checkpoint(
         "checkpoint": {
             "path": str(checkpoint),
             "model_sha256": model_hash,
+            "config_sha256": sha256_file(checkpoint / "config.json"),
+            "tokenizer_sha256": sha256_file(checkpoint / "tokenizer.json"),
             "parameter_count": sum(parameter.numel() for parameter in model.parameters()),
             "config": {
                 "vocab_size": model.config.vocab_size,
