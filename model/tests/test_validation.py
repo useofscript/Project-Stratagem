@@ -28,11 +28,12 @@ def test_validation_rejects_too_short_corpus():
 
 
 
+@pytest.mark.parametrize("label", ["training", "validation"])
 @pytest.mark.parametrize("length", [0, 9])
-def test_corpus_length_guard_rejects_short_training_and_validation_data(length):
+def test_corpus_length_guard_rejects_short_training_and_validation_data(length, label):
     tokens = torch.zeros(length, dtype=torch.uint8)
-    with pytest.raises(ValueError, match="corpus is too small"):
-        _check_corpus_length(tokens, context=8, label="validation")
+    with pytest.raises(ValueError, match=f"{label} corpus is too small"):
+        _check_corpus_length(tokens, context=8, label=label)
 
 
 def test_corpus_length_guard_accepts_minimum_context_plus_target():
