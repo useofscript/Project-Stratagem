@@ -18,7 +18,7 @@ and attempts forced removal.
 
 ## Container restrictions
 
-The runner uses pinned language image tags and requires them to be present
+The runner uses fixed language image tags and requires them to be present
 locally (`--pull=never`). It does not execute a host fallback. Containers have:
 
 - no network (`--network none`);
@@ -27,7 +27,8 @@ locally (`--pull=never`). It does not execute a host fallback. Containers have:
 - a non-root UID;
 - 512 MiB memory, one CPU, 64 processes, and a 10-second default wall limit
   (configurable up to 60 seconds);
-- a bounded writable `/tmp` tmpfs for compiler output.
+- a bounded writable `/tmp` tmpfs for compiler output;
+- bounded streaming capture of stdout and stderr (16,000 characters each).
 
 Preload the images in a trusted setup step before using the runner:
 
@@ -36,8 +37,8 @@ docker pull python:3.12-slim
 docker pull rust:1.83-slim
 ```
 
-The source/test payload is limited to 128 KiB. The JSON report truncates each
-captured output stream to the last 16,000 characters.
+The source/test payload is limited to 128 KiB. The JSON report includes only
+the retained output tails.
 
 ## Security boundary and current scope
 
