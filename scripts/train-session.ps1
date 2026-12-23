@@ -156,6 +156,9 @@ print(json.dumps({
         }
     }
 
+    $artifactLogPath = if ($env:GITHUB_WORKSPACE) { Join-Path $env:GITHUB_WORKSPACE "training-session.log" } else { $trainingLog }
+    if ($env:GITHUB_WORKSPACE) { Copy-Item -LiteralPath $trainingLog -Destination $artifactLogPath -Force }
+
     $summary = [ordered]@{
         status = "success"
         started_at_utc = $sessionStarted.ToString("o")
@@ -177,11 +180,15 @@ print(json.dumps({
         steps_completed = ($finalStep - $initialStep)
         final_metrics = $lastMetric
         training_log = $trainingLog
+        training_log_artifact = $artifactLogPath
     }
     $summary | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $summaryPath -Encoding UTF8
     Write-Host "Verified training checkpoint at global step $finalStep (advanced $($finalStep - $initialStep) steps)."
     Write-Host "Session summary: $summaryPath"
     Write-Host "Training log: $trainingLog"
+    if ($env:GITHUB_STEP_SUMMARY) {
+        "## Stratagem training session`n`n- **Status:** verified success`n- **Runner:** $env:COMPUTERNAME`n- **Device:** $($deviceInfo.device_name)`n- **Global step:** $finalStep (advanced $($finalStep - $initialStep))`n- **Elapsed:** $([math]::Round(([DateTime]::UtcNow - $sessionStarted).TotalMinutes, 2)) minutes" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+    }
 } finally {
     Pop-Location
 }
