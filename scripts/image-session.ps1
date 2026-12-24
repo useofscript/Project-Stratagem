@@ -35,6 +35,7 @@ $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
 $sessionLog = Join-Path $logsDir "image-session-$stamp.log"
 $summaryPath = if ($env:GITHUB_WORKSPACE) { Join-Path $env:GITHUB_WORKSPACE "image-session-summary.json" } else { Join-Path $trainingRoot "image-session-summary.json" }
 $sessionStarted = [DateTime]::UtcNow
+. (Join-Path $PSScriptRoot "session-report.ps1")
 
 function Write-Summary {
     param([System.Collections.Specialized.OrderedDictionary]$Fields)
@@ -129,6 +130,15 @@ print(json.dumps({"cuda_available": available,
                 images_dir = $imagesDir
             })
             Write-Host "Download session done ($shards shards so far)."
+            Write-SessionReport -Python $python -TrainingRoot $trainingRoot -Entry ([ordered]@{
+                kind = "picture-download"
+                status = "downloading"
+                started = $sessionStarted.ToString("o")
+                finished = [DateTime]::UtcNow.ToString("o")
+                minutes = [math]::Round(([DateTime]::UtcNow - $sessionStarted).TotalMinutes, 1)
+                note = $(if (Test-Path -LiteralPath $complete -PathType Leaf) { "All pictures are downloaded ($shards files); the next picture session trains." } else { "$shards picture files so far; the next picture session carries on downloading." })
+                run = $env:GITHUB_RUN_ID
+            })
             return
         }
 
@@ -158,8 +168,17 @@ print(json.dumps({"cuda_available": available,
         )
     }
 
-    Invoke-Logged -What "Picture training" -Arguments $trainArgs
     $reportPath = Join-Path $visionOut "vision_report.json"
+    $previousStep = 0
+    $previousLoss = $null
+    if (Test-Path -LiteralPath $reportPath -PathType Leaf) {
+        try {
+            $previous = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json
+            $previousStep = [int]$previous.step
+            $previousLoss = $previous.heldout_loss
+        } catch { Write-Host "Could not read the last picture report; counting from step 0." }
+    }
+    Invoke-Logged -What "Picture training" -Arguments $trainArgs
     if (-not (Test-Path -LiteralPath $reportPath -PathType Leaf)) { throw "Picture training finished without writing $reportPath." }
     $report = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json
     if ([int]$report.step -lt 1 -or [double]::IsNaN([double]$report.heldout_loss)) { throw "Picture training did not produce a valid checkpoint." }
@@ -174,12 +193,36 @@ print(json.dumps({"cuda_available": available,
         examples = $report.examples
     })
     Write-Host "Picture training reached step $($report.step); held-out caption loss $($report.heldout_loss)."
-    if ($env:GITHUB_STEP_SUMMARY) {
-        "## Stratagem picture session`n`n- **Step:** $($report.step)`n- **Held-out caption loss:** $($report.heldout_loss)`n- **Word match:** $($report.word_match)" |
-            Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
-    }
+    $batchSize = if ($smoke) { 8 } else { 64 }
+    Write-SessionReport -Python $python -TrainingRoot $trainingRoot -Entry ([ordered]@{
+        kind = "pictures"
+        status = "trained"
+        started = $sessionStarted.ToString("o")
+        finished = [DateTime]::UtcNow.ToString("o")
+        minutes = [math]::Round(([DateTime]::UtcNow - $sessionStarted).TotalMinutes, 1)
+        start_step = $previousStep
+        end_step = [int]$report.step
+        start_loss = $previousLoss
+        end_loss = $report.heldout_loss
+        word_match = $report.word_match
+        seen = ([int]$report.step - $previousStep) * $batchSize
+        seen_unit = "pictures"
+        note = "Error score here is on pictures it never trained on."
+        examples = $report.examples
+        run = $env:GITHUB_RUN_ID
+    })
 } catch {
-    Write-Summary ([ordered]@{ status = "failed"; error = $_.Exception.Message })
+    $failureMessage = $_.Exception.Message
+    Write-Summary ([ordered]@{ status = "failed"; error = $failureMessage })
+    Write-SessionReport -Python $python -TrainingRoot $trainingRoot -Entry ([ordered]@{
+        kind = "pictures"
+        status = "failed"
+        started = $sessionStarted.ToString("o")
+        finished = [DateTime]::UtcNow.ToString("o")
+        minutes = [math]::Round(([DateTime]::UtcNow - $sessionStarted).TotalMinutes, 1)
+        error = $failureMessage
+        run = $env:GITHUB_RUN_ID
+    })
     throw
 } finally {
     Pop-Location

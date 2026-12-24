@@ -5,12 +5,14 @@ on:
     paths:
       - "model/**"
       - "scripts/train-session.ps1"
+      - "scripts/session-report.ps1"
       - ".github/workflows/stratagem-model-smoke.yml"
   push:
     branches: [main]
     paths:
       - "model/**"
       - "scripts/train-session.ps1"
+      - "scripts/session-report.ps1"
       - ".github/workflows/stratagem-model-smoke.yml"
 
 permissions:
@@ -76,6 +78,11 @@ jobs:
           $summary = Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE "training-session-summary.json") -Raw | ConvertFrom-Json
           if ($summary.status -ne "success" -or [int]$summary.previous_global_step -lt 1) { throw "The second session did not resume." }
           Write-Host "Resumed from step $($summary.previous_global_step) to $($summary.global_step)."
+          $history = @(Get-Content -LiteralPath (Join-Path $env:STRATAGEM_TRAINING_DIR "logs\sessions.jsonl"))
+          if ($history.Count -ne 2) { throw "Expected 2 sessions in the history file, found $($history.Count)." }
+          $page = Get-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Raw
+          if ($page -notmatch "Stratagem text session: worked" -or $page -notmatch "Last 2 sessions" -or $page -notmatch "What it writes now") { throw "The session report is missing from the run's page." }
+          Write-Host "Session report written for both sessions."
   cpu-training-smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 15
