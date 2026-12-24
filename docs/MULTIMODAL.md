@@ -53,8 +53,10 @@ today a file mostly helps with short snippets. The fixes, in order of how
 much they help:
 
 1. **Pick the relevant part of the file.** When the file plus the question
-   is longer than the context, choose the chunks that share the most words
-   with the question. Cheap, no retraining. Next step after this PR.
+   is longer than the context, Stratagem keeps the pieces of each file that
+   share the most words with the question, in their original order, and
+   says so at the top of the file block. Cheap, no retraining. Done (serve
+   and `stratagem-generate --file`).
 2. **Longer context.** Training at 2,048 bytes puts 4x more positions in
    every sample (attention cost grows faster than that) and means continuing the 60M run with a
    longer position table (or restarting). That is a training-run decision
@@ -186,7 +188,7 @@ sessions; manual runs from the Actions tab always work.
 3. COCO fetch script for the runner (filters licences, writes shards and a
    licence manifest). Not run in CI. Done, not yet run.
 4. Image parts in `stratagem-serve` (`--vision-checkpoint`). Done.
-5. Pick-the-relevant-chunk for long files.
+5. Pick-the-relevant-chunk for long files. Done.
 6. V1 training on Script's PC: 1 in every 4 sessions (Script's choice). Set up.
 
 ## Commands
