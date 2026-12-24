@@ -147,16 +147,25 @@ used.
 
 ### Sharing the GPU with text training
 
-The self-hosted runner runs one job at a time, so image and text sessions
-cannot collide; they take turns. Nothing image-related is scheduled by this
-work. When V1 is ready, the proposal for Script is one of:
+Script chose (Dec 23 2026): **picture training takes 1 in every 4 sessions.**
 
-1. image sessions only when started by hand from the Actions tab,
-2. one image session for every three text sessions (about 25% of GPU time), or
-3. image sessions overnight only.
+`.github/workflows/stratagem-image-training.yml` listens for finished text
+sessions. After every 3rd successful one it queues a picture session
+(`scripts/image-session.ps1`). The runner runs one job at a time, so the
+picture session waits for the text session in progress and runs before the
+next text session. Each picture session is bounded like a text session
+(18 minutes, then a checkpoint) and does one of two things:
 
-The image trainer writes to its own checkpoint folder and never modifies the
-text checkpoint.
+1. Until all licence-checked COCO pictures are downloaded, it downloads
+   (resumable, stops between shards when its time is up). Pillow is
+   installed through the `vision` extra in this step.
+2. After that, it trains the vision encoder against a fixed copy of the text
+   model (`checkpoints\vision-lm-snapshot`, made once from
+   `checkpoints\stratagem-60m`). The live text checkpoint is never written.
+
+If text training stops, picture sessions stop with it. Setting the
+repository variable `STRATAGEM_IMAGE_TRAINING` to `false` pauses picture
+sessions; manual runs from the Actions tab always work.
 
 ### Libraries
 
@@ -174,7 +183,7 @@ text checkpoint.
    licence manifest). Not run in CI. Done, not yet run.
 4. Image parts in `stratagem-serve` once a vision checkpoint exists.
 5. Pick-the-relevant-chunk for long files.
-6. V1 training on Script's PC, after Script agrees how GPU time is shared.
+6. V1 training on Script's PC: 1 in every 4 sessions (Script's choice). Set up.
 
 ## Commands
 

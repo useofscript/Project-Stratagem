@@ -87,3 +87,14 @@ def test_shards_manifest_and_resume(tmp_path):
     write_licence_notes(tmp_path, again, "abc", 16)
     notes = (tmp_path / "LICENSES.md").read_text()
     assert "CC BY 4.0" in notes and "CC BY 2.0: 1 pictures" in notes and "ShareAlike" in notes
+
+
+def test_fetch_stops_between_shards_when_time_is_up(tmp_path):
+    items = select_images(caption_file(), "train")
+    pictures = {item["coco_url"]: _jpeg((5, 5, 5)) for item in items}
+    totals = build_shards(items, tmp_path, image_size=16, fetch=pictures.__getitem__, workers=1, shard_size=1,
+                          log=lambda _: None, deadline=0.0)
+    assert totals["complete"] is False and totals["images"] == 0
+    finished = build_shards(items, tmp_path, image_size=16, fetch=pictures.__getitem__, workers=1, shard_size=1,
+                            log=lambda _: None)
+    assert finished["complete"] is True and finished["images"] == 3
