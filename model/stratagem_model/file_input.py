@@ -61,6 +61,15 @@ class FileAttachment:
     note: str = ""
     data: bytes = b""  # raw bytes, kept only for images
 
+    def excerpt(self, query: str, max_chars: int) -> "FileAttachment":
+        """A copy holding only the parts that best match ``query`` (for a small context)."""
+        text, cut = relevant_excerpt(self.text, query, max_chars)
+        if not cut:
+            return self
+        note = "showing only the parts that best match the question"
+        return FileAttachment(self.name, self.kind, text, self.language, False,
+                              f"{self.note}; {note}" if self.note else note, self.data)
+
     def as_prompt_text(self) -> str:
         """Render the attachment as a tagged block for the prompt."""
         if self.kind == "image":
@@ -74,6 +83,79 @@ class FileAttachment:
             lines.append("[file cut short here]")
         lines.append("</file>")
         return "\n".join(lines)
+
+
+_WORD = re.compile(r"[A-Za-z0-9_]{3,}")
+_STOP_WORDS = {
+    "the", "and", "for", "are", "but", "not", "you", "your", "with", "this", "that", "what", "does", "how",
+    "why", "can", "from", "have", "has", "was", "were", "will", "would", "should", "could", "about", "into",
+    "there", "their", "them", "then", "than", "which", "who", "when", "where", "file", "files", "tell", "please",
+    "explain", "show", "make", "find", "mean", "means",
+}
+
+
+def _chunks(text: str, size: int) -> list[str]:
+    """Split text into pieces of about ``size`` characters, preferring line breaks."""
+    pieces: list[str] = []
+    current = ""
+    for line in text.splitlines(keepends=True):
+        while len(line) > size:
+            if current:
+                pieces.append(current)
+                current = ""
+            pieces.append(line[:size])
+            line = line[size:]
+        if len(current) + len(line) > size and current:
+            pieces.append(current)
+            current = ""
+        current += line
+    if current:
+        pieces.append(current)
+    return pieces
+
+
+def relevant_excerpt(text: str, query: str, max_chars: int, *, chunk_chars: int = 240) -> tuple[str, bool]:
+    """Keep the parts of ``text`` that share the most words with ``query``, in their original order.
+
+    Returns (excerpt, whether anything was left out). Without useful query
+    words the start of the text is kept.
+    """
+    if max_chars < 1:
+        return "", bool(text)
+    if len(text) <= max_chars:
+        return text, False
+    words = {w.lower() for w in _WORD.findall(query or "")} - _STOP_WORDS
+    pieces = _chunks(text, max(16, min(chunk_chars, max_chars // 3)))
+    scores = []
+    for index, piece in enumerate(pieces):
+        found = {w.lower() for w in _WORD.findall(piece)}
+        scores.append((len(words & found), -index))
+    if not words or max(score for score, _ in scores) == 0:
+        return text[:max_chars], True
+    separator = "\n...\n"
+    chosen: list[int] = []
+    used = 0
+    for score, negative_index in sorted(scores, reverse=True):
+        if score == 0:
+            break
+        index = -negative_index
+        cost = len(pieces[index]) + (len(separator) if chosen else 0)
+        if used + cost > max_chars:
+            continue
+        chosen.append(index)
+        used += cost
+    if not chosen:
+        best = -max(scores)[1]
+        return pieces[best][:max_chars], True
+    chosen.sort()
+    parts = [pieces[chosen[0]]]
+    for previous, index in zip(chosen, chosen[1:]):
+        parts.append(separator if index != previous + 1 else "")
+        parts.append(pieces[index])
+    excerpt = "".join(parts)
+    if chosen[0] != 0:
+        excerpt = "...\n" + excerpt if used + 4 <= max_chars else excerpt
+    return excerpt, True
 
 
 def safe_display_name(name: str) -> str:

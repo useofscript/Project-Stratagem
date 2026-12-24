@@ -30,8 +30,13 @@ def _data_url(part: dict, index: int) -> str:
         raise ValueError(f"content part {index}: pictures must be sent as base64 data URLs")
     return value
 
-def content_pieces(content: Any) -> tuple[list[tuple[str, Any]], int]:
-    """Split message content into ("text", str) and ("image", bytes) pieces. Returns (pieces, files read)."""
+def content_pieces(content: Any, *, file_chars: int | None = None, query: str = ""
+                   ) -> tuple[list[tuple[str, Any]], int]:
+    """Split message content into ("text", str) and ("image", bytes) pieces. Returns (pieces, files read).
+
+    With ``file_chars``, each text file, code file or PDF is cut down to the
+    parts that best match ``query`` within that many characters.
+    """
     if isinstance(content, str):
         return [("text", content)], 0
     if not isinstance(content, list) or not content:
@@ -62,6 +67,8 @@ def content_pieces(content: Any) -> tuple[list[tuple[str, Any]], int]:
             if attachment.kind == "image":
                 pieces.append(("image", attachment.data))
             else:
+                if file_chars is not None:
+                    attachment = attachment.excerpt(query, file_chars)
                 pieces.append(("text", attachment.as_prompt_text()))
         elif kind in {"image_url", "input_image", "image"}:
             try:
@@ -75,7 +82,7 @@ def content_pieces(content: Any) -> tuple[list[tuple[str, Any]], int]:
             raise ValueError(f"content part {index} has an unsupported type")
     return pieces, files
 
-def message_text(content: Any) -> tuple[str, int]:
+def message_text(content: Any, *, file_chars: int | None = None, query: str = "") -> tuple[str, int]:
     """Flatten OpenAI-style message content into text. Returns (text, files read).
 
     Accepts a plain string, or a list of parts: ``{"type":"text"}`` and
@@ -87,10 +94,49 @@ def message_text(content: Any) -> tuple[str, int]:
     if isinstance(content, list) and any(isinstance(part, dict) and part.get("type") in {"image_url", "input_image", "image"}
                                          for part in content):
         raise ValueError(NO_VISION)
-    pieces, files = content_pieces(content)
+    pieces, files = content_pieces(content, file_chars=file_chars, query=query)
     if any(kind == "image" for kind, _ in pieces):
         raise ValueError(NO_VISION)
     return "\n".join(value for _, value in pieces), files
+
+def latest_question(messages: Any) -> str:
+    """Text the person typed in the newest user message (files and pictures left out)."""
+    if not isinstance(messages, list):
+        return ""
+    for message in reversed(messages):
+        if isinstance(message, dict) and message.get("role") == "user":
+            content = message.get("content")
+            if isinstance(content, str):
+                return content
+            if isinstance(content, list):
+                return "\n".join(part.get("text", "") for part in content
+                                 if isinstance(part, dict) and part.get("type") == "text"
+                                 and isinstance(part.get("text"), str))
+    return ""
+
+def count_files(messages: Any) -> int:
+    if not isinstance(messages, list):
+        return 0
+    return sum(1 for message in messages if isinstance(message, dict) and isinstance(message.get("content"), list)
+               for part in message["content"] if isinstance(part, dict) and part.get("type") == "file")
+
+def fit_files(encode, messages: list[dict[str, Any]], context_length: int):
+    """Encode ``messages``; if they are too long and hold files, keep only the best-matching file parts.
+
+    ``encode(file_chars, query)`` returns a result whose first item is the token list.
+    """
+    result = encode(None, "")
+    files = count_files(messages)
+    if len(result[0] if isinstance(result, tuple) else result) <= context_length or not files:
+        return result
+    query = latest_question(messages)
+    budget = max(64, context_length // files)
+    while True:
+        result = encode(budget, query)
+        size = len(result[0] if isinstance(result, tuple) else result)
+        if size <= context_length or budget <= 64:
+            return result
+        budget = max(64, budget - (size - context_length) // files - 16)
 
 def messages_have_images(messages: Any) -> bool:
     if not isinstance(messages, list):
@@ -108,7 +154,8 @@ def messages_have_images(messages: Any) -> bool:
                         return True
     return False
 
-def encode_chat_prompt_with_images(messages: list[dict[str, Any]], tokenizer: Any, num_patches: int
+def encode_chat_prompt_with_images(messages: list[dict[str, Any]], tokenizer: Any, num_patches: int,
+                                   *, file_chars: int | None = None, query: str = ""
                                    ) -> tuple[list[int], list[bool], list[bytes]]:
     """Like ``encode_chat_prompt`` but each picture becomes ``<image>`` + image positions + ``</image>``."""
     if not isinstance(messages, list) or not messages:
@@ -125,7 +172,7 @@ def encode_chat_prompt_with_images(messages: list[dict[str, Any]], tokenizer: An
         role = message.get("role")
         if role not in {"system", "user", "assistant", "tool"}:
             raise ValueError(f"message {index} has an unsupported role")
-        pieces, _ = content_pieces(message.get("content"))
+        pieces, _ = content_pieces(message.get("content"), file_chars=file_chars, query=query)
         if not any(kind == "image" or value.strip() for kind, value in pieces):
             raise ValueError(f"message {index} content must not be empty")
         add(tokenizer.encode(f"\n<{role}>\n"))
@@ -158,7 +205,10 @@ def generate_with_images(vlm: Any, tokenizer: Any, messages: list[dict[str, Any]
     from .vision_data import load_image
 
     context = vlm.language_model.config.context_length
-    ids, mask, images = encode_chat_prompt_with_images(messages, tokenizer, vlm.config.num_patches)
+    ids, mask, images = fit_files(
+        lambda chars, query: encode_chat_prompt_with_images(messages, tokenizer, vlm.config.num_patches,
+                                                            file_chars=chars, query=query),
+        messages, context - 1)
     if len(ids) >= context:
         # Drop the oldest text, but never part of a picture.
         cut = len(ids) - (context - 1)
@@ -199,7 +249,8 @@ def generate_with_images(vlm: Any, tokenizer: Any, messages: list[dict[str, Any]
                 on_token(tail)
     return tokenizer.decode(generated), prompt_tokens, len(generated)
 
-def encode_chat_prompt(messages: list[dict[str, Any]], tokenizer: Any) -> list[int]:
+def encode_chat_prompt(messages: list[dict[str, Any]], tokenizer: Any, *, file_chars: int | None = None,
+                       query: str = "") -> list[int]:
     if not isinstance(messages, list) or not messages:
         raise ValueError("messages must be a non-empty array")
     ids = [tokenizer.bos_id]
@@ -209,7 +260,7 @@ def encode_chat_prompt(messages: list[dict[str, Any]], tokenizer: Any) -> list[i
         role, content = message.get("role"), message.get("content")
         if role not in {"system", "user", "assistant", "tool"}:
             raise ValueError(f"message {index} has an unsupported role")
-        content, _ = message_text(content)
+        content, _ = message_text(content, file_chars=file_chars, query=query)
         if not content.strip():
             raise ValueError(f"message {index} content must not be empty")
         ids.extend(tokenizer.encode(f"\n<{role}>\n"))
@@ -233,7 +284,8 @@ def generate_completion(model: StratagemLM, tokenizer: Any, messages: list[dict[
         vlm, vision_tokenizer = vision
         return generate_with_images(vlm, vision_tokenizer, messages, max_tokens=max_tokens,
                                     temperature=temperature, on_token=on_token)
-    input_ids = encode_chat_prompt(messages, tokenizer)[-model.config.context_length:]
+    input_ids = fit_files(lambda chars, query: encode_chat_prompt(messages, tokenizer, file_chars=chars, query=query),
+                          messages, model.config.context_length)[-model.config.context_length:]
     prompt_tokens = len(input_ids)
     tokens = torch.tensor([input_ids], dtype=torch.long, device=next(model.parameters()).device)
     generated: list[int] = []

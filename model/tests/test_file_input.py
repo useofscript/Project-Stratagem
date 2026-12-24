@@ -202,3 +202,39 @@ def test_bad_parts_are_refused():
     for content in ([], [{"type": "audio"}], [{"type": "text", "text": 5}], [_file_part("b.bin", b"\x00\x01\x02")]):
         with pytest.raises(ValueError):
             message_text(content)
+
+
+def test_relevant_excerpt_keeps_the_matching_parts_in_order():
+    from stratagem_model.file_input import relevant_excerpt
+
+    lines = [f"filler line {n} about nothing in particular" for n in range(200)]
+    lines[120] = "local function DealDamage(target, amount) target.Health -= amount end"
+    lines[40] = "-- DealDamage is called when the sword touches a player"
+    text = "\n".join(lines)
+    excerpt, cut = relevant_excerpt(text, "What does DealDamage do to the target?", 300)
+    assert cut and len(excerpt) <= 300
+    assert "DealDamage(target, amount)" in excerpt and "sword touches" in excerpt
+    assert excerpt.index("sword touches") < excerpt.index("DealDamage(target")
+    head, cut_head = relevant_excerpt(text, "", 50)
+    assert cut_head and head == text[:50]
+    assert relevant_excerpt("short", "anything", 50) == ("short", False)
+
+
+def test_long_files_are_cut_to_fit_the_context_around_the_question():
+    from stratagem_model.serve import fit_files
+
+    lines = [f"Chapter text {n}, the weather was mild and nothing happened." for n in range(400)]
+    lines[300] = "The secret door opens when you pull the third candle."
+    data = "\n".join(lines).encode()
+    messages = [{"role": "user", "content": [_file_part("story.txt", data),
+                                             {"type": "text", "text": "How does the secret door open?"}]}]
+    tokenizer = ByteTokenizer()
+    ids = fit_files(lambda chars, query: encode_chat_prompt(messages, tokenizer, file_chars=chars, query=query),
+                    messages, 512)
+    text = tokenizer.decode(ids)
+    assert len(ids) <= 512
+    assert "third candle" in text and text.rstrip().endswith("How does the secret door open?\n<assistant>")
+    assert "best match the question" in text
+    short = [{"role": "user", "content": [_file_part("a.txt", b"tiny"), {"type": "text", "text": "hi"}]}]
+    assert fit_files(lambda c, q: encode_chat_prompt(short, tokenizer, file_chars=c, query=q), short, 512) == \
+        encode_chat_prompt(short, tokenizer)

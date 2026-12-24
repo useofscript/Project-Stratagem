@@ -22,7 +22,7 @@ def main() -> None:
     args = parser.parse_args()
     if args.tokens < 0:
         parser.error("--tokens cannot be negative")
-    blocks = []
+    attachments = []
     for path in args.file:
         try:
             attachment = read_file_path(path)
@@ -30,8 +30,11 @@ def main() -> None:
             parser.error(f"{path}: {exc}")
         if attachment.kind == "image":
             parser.error(f"{path}: this checkpoint can't see images yet")
-        blocks.append(attachment.as_prompt_text())
-    prompt = "\n".join(blocks + ([args.prompt] if args.prompt else []))
+        attachments.append(attachment)
+
+    def build_prompt(file_chars=None):
+        blocks = [(a if file_chars is None else a.excerpt(args.prompt, file_chars)).as_prompt_text() for a in attachments]
+        return "\n".join(blocks + ([args.prompt] if args.prompt else []))
 
     directory = Path(args.checkpoint)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -42,7 +45,12 @@ def main() -> None:
     checkpoint = torch.load(directory / "model.pt", map_location=device, weights_only=True)
     model = StratagemLM(config).to(device)
     model.load_state_dict(checkpoint["model"])
-    prompt_ids = tokenizer.encode(prompt, add_bos=True) or [tokenizer.bos_id]
+    prompt_ids = tokenizer.encode(build_prompt(), add_bos=True) or [tokenizer.bos_id]
+    budget = config.context_length // max(1, len(attachments))
+    while attachments and len(prompt_ids) > config.context_length and budget > 64:
+        # Keep the parts of each file that best match the question.
+        prompt_ids = tokenizer.encode(build_prompt(budget), add_bos=True)
+        budget -= max(16, (len(prompt_ids) - config.context_length) // len(attachments))
     if len(prompt_ids) > config.context_length:
         print(f"[note] the prompt is {len(prompt_ids)} tokens but this model reads {config.context_length}; "
               "only the end is used.")
