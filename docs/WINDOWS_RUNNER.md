@@ -118,6 +118,21 @@ To turn it off again, delete the variable or set it to anything else; the
 current session finishes and no new one starts. Your PC has to stay awake and
 online, with the runner running, for sessions to run.
 
+## 9. See each training session
+
+Every text and picture session writes a short report on its own page:
+
+1. Open the repository on GitHub (the phone app or the website).
+2. Tap **Actions**, then **Stratagem local training sessions** (text) or
+   **Stratagem picture training sessions** (pictures).
+3. Tap a run. The report is on the run's first page, under **Summary**.
+
+Each report says whether the session worked, the step and error score at
+the start and end (lower is better), how long it ran, how much it read, and
+a short sample of what Stratagem writes now (or its picture captions). Below
+that is a table of the last 20 sessions. The history behind that table is in
+`StratagemTraining\logs\sessions.jsonl` on the training PC.
+
 ## Safety
 
 A self-hosted runner runs repository code on your PC. Keep the repository's

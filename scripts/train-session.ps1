@@ -35,6 +35,8 @@ $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
 $trainingLog = Join-Path $logsDir "training-$stamp.log"
 $summaryPath = if ($env:GITHUB_WORKSPACE) { Join-Path $env:GITHUB_WORKSPACE "training-session-summary.json" } else { Join-Path $trainingRoot "training-session-summary.json" }
 $sessionStarted = [DateTime]::UtcNow
+. (Join-Path $PSScriptRoot "session-report.ps1")
+$archivedNote = ""
 
 Write-Host "Stratagem training session"
 Write-Host "Runner: $env:COMPUTERNAME / $env:USERNAME"
@@ -111,8 +113,10 @@ print(json.dumps({
     if ($env:STRATAGEM_TINY_MODEL -eq "1") {
         # Only for the CI check of this script on a CPU-only Windows machine.
         $trainArgs += @("--context", "32", "--width", "32", "--heads", "2", "--layers", "1", "--batch-size", "2", "--grad-accum", "1", "--warmup-steps", "2")
+        $bytesPerStep = 32 * 2 * 1
     } else {
         $trainArgs += @("--context", "512", "--width", "640", "--heads", "10", "--layers", "12", "--batch-size", "16", "--grad-accum", "2", "--warmup-steps", "1000")
+        $bytesPerStep = 512 * 16 * 2
     }
     if ($validationCorpus) { $trainArgs += @("--validation-data", $validationCorpus) }
 
@@ -160,6 +164,7 @@ print(json.dumps({
             if (Test-Path -LiteralPath $archive) { $archive = "$archive-$(Get-Date -Format yyyyMMddHHmmss)" }
             Write-Host "Training or validation corpus changed. Preserving the previous run at '$archive' and initializing from its model weights."
             Move-Item -LiteralPath $checkpoint -Destination $archive -ErrorAction Stop
+            $archivedNote = "The training text changed, so the step count started again from 0. What it had learned was kept."
             $trainArgs += @("--init-from", $archive)
         }
     } else {
@@ -210,6 +215,8 @@ print(json.dumps({
     if (-not $lastMetric) {
         throw "Training advanced the checkpoint but emitted no parseable loss/learning-rate/gradient metrics. The run is not considered verified."
     }
+    $firstMatch = [regex]::Match($metricLines[0].Line, 'loss\s+([0-9.eE+-]+)')
+    $firstLoss = if ($firstMatch.Success) { [double]$firstMatch.Groups[1].Value } else { $null }
     if ($lastMetric.global_step -ne $finalStep) {
         throw "The final training metric step ($($lastMetric.global_step)) does not match the saved checkpoint step ($finalStep)."
     }
@@ -264,9 +271,21 @@ print(json.dumps({
     Write-Host "Verified training checkpoint at global step $finalStep (advanced $($finalStep - $initialStep) steps)."
     Write-Host "Session summary: $summaryPath"
     Write-Host "Training log: $trainingLog"
-    if ($env:GITHUB_STEP_SUMMARY) {
-        "## Stratagem training session`n`n- **Status:** verified success`n- **Runner:** $env:COMPUTERNAME`n- **Device:** $($deviceInfo.device_name)`n- **Global step:** $finalStep (advanced $($finalStep - $initialStep))`n- **Final loss / perplexity:** $($lastMetric.loss) / $($lastMetric.perplexity)`n- **Validation loss / perplexity:** $(if ($validationMetric) { "$($validationMetric.loss) / $($validationMetric.perplexity)" } else { "not configured" })`n- **Learning rate / gradient norm:** $($lastMetric.learning_rate) / $($lastMetric.gradient_norm)`n- **Elapsed:** $([math]::Round(([DateTime]::UtcNow - $sessionStarted).TotalMinutes, 2)) minutes" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
-    }
+    Write-SessionReport -Python $python -TrainingRoot $trainingRoot -SampleFrom $checkpoint -Entry ([ordered]@{
+        kind = "text"
+        status = "success"
+        started = $sessionStarted.ToString("o")
+        finished = [DateTime]::UtcNow.ToString("o")
+        minutes = [math]::Round(([DateTime]::UtcNow - $sessionStarted).TotalMinutes, 1)
+        start_step = $initialStep
+        end_step = $finalStep
+        start_loss = $firstLoss
+        end_loss = $lastMetric.loss
+        seen = ($finalStep - $initialStep) * $bytesPerStep
+        seen_unit = "letters and symbols of text"
+        note = $archivedNote
+        run = $env:GITHUB_RUN_ID
+    })
 } catch {
     $failureMessage = $_.Exception.Message
     if ($env:GITHUB_WORKSPACE) {
@@ -283,6 +302,15 @@ print(json.dumps({
         }
         $failureSummary | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $summaryPath -Encoding UTF8
     }
+    Write-SessionReport -Python $python -TrainingRoot $trainingRoot -Entry ([ordered]@{
+        kind = "text"
+        status = "failed"
+        started = $sessionStarted.ToString("o")
+        finished = [DateTime]::UtcNow.ToString("o")
+        minutes = [math]::Round(([DateTime]::UtcNow - $sessionStarted).TotalMinutes, 1)
+        error = $failureMessage
+        run = $env:GITHUB_RUN_ID
+    })
     throw
 } finally {
     Pop-Location
