@@ -33,7 +33,9 @@ stratagem-generate --checkpoint .\checkpoints\stratagem-60m --file .\Sword.luau 
 ```
 
 `stratagem-serve` accepts the same files as OpenAI-style `file` content
-parts. Images are recognised but refused until a vision checkpoint exists.
+parts. Pictures are answered when the server is started with
+`--vision-checkpoint` (a folder from `stratagem-vision-train`); otherwise
+they are refused with a clear message.
 The current model only reads 512 bytes at a time, so long files are cut.
 See `docs/MULTIMODAL.md` for the plan, including images.
 
