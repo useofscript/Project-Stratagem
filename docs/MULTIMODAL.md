@@ -181,7 +181,7 @@ sessions; manual runs from the Actions tab always work.
    data and a captioning trainer, all tested on CPU in CI. Done.
 3. COCO fetch script for the runner (filters licences, writes shards and a
    licence manifest). Not run in CI. Done, not yet run.
-4. Image parts in `stratagem-serve` once a vision checkpoint exists.
+4. Image parts in `stratagem-serve` (`--vision-checkpoint`). Done.
 5. Pick-the-relevant-chunk for long files.
 6. V1 training on Script's PC: 1 in every 4 sessions (Script's choice). Set up.
 
@@ -206,7 +206,16 @@ stratagem-vision-train --lm-checkpoint $env:USERPROFILE\StratagemTraining\checkp
 
 # Ask it about a picture.
 stratagem-describe --checkpoint $env:USERPROFILE\StratagemTraining\checkpoints\vision-v1 .\photo.jpg
+
+# Or let the chat server answer about pictures sent as image_url data URLs
+# or picture files (up to 6 per request; remote addresses are never fetched).
+stratagem-serve --checkpoint $env:USERPROFILE\StratagemTraining\checkpoints\stratagem-60m `
+  --vision-checkpoint $env:USERPROFILE\StratagemTraining\checkpoints\vision-v1
 ```
+
+Messages with pictures are answered by the text model the vision checkpoint
+was trained with (the fixed copy); messages without pictures still use the
+`--checkpoint` model.
 
 The vision checkpoint records the SHA-256 of the text model it was trained
 against. If the text model keeps training, its weights change, so stage V1

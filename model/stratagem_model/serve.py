@@ -10,25 +10,33 @@ from .config import ModelConfig
 from .model import StratagemLM
 from .inference import forward_with_cache
 from .tokenizer_loader import load_tokenizer
-from .file_input import FileInputError, decode_data_url, read_file_bytes
+from .file_input import FileInputError, decode_data_url, image_format, read_file_bytes
 
 MODEL_ID = "stratagem-native"
 MAX_REQUEST_BYTES = 24 * 1024 * 1024
 MAX_FILES_PER_REQUEST = 16
 
-def message_text(content: Any) -> tuple[str, int]:
-    """Flatten OpenAI-style message content into text. Returns (text, files read).
+MAX_IMAGES_PER_REQUEST = 6
+NO_VISION = "this Stratagem checkpoint can't see images yet"
 
-    Accepts a plain string, or a list of parts: ``{"type":"text"}`` and
-    ``{"type":"file","file":{"filename":...,"file_data":"data:...;base64,..."}}``.
-    Text files, code and PDFs become tagged ``<file>`` blocks. Images are
-    refused until a checkpoint with a trained vision encoder is loaded.
-    """
+def _data_url(part: dict, index: int) -> str:
+    value = part.get("image_url")
+    if isinstance(value, dict):
+        value = value.get("url")
+    if value is None:
+        value = part.get("image")
+    if not isinstance(value, str) or not value.startswith("data:"):
+        # Remote addresses are never fetched: the server stays offline.
+        raise ValueError(f"content part {index}: pictures must be sent as base64 data URLs")
+    return value
+
+def content_pieces(content: Any) -> tuple[list[tuple[str, Any]], int]:
+    """Split message content into ("text", str) and ("image", bytes) pieces. Returns (pieces, files read)."""
     if isinstance(content, str):
-        return content, 0
+        return [("text", content)], 0
     if not isinstance(content, list) or not content:
         raise ValueError("content must be a string or a non-empty array of parts")
-    pieces: list[str] = []
+    pieces: list[tuple[str, Any]] = []
     files = 0
     for index, part in enumerate(content):
         if not isinstance(part, dict):
@@ -38,7 +46,7 @@ def message_text(content: Any) -> tuple[str, int]:
             text = part.get("text")
             if not isinstance(text, str):
                 raise ValueError(f"content part {index} text must be a string")
-            pieces.append(text)
+            pieces.append(("text", text))
         elif kind == "file":
             details = part.get("file")
             if not isinstance(details, dict):
@@ -52,13 +60,144 @@ def message_text(content: Any) -> tuple[str, int]:
             except FileInputError as exc:
                 raise ValueError(f"content part {index}: {exc}") from exc
             if attachment.kind == "image":
-                raise ValueError("this Stratagem checkpoint can't see images yet")
-            pieces.append(attachment.as_prompt_text())
+                pieces.append(("image", attachment.data))
+            else:
+                pieces.append(("text", attachment.as_prompt_text()))
         elif kind in {"image_url", "input_image", "image"}:
-            raise ValueError("this Stratagem checkpoint can't see images yet")
+            try:
+                _, data = decode_data_url(_data_url(part, index))
+            except FileInputError as exc:
+                raise ValueError(f"content part {index}: {exc}") from exc
+            if not image_format(data):
+                raise ValueError(f"content part {index} is not a PNG, JPEG, GIF, BMP or WebP picture")
+            pieces.append(("image", data))
         else:
             raise ValueError(f"content part {index} has an unsupported type")
-    return "\n".join(pieces), files
+    return pieces, files
+
+def message_text(content: Any) -> tuple[str, int]:
+    """Flatten OpenAI-style message content into text. Returns (text, files read).
+
+    Accepts a plain string, or a list of parts: ``{"type":"text"}`` and
+    ``{"type":"file","file":{"filename":...,"file_data":"data:...;base64,..."}}``.
+    Text files, code and PDFs become tagged ``<file>`` blocks. Pictures are
+    refused here; ``encode_chat_prompt_with_images`` handles them when a
+    vision checkpoint is loaded.
+    """
+    if isinstance(content, list) and any(isinstance(part, dict) and part.get("type") in {"image_url", "input_image", "image"}
+                                         for part in content):
+        raise ValueError(NO_VISION)
+    pieces, files = content_pieces(content)
+    if any(kind == "image" for kind, _ in pieces):
+        raise ValueError(NO_VISION)
+    return "\n".join(value for _, value in pieces), files
+
+def messages_have_images(messages: Any) -> bool:
+    if not isinstance(messages, list):
+        return False
+    for message in messages:
+        if isinstance(message, dict) and isinstance(message.get("content"), list):
+            for part in message["content"]:
+                if not isinstance(part, dict):
+                    continue
+                if part.get("type") in {"image_url", "input_image", "image"}:
+                    return True
+                if part.get("type") == "file":
+                    pieces, _ = content_pieces([part])
+                    if pieces[0][0] == "image":
+                        return True
+    return False
+
+def encode_chat_prompt_with_images(messages: list[dict[str, Any]], tokenizer: Any, num_patches: int
+                                   ) -> tuple[list[int], list[bool], list[bytes]]:
+    """Like ``encode_chat_prompt`` but each picture becomes ``<image>`` + image positions + ``</image>``."""
+    if not isinstance(messages, list) or not messages:
+        raise ValueError("messages must be a non-empty array")
+    ids, mask, images = [tokenizer.bos_id], [False], []
+
+    def add(tokens: list[int], image: bool = False) -> None:
+        ids.extend(tokens)
+        mask.extend([image] * len(tokens))
+
+    for index, message in enumerate(messages):
+        if not isinstance(message, dict):
+            raise ValueError(f"message {index} must be an object")
+        role = message.get("role")
+        if role not in {"system", "user", "assistant", "tool"}:
+            raise ValueError(f"message {index} has an unsupported role")
+        pieces, _ = content_pieces(message.get("content"))
+        if not any(kind == "image" or value.strip() for kind, value in pieces):
+            raise ValueError(f"message {index} content must not be empty")
+        add(tokenizer.encode(f"\n<{role}>\n"))
+        for position, (kind, value) in enumerate(pieces):
+            if position:
+                add(tokenizer.encode("\n"))
+            if kind == "image":
+                images.append(value)
+                if len(images) > MAX_IMAGES_PER_REQUEST:
+                    raise ValueError(f"at most {MAX_IMAGES_PER_REQUEST} pictures per request")
+                add(tokenizer.encode("<image>\n"))
+                add([tokenizer.pad_id] * num_patches, image=True)
+                add(tokenizer.encode("\n</image>"))
+            else:
+                add(tokenizer.encode(value))
+        add([tokenizer.eos_id])
+    add(tokenizer.encode("\n<assistant>\n"))
+    return ids, mask, images
+
+def _token_bytes(tokenizer: Any, token_id: int) -> bytes:
+    if hasattr(tokenizer, "token_bytes"):
+        return tokenizer.token_bytes[token_id - 3] if 3 <= token_id < tokenizer.vocab_size else b""
+    return bytes([token_id - 3]) if 3 <= token_id < tokenizer.vocab_size else b""
+
+@torch.inference_mode()
+def generate_with_images(vlm: Any, tokenizer: Any, messages: list[dict[str, Any]], *, max_tokens: int = 128,
+                         temperature: float = 0.8, on_token=None) -> tuple[str, int, int]:
+    """Answer a conversation that contains pictures, using a trained vision checkpoint."""
+    from .vision import pixels_from_uint8
+    from .vision_data import load_image
+
+    context = vlm.language_model.config.context_length
+    ids, mask, images = encode_chat_prompt_with_images(messages, tokenizer, vlm.config.num_patches)
+    if len(ids) >= context:
+        # Drop the oldest text, but never part of a picture.
+        cut = len(ids) - (context - 1)
+        if cut > mask.index(True):
+            raise ValueError(f"this conversation with pictures is longer than the model's {context}-token context; "
+                             "send fewer pictures or less text")
+        ids, mask = ids[cut:], mask[cut:]
+    device = next(vlm.parameters()).device
+    pixels = pixels_from_uint8(torch.stack([load_image(data, vlm.config.image_size) for data in images])).to(device)
+    tokens = torch.tensor([ids], dtype=torch.long, device=device)
+    image_mask = torch.tensor([mask], dtype=torch.bool, device=device)
+    prompt_tokens = len(ids)
+    generated: list[int] = []
+    utf8_decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    vlm.eval()
+    try:
+        for _ in range(max_tokens):
+            if tokens.size(1) >= context:
+                break
+            logits, _ = vlm(tokens, image_mask, pixels)
+            next_logits = logits[:, -1, :].float()
+            next_id = (torch.argmax(next_logits, dim=-1, keepdim=True) if temperature == 0
+                       else torch.multinomial(torch.softmax(next_logits / float(temperature), dim=-1), 1))
+            token_id = int(next_id.item())
+            if token_id == tokenizer.eos_id:
+                break
+            generated.append(token_id)
+            if on_token is not None:
+                delta = utf8_decoder.decode(_token_bytes(tokenizer, token_id), final=False)
+                if delta:
+                    on_token(delta)
+            tokens = torch.cat((tokens, next_id), dim=1)
+            image_mask = torch.cat((image_mask, torch.zeros_like(next_id, dtype=torch.bool)), dim=1)
+    finally:
+        if on_token is not None:
+            tail = utf8_decoder.decode(b"", final=True)
+            if tail:
+                on_token(tail)
+    return tokenizer.decode(generated), prompt_tokens, len(generated)
 
 def encode_chat_prompt(messages: list[dict[str, Any]], tokenizer: Any) -> list[int]:
     if not isinstance(messages, list) or not messages:
@@ -81,11 +220,19 @@ def encode_chat_prompt(messages: list[dict[str, Any]], tokenizer: Any) -> list[i
 
 @torch.inference_mode()
 def generate_completion(model: StratagemLM, tokenizer: Any, messages: list[dict[str, Any]],
-                        *, max_tokens: int = 128, temperature: float = 0.8, on_token=None) -> tuple[str, int, int]:
+                        *, max_tokens: int = 128, temperature: float = 0.8, on_token=None,
+                        vision: tuple[Any, Any] | None = None) -> tuple[str, int, int]:
+    """``vision`` is an optional (StratagemVLM, tokenizer) pair used for messages with pictures."""
     if not isinstance(max_tokens, int) or isinstance(max_tokens, bool) or not 1 <= max_tokens <= 512:
         raise ValueError("max_tokens must be an integer from 1 to 512")
     if isinstance(temperature, bool) or not isinstance(temperature, (int, float)) or not 0 <= temperature <= 2:
         raise ValueError("temperature must be between 0 and 2")
+    if messages_have_images(messages):
+        if vision is None:
+            raise ValueError(NO_VISION)
+        vlm, vision_tokenizer = vision
+        return generate_with_images(vlm, vision_tokenizer, messages, max_tokens=max_tokens,
+                                    temperature=temperature, on_token=on_token)
     input_ids = encode_chat_prompt(messages, tokenizer)[-model.config.context_length:]
     prompt_tokens = len(input_ids)
     tokens = torch.tensor([input_ids], dtype=torch.long, device=next(model.parameters()).device)
@@ -104,12 +251,7 @@ def generate_completion(model: StratagemLM, tokenizer: Any, messages: list[dict[
                 break
             generated.append(token_id)
             if on_token is not None:
-                if hasattr(tokenizer, "token_bytes"):
-                    raw_token = (tokenizer.token_bytes[token_id - 3]
-                                 if 3 <= token_id < tokenizer.vocab_size else b"")
-                else:
-                    raw_token = bytes([token_id - 3]) if 3 <= token_id < tokenizer.vocab_size else b""
-                delta = utf8_decoder.decode(raw_token, final=False)
+                delta = utf8_decoder.decode(_token_bytes(tokenizer, token_id), final=False)
                 if delta:
                     on_token(delta)
             tokens = torch.cat((tokens, next_id), dim=1)
@@ -147,7 +289,9 @@ def load_model(checkpoint: str | Path, device_name: str = "auto"):
     model.eval()
     return model, tokenizer, device
 
-def make_handler(model: StratagemLM, tokenizer: Any, model_lock: threading.Lock, api_key: str):
+def make_handler(model: StratagemLM, tokenizer: Any, model_lock: threading.Lock, api_key: str,
+                 vision: tuple[Any, Any] | None = None):
+    vision_kwargs = {"vision": vision} if vision is not None else {}
     class Handler(BaseHTTPRequestHandler):
         server_version = "StratagemNative/0.1"
         def log_message(self, fmt: str, *args: Any) -> None:
@@ -233,7 +377,7 @@ def make_handler(model: StratagemLM, tokenizer: Any, model_lock: threading.Lock,
                         with model_lock:
                             generate_completion(model, tokenizer, payload.get("messages"),
                                 max_tokens=payload.get("max_tokens",128), temperature=payload.get("temperature",0.8),
-                                on_token=lambda text: send_chunk({"content":text}))
+                                on_token=lambda text: send_chunk({"content":text}), **vision_kwargs)
                         finish = {"id":completion_id,"object":"chat.completion.chunk","created":created,"model":MODEL_ID,
                                   "choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
                         self.wfile.write(("data: "+json.dumps(finish)+"\n\n").encode("utf-8"))
@@ -245,7 +389,8 @@ def make_handler(model: StratagemLM, tokenizer: Any, model_lock: threading.Lock,
                     with model_lock:
                         content, prompt_tokens, completion_tokens = generate_completion(
                             model, tokenizer, payload.get("messages"),
-                            max_tokens=payload.get("max_tokens",128), temperature=payload.get("temperature",0.8))
+                            max_tokens=payload.get("max_tokens",128), temperature=payload.get("temperature",0.8),
+                            **vision_kwargs)
                     self._json(200, {
                         "id":completion_id,"object":"chat.completion","created":created,"model":MODEL_ID,
                         "choices":[{"index":0,"message":{"role":"assistant","content":content},"finish_reason":"stop"}],
@@ -264,6 +409,8 @@ def main() -> None:
     parser.add_argument("--host", default=os.environ.get("STRATAGEM_HOST","127.0.0.1"))
     parser.add_argument("--port", type=int, default=int(os.environ.get("STRATAGEM_PORT","11436")))
     parser.add_argument("--device", default="auto", help="auto, cpu, or cuda")
+    parser.add_argument("--vision-checkpoint", help="Folder from stratagem-vision-train, to answer about pictures")
+    parser.add_argument("--vision-lm-checkpoint", help="Text model that vision checkpoint was trained with, if it moved")
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("--port must be between 1 and 65535")
@@ -271,7 +418,15 @@ def main() -> None:
     if args.host not in {"127.0.0.1","localhost","::1"} and not api_key:
         parser.error("STRATAGEM_API_KEY is required when binding beyond loopback")
     model, tokenizer, device = load_model(args.checkpoint,args.device)
-    server = ThreadingHTTPServer((args.host,args.port),make_handler(model,tokenizer,threading.Lock(),api_key))
+    vision = None
+    if args.vision_checkpoint:
+        from .describe import load_vlm
+        try:
+            vision = load_vlm(args.vision_checkpoint, device, args.vision_lm_checkpoint)
+        except (OSError, ValueError) as exc:
+            parser.error(f"--vision-checkpoint: {exc}")
+        print("Pictures: on (" + str(args.vision_checkpoint) + ")")
+    server = ThreadingHTTPServer((args.host,args.port),make_handler(model,tokenizer,threading.Lock(),api_key,vision))
     print(f"Stratagem native inference ready at http://{args.host}:{args.port} on {device}")
     print("API: POST /v1/chat/completions; model id: "+MODEL_ID)
     try:
