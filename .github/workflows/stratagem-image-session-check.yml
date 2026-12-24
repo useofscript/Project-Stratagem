@@ -1,0 +1,51 @@
+name: Stratagem picture session check
+
+# Runs scripts/image-session.ps1 for real on Windows PowerShell 5.1 with a
+# tiny CPU model on drawn shapes, then again to check it resumes.
+
+on:
+  pull_request:
+    paths:
+      - "scripts/image-session.ps1"
+      - "model/stratagem_model/vision*.py"
+      - "model/stratagem_model/coco_fetch.py"
+      - ".github/workflows/stratagem-image-session-check.yml"
+      - ".github/workflows/stratagem-image-training.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  picture-session:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      STRATAGEM_IMAGE_SMOKE: "1"
+      STRATAGEM_ALLOW_CPU: "1"
+      STRATAGEM_IMAGE_SESSION_MINUTES: "5"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install CPU PyTorch
+        run: python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - name: Parse the session script
+        shell: powershell
+        run: |
+          $tokens = $null; $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $env:GITHUB_WORKSPACE "scripts/image-session.ps1"), [ref]$tokens, [ref]$errors) | Out-Null
+          if ($errors.Count -gt 0) { $errors | Format-List * | Out-String | Write-Error; exit 1 }
+      - name: First session
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"
+        run: |
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "STRATAGEM_TRAINING_DIR=$(Join-Path $env:RUNNER_TEMP 'StratagemTraining')`n")
+          $env:STRATAGEM_TRAINING_DIR = Join-Path $env:RUNNER_TEMP "StratagemTraining"
+          ./scripts/image-session.ps1
+      - name: Resumed session
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"
+        run: |
+          ./scripts/image-session.ps1
+          $summary = Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE "image-session-summary.json") -Raw | ConvertFrom-Json
+          if ($summary.status -ne "trained" -or [int]$summary.step -ne 12) { throw "The second session did not resume (status $($summary.status), step $($summary.step))." }
+          Write-Host "Resumed to step $($summary.step)."

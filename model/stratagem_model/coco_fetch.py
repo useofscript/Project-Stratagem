@@ -46,6 +46,7 @@ ALLOWED_LICENCES = {
 CAPTIONS_LICENCE = "CC BY 4.0, COCO Consortium (https://cocodataset.org/#termsofuse)"
 USER_AGENT = "stratagem-dataset-fetch/1.0"
 SHARD_SIZE = 2000
+COMPLETE_FILE = "COMPLETE.json"
 
 
 def normalise_licence_url(url: str) -> str:
@@ -135,11 +136,16 @@ def read_caption_files(zip_path: Path) -> list[dict]:
 
 
 def build_shards(items: list[dict], out: Path, *, image_size: int, fetch: Callable[[str], bytes],
-                 workers: int = 8, shard_size: int = SHARD_SIZE, log=print) -> dict:
-    """Download, resize and write shards. Finished shards are skipped on re-runs."""
+                 workers: int = 8, shard_size: int = SHARD_SIZE, log=print,
+                 deadline: float | None = None) -> dict:
+    """Download, resize and write shards. Finished shards are skipped on re-runs.
+
+    With ``deadline`` (a ``time.monotonic()`` value) it stops between shards
+    once the time is up; ``totals["complete"]`` says whether every shard is done.
+    """
     out.mkdir(parents=True, exist_ok=True)
     done = {path.name for path in shard_paths(out)}
-    totals = {"images": 0, "failed": 0, "by_licence": {}}
+    totals = {"images": 0, "failed": 0, "by_licence": {}, "complete": True}
 
     def one(item: dict):
         try:
@@ -157,6 +163,10 @@ def build_shards(items: list[dict], out: Path, *, image_size: int, fetch: Callab
                 totals["images"] += 1
                 totals["by_licence"][record["licence"]] = totals["by_licence"].get(record["licence"], 0) + 1
             continue
+        if deadline is not None and time.monotonic() >= deadline:
+            totals["complete"] = False
+            log("Time is up for this session; the next one carries on from here.")
+            break
         pictures, captions, records = [], [], []
         with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
             for item, result in pool.map(one, chunk):
@@ -203,6 +213,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--max-images", type=int, default=None, help="Stop after this many pictures")
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--list-only", action="store_true", help="Count allowed pictures without downloading them")
+    parser.add_argument("--max-minutes", type=float, default=0,
+                        help="Stop between shards after this many minutes; re-run to continue")
     args = parser.parse_args(argv)
     try:
         import PIL  # noqa: F401  (only checking Pillow is installed)
@@ -221,8 +233,16 @@ def main(argv: list[str] | None = None) -> None:
         return
     if args.max_images is not None:
         items = items[:args.max_images]
-    totals = build_shards(items, out, image_size=args.image_size, fetch=http_get, workers=args.workers)
+    deadline = time.monotonic() + args.max_minutes * 60 if args.max_minutes > 0 else None
+    totals = build_shards(items, out, image_size=args.image_size, fetch=http_get, workers=args.workers,
+                          deadline=deadline)
     write_licence_notes(out, totals, digest, args.image_size)
+    if not totals["complete"]:
+        print(f"Paused: {totals['images']} pictures so far in {out}. Run again to continue.")
+        return
+    (out / COMPLETE_FILE).write_text(json.dumps({"images": totals["images"], "failed": totals["failed"],
+                                                 "by_licence": totals["by_licence"], "image_size": args.image_size,
+                                                 "annotations_sha256": digest}, indent=2) + "\n", encoding="utf-8")
     print(f"Done: {totals['images']} pictures in {out} ({totals['failed']} could not be downloaded).")
 
 

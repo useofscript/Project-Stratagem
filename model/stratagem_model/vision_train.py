@@ -141,7 +141,7 @@ def load_checkpoint(out: Path, vlm: StratagemVLM, optimizer, meta: dict, device:
 
 @torch.no_grad()
 def evaluate(vlm: StratagemVLM, tokenizer: Any, held: ImageCaptionSource, device: torch.device,
-             precision, *, samples: int = 4, max_tokens: int = 80) -> tuple[float, float, list[tuple[str, str]]]:
+             precision, *, samples: int = 4, max_tokens: int = 160) -> tuple[float, float, list[tuple[str, str]]]:
     """Held-out caption loss, word-overlap score, and a few example captions."""
     vlm.eval()
     patches = vlm.config.num_patches

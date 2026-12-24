@@ -1,0 +1,79 @@
+name: Stratagem picture training sessions
+
+# Script chose on Dec 23 2026 that picture training takes 1 in every 4
+# sessions on the training PC. After every 3rd successful text session this
+# queues one picture session. The runner runs one job at a time, so the
+# picture session waits for the text session in progress and runs before the
+# next one that was queued after it. Nothing here touches the text workflow,
+# its corpus or its checkpoint (the text model is only copied once).
+#
+# To pause picture sessions, set the repository variable
+# STRATAGEM_IMAGE_TRAINING to "false". Manual runs from the Actions tab
+# always work.
+
+on:
+  workflow_run:
+    workflows: ["Stratagem local training sessions"]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stratagem-image-training
+  cancel-in-progress: false
+
+jobs:
+  turn:
+    # Decides on a GitHub-hosted machine, so off-turn runs never wait for or
+    # occupy the training PC.
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+    steps:
+      - id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          RUN_NUMBER: ${{ github.event.workflow_run.run_number }}
+          PAUSED: ${{ vars.STRATAGEM_IMAGE_TRAINING == 'false' }}
+        run: |
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"; echo "Started by hand."; exit 0
+          fi
+          if [ "$PAUSED" = "true" ]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"; echo "Picture sessions are paused."; exit 0
+          fi
+          if [ "$CONCLUSION" = "success" ] && [ $(( RUN_NUMBER % 3 )) -eq 0 ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"; echo "Text session $RUN_NUMBER finished: picture turn."
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"; echo "Text session $RUN_NUMBER ($CONCLUSION): not a picture turn."
+          fi
+
+  images:
+    needs: turn
+    if: needs.turn.outputs.run == 'true'
+    runs-on: [self-hosted, windows, x64]
+    timeout-minutes: 30
+    env:
+      STRATAGEM_IMAGE_SESSION_MINUTES: "18"
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - name: Checkout trusted training code
+        uses: actions/checkout@v4
+      - name: Run one picture session
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"
+        run: ./scripts/image-session.ps1
+      - name: Upload picture session diagnostics
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: stratagem-image-session-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            image-session-summary.json
+            image-session.log
+          if-no-files-found: warn
+          retention-days: 14
