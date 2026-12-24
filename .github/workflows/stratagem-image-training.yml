@@ -1,56 +1,84 @@
 name: Stratagem picture training sessions
 
 # Script chose on Dec 23 2026 that picture training takes 1 in every 4
-# sessions on the training PC. After every 3rd successful text session this
-# queues one picture session. The runner runs one job at a time, so the
-# picture session waits for the text session in progress and runs before the
-# next one that was queued after it. Nothing here touches the text workflow,
-# its corpus or its checkpoint (the text model is only copied once).
+# sessions on the training PC.
 #
-# To pause picture sessions, set the repository variable
-# STRATAGEM_IMAGE_TRAINING to "false". Manual runs from the Actions tab
-# always work.
+# How the turns work: a small job on a GitHub-hosted machine waits until 3
+# text sessions have finished successfully, then queues one picture session
+# on the training PC. The runner runs one job at a time, so the picture
+# session takes the next free turn. When it succeeds, it starts this
+# workflow again, which waits for the next 3 text sessions. That keeps the
+# split at about 1 picture session for every 3 text sessions.
+#
+# (Text sessions start each other with the workflow token, and GitHub does
+# not send "workflow finished" events for those runs, so this cannot simply
+# listen for finished text sessions.)
+#
+# If text training stops, the waiting job gives up after about 5 hours and
+# the chain stops. The hourly schedule restarts it. Nothing here touches the
+# text workflow, its corpus or its checkpoint (the text model is only copied
+# once). To pause picture sessions, set the repository variable
+# STRATAGEM_IMAGE_TRAINING to "false". Manual runs can skip the wait.
 
 on:
-  workflow_run:
-    workflows: ["Stratagem local training sessions"]
-    types: [completed]
   workflow_dispatch:
+    inputs:
+      now:
+        description: Run a picture session at the next free turn without waiting for 3 text sessions
+        required: false
+        default: false
+        type: boolean
+  schedule:
+    - cron: "17 * * * *"
 
 permissions:
   contents: read
+  # Read text-session runs and start the next picture turn.
+  actions: write
 
 concurrency:
+  # One picture chain at a time; a newer start waits instead of overlapping.
   group: stratagem-image-training
   cancel-in-progress: false
 
 jobs:
   turn:
-    # Decides on a GitHub-hosted machine, so off-turn runs never wait for or
-    # occupy the training PC.
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 340
     outputs:
-      run: ${{ steps.decide.outputs.run }}
+      run: ${{ steps.wait.outputs.run }}
     steps:
-      - id: decide
+      - id: wait
         env:
-          EVENT: ${{ github.event_name }}
-          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
-          RUN_NUMBER: ${{ github.event.workflow_run.run_number }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NOW: ${{ inputs.now || false }}
           PAUSED: ${{ vars.STRATAGEM_IMAGE_TRAINING == 'false' }}
+          NEEDED: "3"
+          MAX_WAIT_MINUTES: "330"
         run: |
-          if [ "$EVENT" = "workflow_dispatch" ]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"; echo "Started by hand."; exit 0
-          fi
           if [ "$PAUSED" = "true" ]; then
-            echo "run=false" >> "$GITHUB_OUTPUT"; echo "Picture sessions are paused."; exit 0
+            echo "Picture sessions are paused (STRATAGEM_IMAGE_TRAINING=false)."
+            echo "run=false" >> "$GITHUB_OUTPUT"; exit 0
           fi
-          if [ "$CONCLUSION" = "success" ] && [ $(( RUN_NUMBER % 3 )) -eq 0 ]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"; echo "Text session $RUN_NUMBER finished: picture turn."
-          else
-            echo "run=false" >> "$GITHUB_OUTPUT"; echo "Text session $RUN_NUMBER ($CONCLUSION): not a picture turn."
+          if [ "$NOW" = "true" ]; then
+            echo "Started by hand: picture session at the next free turn."
+            echo "run=true" >> "$GITHUB_OUTPUT"; exit 0
           fi
+          since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          deadline=$(( $(date +%s) + MAX_WAIT_MINUTES * 60 ))
+          echo "Waiting for $NEEDED text sessions to finish after $since."
+          while [ "$(date +%s)" -lt "$deadline" ]; do
+            done_count=$(gh api "repos/$REPO/actions/workflows/stratagem-local-training.yml/runs?status=success&per_page=30" \
+              --jq "[.workflow_runs[] | select(.updated_at > \"$since\")] | length" || echo 0)
+            echo "$(date -u +%H:%M) text sessions finished since start: $done_count"
+            if [ "$done_count" -ge "$NEEDED" ]; then
+              echo "run=true" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+            sleep 120
+          done
+          echo "No picture turn: text training did not finish $NEEDED sessions in time."
+          echo "run=false" >> "$GITHUB_OUTPUT"
 
   images:
     needs: turn
@@ -77,3 +105,18 @@ jobs:
             image-session.log
           if-no-files-found: warn
           retention-days: 14
+
+  next:
+    # Start waiting for the next picture turn after a successful session.
+    needs: images
+    if: success() && vars.STRATAGEM_IMAGE_TRAINING != 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.event.repository.default_branch }}
+        run: |
+          gh api -X POST "repos/$REPO/actions/workflows/stratagem-image-training.yml/dispatches" -f ref="$REF"
+          echo "Started waiting for the next picture turn."

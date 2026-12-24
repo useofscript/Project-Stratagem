@@ -149,11 +149,14 @@ used.
 
 Script chose (Dec 23 2026): **picture training takes 1 in every 4 sessions.**
 
-`.github/workflows/stratagem-image-training.yml` listens for finished text
-sessions. After every 3rd successful one it queues a picture session
-(`scripts/image-session.ps1`). The runner runs one job at a time, so the
-picture session waits for the text session in progress and runs before the
-next text session. Each picture session is bounded like a text session
+`.github/workflows/stratagem-image-training.yml` runs a small waiting job on
+a GitHub-hosted machine. When 3 text sessions have finished successfully, it
+queues a picture session (`scripts/image-session.ps1`) on the training PC.
+After a successful picture session it starts waiting again. The runner runs
+one job at a time, so picture sessions take the next free turn and never
+overlap text training. (A first version listened for "text session
+finished" events, but GitHub does not send those for text sessions started by
+the workflow token, so no picture session ever ran; this replaced it.) Each picture session is bounded like a text session
 (18 minutes, then a checkpoint) and does one of two things:
 
 1. Until all licence-checked COCO pictures are downloaded, it downloads
@@ -163,7 +166,8 @@ next text session. Each picture session is bounded like a text session
    model (`checkpoints\vision-lm-snapshot`, made once from
    `checkpoints\stratagem-60m`). The live text checkpoint is never written.
 
-If text training stops, picture sessions stop with it. Setting the
+If text training stops, the waiting job gives up after about 5 hours and an
+hourly schedule restarts it. Setting the
 repository variable `STRATAGEM_IMAGE_TRAINING` to `false` pauses picture
 sessions; manual runs from the Actions tab always work.
 
