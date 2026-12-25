@@ -20,6 +20,8 @@ use std::{
 
 mod chat;
 mod chat_ui;
+mod mcp;
+mod mcp_ui;
 
 const APP_NAME: &str = "Project Stratagem";
 const BG: Color32 = Color32::from_rgb(10, 12, 16);
@@ -74,6 +76,9 @@ struct Settings {
     chat_temperature: f32,
     #[serde(default)]
     chat_system_prompt: String,
+    /// MCP tool servers the user trusts, with their permission choices.
+    #[serde(default)]
+    mcp_servers: Vec<mcp::McpServer>,
 }
 
 impl Default for Settings {
@@ -98,6 +103,7 @@ impl Default for Settings {
             chat_max_tokens: default_chat_max_tokens(),
             chat_temperature: default_chat_temperature(),
             chat_system_prompt: String::new(),
+            mcp_servers: Vec::new(),
         }
     }
 }
@@ -112,6 +118,7 @@ enum Page {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SettingsTab {
     Model,
+    Tools,
     Connectors,
     Intelligence,
     Advanced,
@@ -119,8 +126,9 @@ enum SettingsTab {
 }
 
 impl SettingsTab {
-    const ALL: [SettingsTab; 5] = [
+    const ALL: [SettingsTab; 6] = [
         SettingsTab::Model,
+        SettingsTab::Tools,
         SettingsTab::Connectors,
         SettingsTab::Intelligence,
         SettingsTab::Advanced,
@@ -130,6 +138,7 @@ impl SettingsTab {
     fn label(self) -> &'static str {
         match self {
             SettingsTab::Model => "Model & chat",
+            SettingsTab::Tools => "Tools (MCP)",
             SettingsTab::Connectors => "Connectors",
             SettingsTab::Intelligence => "Prompt helper",
             SettingsTab::Advanced => "Paths & tokens",
@@ -140,6 +149,7 @@ impl SettingsTab {
     fn subtitle(self) -> &'static str {
         match self {
             SettingsTab::Model => "Stratagem's own model and how it answers in chat",
+            SettingsTab::Tools => "Tool servers Stratagem may use, and what each one is allowed to do",
             SettingsTab::Connectors => "Ollama, the bridge, the Cloudflare tunnel and Clank World",
             SettingsTab::Intelligence => "The optional Ollama prompt optimizer in the bridge",
             SettingsTab::Advanced => "Program paths, gateway addresses and the bridge token",
@@ -160,6 +170,7 @@ struct StratagemApp {
     page: Page,
     settings_tab: SettingsTab,
     chat: chat_ui::ChatState,
+    mcp: mcp_ui::McpUiState,
     processes: HashMap<String, ManagedProcess>,
     logs: Arc<Mutex<VecDeque<String>>>,
     log_path: PathBuf,
@@ -674,6 +685,7 @@ impl StratagemApp {
             page: Page::Chat,
             settings_tab: SettingsTab::Model,
             chat: chat_ui::ChatState::new(root.join("chats")),
+            mcp: mcp_ui::McpUiState::default(),
             processes: HashMap::new(),
             logs,
             log_path,
@@ -720,6 +732,7 @@ impl StratagemApp {
             Ok(()) => {
                 self.saved_message = "Settings saved".to_owned();
                 self.log("Settings saved.");
+                self.save_mcp_files();
             }
             Err(error) => {
                 self.saved_message = format!("Could not save settings: {error}");
@@ -2036,6 +2049,7 @@ impl StratagemApp {
             ui.set_max_width(ui.available_width().min(980.0));
             match self.settings_tab {
                 SettingsTab::Model => self.model_settings_page(ui),
+                SettingsTab::Tools => self.tools_settings_page(ui),
                 SettingsTab::Connectors => self.dashboard(ui),
                 SettingsTab::Intelligence => self.intelligence_page(ui),
                 SettingsTab::Advanced => self.settings_page(ui),
