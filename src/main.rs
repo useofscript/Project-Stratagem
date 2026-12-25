@@ -216,13 +216,15 @@ fn default_chat_temperature() -> f32 { 0.8 }
 
 /// Where the training workflow keeps Stratagem's checkpoint and its code on
 /// the Windows training PC. Used only to fill empty folders in Settings.
-fn detected_native_paths() -> (Option<PathBuf>, Option<PathBuf>) {
-    let training_root = env::var_os("STRATAGEM_TRAINING_DIR")
+fn training_root() -> Option<PathBuf> {
+    env::var_os("STRATAGEM_TRAINING_DIR")
         .map(PathBuf::from)
-        .or_else(|| dirs::home_dir().map(|home| home.join("StratagemTraining")));
-    let checkpoint = training_root
-        .map(|root| root.join("checkpoints").join("stratagem-60m"))
-        .filter(|path| path.join("model.pt").is_file());
+        .or_else(|| dirs::home_dir().map(|home| home.join("StratagemTraining")))
+}
+
+fn detected_native_paths() -> (Option<PathBuf>, Option<PathBuf>) {
+    let training_root = training_root();
+    let checkpoint = training_root.as_deref().and_then(preferred_checkpoint);
     let mut model_dirs = Vec::new();
     if let Ok(exe) = env::current_exe() {
         // A copy of the app sitting inside the repository (target\release).
@@ -235,6 +237,24 @@ fn detected_native_paths() -> (Option<PathBuf>, Option<PathBuf>) {
         .into_iter()
         .find(|path| path.join("pyproject.toml").is_file() && path.join("stratagem_model").join("serve.py").is_file());
     (checkpoint, model_dir)
+}
+
+/// The chat-trained model when chat training has made one, otherwise the
+/// book-and-code model it is fine-tuned from.
+fn preferred_checkpoint(training_root: &Path) -> Option<PathBuf> {
+    ["stratagem-chat", "stratagem-60m"]
+        .iter()
+        .map(|name| training_root.join("checkpoints").join(name))
+        .find(|path| path.join("model.pt").is_file())
+}
+
+/// Settings filled in before chat training existed point at the book model.
+/// Move them to the chat model once it exists; a folder the user picked
+/// themselves stays as it is.
+fn upgraded_checkpoint(saved: &str, training_root: &Path) -> Option<PathBuf> {
+    let book = training_root.join("checkpoints").join("stratagem-60m");
+    let chat = training_root.join("checkpoints").join("stratagem-chat");
+    (Path::new(saved.trim()) == book && chat.join("model.pt").is_file()).then_some(chat)
 }
 
 /// Turns whatever the user pasted into a clean origin with no trailing
@@ -655,6 +675,11 @@ impl StratagemApp {
             }
         }
         let (found_checkpoint, found_model_dir) = detected_native_paths();
+        if let Some(root) = training_root() {
+            if let Some(chat) = upgraded_checkpoint(&settings.native_checkpoint_dir, &root) {
+                settings.native_checkpoint_dir = chat.to_string_lossy().into_owned();
+            }
+        }
         if settings.native_checkpoint_dir.trim().is_empty() {
             if let Some(path) = found_checkpoint {
                 settings.native_checkpoint_dir = path.to_string_lossy().into_owned();
@@ -2122,6 +2147,23 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chat_model_is_preferred_once_it_exists() {
+        let root = env::temp_dir().join(format!("stratagem-chat-pick-{}", std::process::id()));
+        let book = root.join("checkpoints").join("stratagem-60m");
+        let chat = root.join("checkpoints").join("stratagem-chat");
+        fs::create_dir_all(&book).unwrap();
+        fs::write(book.join("model.pt"), b"x").unwrap();
+        assert_eq!(preferred_checkpoint(&root), Some(book.clone()));
+        assert_eq!(upgraded_checkpoint(&book.to_string_lossy(), &root), None);
+        fs::create_dir_all(&chat).unwrap();
+        fs::write(chat.join("model.pt"), b"x").unwrap();
+        assert_eq!(preferred_checkpoint(&root), Some(chat.clone()));
+        assert_eq!(upgraded_checkpoint(&book.to_string_lossy(), &root), Some(chat.clone()));
+        assert_eq!(upgraded_checkpoint(r"D:\my\own\model", &root), None);
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn native_model_settings_are_backward_compatible() {

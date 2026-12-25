@@ -65,3 +65,19 @@ def test_command_line_reads_a_powershell_entry_with_bom(tmp_path):
     out = tmp_path / "report.md"
     session_report.main(["--entry", str(entry), "--history", str(tmp_path / "h.jsonl"), "--out", str(out)])
     assert "text session: failed" in out.read_text(encoding="utf-8")
+
+
+def test_chat_session_report_shows_answers_and_held_out_score(tmp_path):
+    from stratagem_model import session_report
+    entry = {"kind": "chat", "status": "success", "start_step": 0, "end_step": 1800, "start_loss": 2.4,
+             "end_loss": 1.6, "minutes": 15, "seen": 57600, "seen_unit": "chat conversations",
+             "heldout_loss": 1.6, "heldout_what": "chat questions it never trained on",
+             "chat_samples": [{"question": "Who are you?", "answer": "I am Stratagem."},
+                              {"question": "Why is the sky blue?", "answer": "Light.", "expected": "Rayleigh scattering."}]}
+    report = session_report.build(entry, tmp_path / "history.jsonl")
+    assert "Stratagem chat session: worked" in report
+    assert "Error score on chat questions it never trained on:** 1.600" in report
+    assert "**Question:** Who are you?" in report and "I am Stratagem." in report
+    assert "Rayleigh scattering." in report
+    history = (tmp_path / "history.jsonl").read_text()
+    assert "chat_samples" not in history and "| Chat |" in report

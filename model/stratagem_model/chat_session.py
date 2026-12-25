@@ -1,0 +1,242 @@
+"""One chat training session on the training PC.
+
+Called by ``scripts/chat-session.ps1``. Each session:
+
+1. makes sure the chat data exists (``chat_data``), building it the first
+   time;
+2. fine-tunes a fresh copy of the newest book-and-code model
+   (``checkpoints/stratagem-60m``) on the chat data for a bounded time, with
+   the held-out chat check after every few hundred steps;
+3. keeps the result as ``checkpoints/stratagem-chat`` if it answers the
+   held-out questions better than the chat model already there (or if there
+   is none yet), keeping one earlier copy in ``stratagem-chat-previous``;
+4. writes a few sample answers from the kept chat model, and a JSON result
+   for the session report.
+
+Starting from the newest base model each time means the chat model picks up
+everything the book sessions have taught it since the last chat session.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+from . import chat_data
+
+BASE_NAME = "stratagem-60m"
+CHAT_NAME = "stratagem-chat"
+WORK_NAME = "stratagem-chat-work"
+PREVIOUS_NAME = "stratagem-chat-previous"
+KEPT_FILES = ("model.pt", "config.json", "tokenizer.json", "sft_report.json")
+SAMPLE_QUESTIONS: tuple[tuple[str | None, str], ...] = (
+    ("You are Stratagem, a helpful assistant.", "Who are you?"),
+    (None, "What is the capital of France?"),
+    (None, "Give me three tips for staying focused."),
+    (None, "Write a short Luau function that adds two numbers."),
+)
+_TRAIN_LINE = re.compile(r"^step\s+(\d+)/(\d+)\s+\|\s+assistant-token loss\s+([0-9.eE+-]+)")
+
+
+def ensure_chat_data(data_dir: Path, context: int, trees: Path | None = None) -> dict[str, Any]:
+    """Build the chat data unless a complete copy for this context exists."""
+    complete = data_dir / "COMPLETE.json"
+    if complete.exists():
+        summary = json.loads(complete.read_text(encoding="utf-8"))
+        if summary.get("context_bytes") == context and (data_dir / "train.jsonl").exists():
+            return {**summary, "built_now": False}
+    if trees is not None:
+        source = {"name": chat_data.OASST_DATASET, "license": chat_data.OASST_LICENSE, "file": str(trees)}
+    else:
+        trees, source = chat_data.fetch_oasst(data_dir / "download")
+    summary = chat_data.prepare_chat_data(data_dir, trees, source, context=context)
+    return {**summary, "built_now": True}
+
+
+def _report(directory: Path) -> dict[str, Any] | None:
+    path = directory / "sft_report.json"
+    if not path.exists():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def should_keep(new: dict[str, Any], current_dir: Path, validation_sha256: str) -> tuple[bool, str]:
+    """Whether the new fine-tune should replace the chat model already kept."""
+    current = _report(current_dir)
+    meta_path = current_dir / "chat_session.json"
+    if current is None or not meta_path.exists():
+        return True, "first chat model"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    if meta.get("validation_sha256") != validation_sha256:
+        return True, "the held-out questions changed, so the new model replaces the old one"
+    old, fresh = current.get("best_validation_loss"), new.get("best_validation_loss")
+    if old is None or (fresh is not None and fresh < old):
+        return True, "it answers the held-out questions better than the last chat model"
+    return False, "the earlier chat model still answers the held-out questions better, so it was kept"
+
+
+def promote(work: Path, checkpoints: Path, meta: dict[str, Any]) -> Path:
+    """Copy the best weights from ``work`` into ``stratagem-chat``, keeping one earlier copy."""
+    staging = checkpoints / f"{CHAT_NAME}.new"
+    if staging.exists():
+        shutil.rmtree(staging)
+    staging.mkdir(parents=True)
+    for name in KEPT_FILES:
+        shutil.copy2(work / name, staging / name)
+    (staging / "chat_session.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+    current, previous = checkpoints / CHAT_NAME, checkpoints / PREVIOUS_NAME
+    if current.exists():
+        if previous.exists():
+            shutil.rmtree(previous)
+        current.rename(previous)
+    staging.rename(current)
+    return current
+
+
+def train_losses(log: str) -> tuple[float | None, float | None]:
+    losses = [float(m.group(3)) for line in log.splitlines() if (m := _TRAIN_LINE.match(line.strip()))]
+    return (losses[0], losses[-1]) if losses else (None, None)
+
+
+def sample_answers(checkpoint: Path, validation: Path, *, max_tokens: int = 200,
+                   held_out: int = 2) -> list[dict[str, str]]:
+    """Answers to fixed questions plus a couple of held-out ones (with the real answer)."""
+    import torch
+
+    from .serve import generate_completion, load_model
+
+    model, tokenizer, _ = load_model(checkpoint)
+    questions: list[dict[str, Any]] = []
+    for system, question in SAMPLE_QUESTIONS:
+        messages = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": question}]
+        questions.append({"messages": messages, "question": question})
+    with validation.open(encoding="utf-8") as stream:
+        for line in stream:
+            if len(questions) >= len(SAMPLE_QUESTIONS) + held_out:
+                break
+            record = json.loads(line)
+            messages = record["messages"]
+            first_answer = next(i for i, m in enumerate(messages) if m["role"] == "assistant")
+            questions.append({"messages": messages[:first_answer], "question": messages[first_answer - 1]["content"],
+                              "expected": messages[first_answer]["content"]})
+    samples = []
+    for item in questions:
+        torch.manual_seed(0)
+        text, _, _ = generate_completion(model, tokenizer, item["messages"], max_tokens=max_tokens, temperature=0.7)
+        sample = {"question": item["question"], "answer": text.strip()}
+        if "expected" in item:
+            sample["expected"] = item["expected"]
+        samples.append(sample)
+    return samples
+
+
+def run_session(root: Path, *, minutes: float, steps: int, context: int, batch_size: int, grad_accum: int,
+                learning_rate: float, warmup: int, eval_every: int, trees: Path | None = None,
+                log_path: Path | None = None, python: str = sys.executable) -> dict[str, Any]:
+    started = time.monotonic()
+    checkpoints = root / "checkpoints"
+    base = checkpoints / BASE_NAME
+    if not (base / "model.pt").is_file():
+        raise FileNotFoundError(f"no book-and-code model to start from at {base}")
+    data_dir = root / "chat"
+    data = ensure_chat_data(data_dir, context, trees)
+    remaining = minutes - (time.monotonic() - started) / 60
+    if remaining < 1:
+        return {"status": "data-only", "steps_completed": 0, "data": data,
+                "note": "Built the chat data; training starts next chat session."}
+
+    work = checkpoints / WORK_NAME
+    if work.exists():
+        shutil.rmtree(work)  # this session's own scratch folder from an earlier session
+    command = [
+        python, "-m", "stratagem_model.sft_train",
+        "--checkpoint", str(base), "--data", str(data_dir / "train.jsonl"),
+        "--validation-data", str(data_dir / "validation.jsonl"), "--out", str(work),
+        "--steps", str(steps), "--batch-size", str(batch_size), "--grad-accum", str(grad_accum),
+        "--context", str(context), "--learning-rate", str(learning_rate), "--warmup-steps", str(warmup),
+        "--decay", "cosine", "--eval-every", str(eval_every), "--checkpoint-every", str(eval_every),
+        "--early-stop-patience", "3", "--max-minutes", f"{max(remaining - 1.5, 0.5):.2f}",
+    ]
+    process = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    log = process.stdout + process.stderr
+    if log_path is not None:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_path.write_text(log, encoding="utf-8")
+    print(log)
+    if process.returncode != 0:
+        raise RuntimeError(f"chat fine-tuning failed with exit code {process.returncode}")
+    report = _report(work)
+    if report is None or not (work / "model.pt").is_file():
+        raise RuntimeError("chat fine-tuning finished without a report or weights")
+    history = report.get("history") or []
+    first_loss, last_loss = train_losses(log)
+    meta = {
+        "base": str(base), "base_model_mtime": (base / "model.pt").stat().st_mtime,
+        "validation_sha256": data["validation_sha256"], "train_sha256": data["train_sha256"],
+        "best_validation_loss": report.get("best_validation_loss"), "best_step": report.get("best_step"),
+        "finished": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    keep, reason = should_keep(report, checkpoints / CHAT_NAME, data["validation_sha256"])
+    if keep:
+        promote(work, checkpoints, meta)
+    kept_report = _report(checkpoints / CHAT_NAME) or report
+    samples, sample_error = [], None
+    try:
+        samples = sample_answers(checkpoints / CHAT_NAME, data_dir / "validation.jsonl")
+    except Exception as exc:  # samples must never fail a session
+        sample_error = f"{type(exc).__name__}: {exc}"[:200]
+    return {
+        "status": "success",
+        "steps_completed": int(report.get("last_step") or 0),
+        "best_step": report.get("best_step"),
+        "heldout_start": history[0]["validation_loss"] if history else None,
+        "heldout_best": report.get("best_validation_loss"),
+        "heldout_kept": kept_report.get("best_validation_loss"),
+        "stopped_early": report.get("stopped_early"),
+        "train_loss_start": first_loss,
+        "train_loss_end": last_loss,
+        "kept_new_model": keep,
+        "kept_reason": reason,
+        "samples": samples,
+        "sample_error": sample_error,
+        "data": data,
+        "minutes": round((time.monotonic() - started) / 60, 1),
+    }
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--training-root", required=True)
+    parser.add_argument("--result", required=True, help="where to write the session result JSON")
+    parser.add_argument("--log", help="where to save the fine-tuning log")
+    parser.add_argument("--minutes", type=float, default=15)
+    parser.add_argument("--steps", type=int, default=2000)
+    parser.add_argument("--context", type=int, default=chat_data.DEFAULT_CONTEXT)
+    parser.add_argument("--batch-size", type=int, default=16)
+    parser.add_argument("--grad-accum", type=int, default=2)
+    parser.add_argument("--learning-rate", type=float, default=1e-4)
+    parser.add_argument("--warmup-steps", type=int, default=100)
+    parser.add_argument("--eval-every", type=int, default=250)
+    parser.add_argument("--trees", help="local OASST trees file (tests); otherwise downloaded once")
+    args = parser.parse_args(argv)
+    result = run_session(
+        Path(args.training_root), minutes=args.minutes, steps=args.steps, context=args.context,
+        batch_size=args.batch_size, grad_accum=args.grad_accum, learning_rate=args.learning_rate,
+        warmup=args.warmup_steps, eval_every=args.eval_every,
+        trees=Path(args.trees) if args.trees else None, log_path=Path(args.log) if args.log else None,
+    )
+    Path(args.result).write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(json.dumps({k: v for k, v in result.items() if k != "samples"}, indent=2))
+
+
+if __name__ == "__main__":
+    main()
