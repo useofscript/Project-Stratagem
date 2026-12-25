@@ -72,15 +72,49 @@ pub struct ChatMessage {
     /// These are shown in the chat but never sent back to the model.
     #[serde(default)]
     pub error: bool,
+    /// On an assistant message: the tools Stratagem asked to use.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<ToolCall>,
+    /// On a `tool` message: which call this is the result of.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub call_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tool_name: String,
+}
+
+/// One tool Stratagem asked to use.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub arguments: Value,
 }
 
 impl ChatMessage {
+    fn plain(role: &str, text: String) -> Self {
+        Self {
+            role: role.to_owned(),
+            text,
+            attachments: Vec::new(),
+            error: false,
+            tool_calls: Vec::new(),
+            call_id: String::new(),
+            tool_name: String::new(),
+        }
+    }
+
     pub fn user(text: impl Into<String>, attachments: Vec<Attachment>) -> Self {
-        Self { role: "user".to_owned(), text: text.into(), attachments, error: false }
+        Self { attachments, ..Self::plain("user", text.into()) }
     }
 
     pub fn assistant(text: impl Into<String>) -> Self {
-        Self { role: "assistant".to_owned(), text: text.into(), attachments: Vec::new(), error: false }
+        Self::plain("assistant", text.into())
+    }
+
+    /// The result of one tool call, sent back to the model.
+    pub fn tool_result(call: &ToolCall, text: impl Into<String>) -> Self {
+        Self { call_id: call.id.clone(), tool_name: call.name.clone(), ..Self::plain("tool", text.into()) }
     }
 }
 
@@ -91,6 +125,9 @@ pub struct Conversation {
     pub created: u64,
     pub updated: u64,
     pub messages: Vec<ChatMessage>,
+    /// Notes Stratagem saved with `remember` (or the user typed) for this chat.
+    #[serde(default)]
+    pub memory: Vec<String>,
 }
 
 impl Conversation {
@@ -102,6 +139,7 @@ impl Conversation {
             created: now,
             updated: now,
             messages: Vec::new(),
+            memory: Vec::new(),
         }
     }
 
@@ -200,21 +238,55 @@ impl ChatStore {
 }
 
 /// Generation settings sent with each request.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct GenerationOptions {
     pub max_tokens: u32,
     pub temperature: f32,
     pub system_prompt: String,
+    /// The chat's notes, sent under "Notes for this chat:".
+    pub memory: Vec<String>,
+    /// OpenAI-style tools Stratagem may ask to use.
+    pub tools: Vec<Value>,
+}
+
+/// Matches chat_format.MEMORY_HEADER.
+pub const MEMORY_HEADER: &str = "Notes for this chat:";
+
+/// The system message: the user's instructions, then the chat's notes.
+pub fn system_text(prompt: &str, memory: &[String]) -> String {
+    let mut parts = Vec::new();
+    if !prompt.trim().is_empty() {
+        parts.push(prompt.trim().to_owned());
+    }
+    if !memory.is_empty() {
+        let notes: Vec<String> = memory.iter().map(|note| format!("- {note}")).collect();
+        parts.push(format!("{MEMORY_HEADER}\n{}", notes.join("\n")));
+    }
+    parts.join("\n")
 }
 
 /// Builds an OpenAI-style chat request for the native Stratagem server.
 pub fn request_body(messages: &[ChatMessage], options: &GenerationOptions) -> Value {
     let mut payload = Vec::new();
-    let system = options.system_prompt.trim();
+    let system = system_text(&options.system_prompt, &options.memory);
     if !system.is_empty() {
         payload.push(json!({"role": "system", "content": system}));
     }
     for message in messages.iter().filter(|message| !message.error) {
+        if message.role == "assistant" && !message.tool_calls.is_empty() {
+            let calls: Vec<Value> = message
+                .tool_calls
+                .iter()
+                .map(|call| json!({"id": call.id, "type": "function",
+                                   "function": {"name": call.name, "arguments": call.arguments.to_string()}}))
+                .collect();
+            payload.push(json!({"role": "assistant", "content": Value::Null, "tool_calls": calls}));
+            continue;
+        }
+        if message.role == "tool" {
+            payload.push(json!({"role": "tool", "tool_call_id": message.call_id, "content": message.text}));
+            continue;
+        }
         if message.role == "assistant" && message.text.trim().is_empty() {
             continue;
         }
@@ -236,18 +308,24 @@ pub fn request_body(messages: &[ChatMessage], options: &GenerationOptions) -> Va
         };
         payload.push(json!({"role": message.role, "content": content}));
     }
-    json!({
+    let mut body = json!({
         "model": MODEL_ID,
         "messages": payload,
         "stream": true,
         "max_tokens": options.max_tokens.clamp(1, 512),
         "temperature": options.temperature.clamp(0.05, 2.0),
-    })
+    });
+    if !options.tools.is_empty() {
+        body["tools"] = Value::Array(options.tools.clone());
+    }
+    body
 }
 
 #[derive(Debug, PartialEq)]
 pub enum StreamEvent {
     Delta(String),
+    /// Stratagem asked to use tools instead of (or after) writing text.
+    ToolCalls(Vec<ToolCall>),
     Done,
     Error(String),
 }
@@ -282,9 +360,29 @@ impl SseParser {
                     events.push(StreamEvent::Delta(text.to_owned()));
                 }
             }
+            if let Some(calls) = chunk.pointer("/choices/0/delta/tool_calls").and_then(Value::as_array) {
+                let calls: Vec<ToolCall> = calls.iter().filter_map(parse_tool_call).collect();
+                if !calls.is_empty() {
+                    events.push(StreamEvent::ToolCalls(calls));
+                }
+            }
         }
         events
     }
+}
+
+/// One OpenAI-style tool call; arguments that aren't a JSON object become `{}`.
+fn parse_tool_call(call: &Value) -> Option<ToolCall> {
+    let name = call.pointer("/function/name").and_then(Value::as_str).filter(|name| !name.trim().is_empty())?;
+    let arguments = match call.pointer("/function/arguments") {
+        Some(Value::String(text)) => serde_json::from_str::<Value>(text).ok(),
+        Some(value) => Some(value.clone()),
+        None => None,
+    }
+    .filter(Value::is_object)
+    .unwrap_or_else(|| json!({}));
+    let id = call.get("id").and_then(Value::as_str).map(str::to_owned).unwrap_or_else(|| format!("call_{}", uuid::Uuid::new_v4().simple()));
+    Some(ToolCall { id, name: name.trim().to_owned(), arguments })
 }
 
 /// Turns a refused request into a sentence for the chat.
@@ -549,7 +647,7 @@ mod tests {
     use super::*;
 
     fn options() -> GenerationOptions {
-        GenerationOptions { max_tokens: 9999, temperature: 0.7, system_prompt: String::new() }
+        GenerationOptions { max_tokens: 9999, temperature: 0.7, ..Default::default() }
     }
 
     #[test]
@@ -573,6 +671,44 @@ mod tests {
         assert_eq!(sent.len(), 3);
         assert_eq!(sent[0]["role"], "system");
         assert_eq!(sent[2]["content"], "b");
+    }
+
+    #[test]
+    fn request_sends_tools_memory_calls_and_results() {
+        let call = ToolCall { id: "call_1".into(), name: "calculator".into(), arguments: json!({"expression": "6*7"}) };
+        let mut asked = ChatMessage::assistant("");
+        asked.tool_calls = vec![call.clone()];
+        let messages = vec![ChatMessage::user("6*7?", vec![]), asked, ChatMessage::tool_result(&call, "42")];
+        let mut opts = options();
+        opts.system_prompt = "Be brief.".into();
+        opts.memory = vec!["User's dog is Rex.".into()];
+        opts.tools = vec![json!({"type": "function", "function": {"name": "find_tools"}})];
+        let body = request_body(&messages, &opts);
+        let sent = body["messages"].as_array().unwrap();
+        assert_eq!(sent[0]["content"], "Be brief.\nNotes for this chat:\n- User's dog is Rex.");
+        assert_eq!(sent[2]["content"], Value::Null);
+        assert_eq!(sent[2]["tool_calls"][0]["function"]["arguments"], "{\"expression\":\"6*7\"}");
+        assert_eq!(sent[3], json!({"role": "tool", "tool_call_id": "call_1", "content": "42"}));
+        assert_eq!(body["tools"][0]["function"]["name"], "find_tools");
+        assert!(request_body(&messages, &options()).get("tools").is_none());
+    }
+
+    #[test]
+    fn sse_parser_reads_tool_calls() {
+        let mut parser = SseParser::default();
+        let events = parser.feed(b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c9\",\"type\":\"function\",\"function\":{\"name\":\"get_time\",\"arguments\":\"{}\"}},{\"function\":{\"name\":\"x\",\"arguments\":\"not json\"}}]}}]}\n");
+        let StreamEvent::ToolCalls(calls) = &events[0] else { panic!("{events:?}") };
+        assert_eq!(calls[0], ToolCall { id: "c9".into(), name: "get_time".into(), arguments: json!({}) });
+        assert_eq!(calls[1].arguments, json!({}));
+        assert!(calls[1].id.starts_with("call_"));
+    }
+
+    #[test]
+    fn old_saved_chats_still_load() {
+        let chat: Conversation = serde_json::from_str(r#"{"id":"a1","title":"t","created":1,"updated":1,"messages":[{"role":"user","text":"hi"}]}"#).unwrap();
+        assert!(chat.memory.is_empty() && chat.messages[0].tool_calls.is_empty());
+        let saved = serde_json::to_string(&chat.messages[0]).unwrap();
+        assert!(!saved.contains("tool_calls") && !saved.contains("call_id"));
     }
 
     #[test]

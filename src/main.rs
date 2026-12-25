@@ -22,6 +22,7 @@ mod chat;
 mod chat_ui;
 mod mcp;
 mod mcp_ui;
+mod tools;
 
 const APP_NAME: &str = "Project Stratagem";
 const BG: Color32 = Color32::from_rgb(10, 12, 16);
@@ -76,6 +77,9 @@ struct Settings {
     chat_temperature: f32,
     #[serde(default)]
     chat_system_prompt: String,
+    /// Let Stratagem ask to use tools in the chat (built-in ones and MCP tools).
+    #[serde(default = "default_chat_tools")]
+    chat_tools: bool,
     /// MCP tool servers the user trusts, with their permission choices.
     #[serde(default)]
     mcp_servers: Vec<mcp::McpServer>,
@@ -103,6 +107,7 @@ impl Default for Settings {
             chat_max_tokens: default_chat_max_tokens(),
             chat_temperature: default_chat_temperature(),
             chat_system_prompt: String::new(),
+            chat_tools: default_chat_tools(),
             mcp_servers: Vec::new(),
         }
     }
@@ -213,6 +218,7 @@ fn default_native_python() -> String { find_executable("python") }
 fn default_native_model_port() -> u16 { 11436 }
 fn default_chat_max_tokens() -> u32 { 256 }
 fn default_chat_temperature() -> f32 { 0.8 }
+fn default_chat_tools() -> bool { true }
 
 /// Where the training workflow keeps Stratagem's checkpoint and its code on
 /// the Windows training PC. Used only to fill empty folders in Settings.
@@ -1808,6 +1814,9 @@ foreach ($ownerPid in $owners) {
                 });
                 ui.label(RichText::new("Lower creativity gives steadier, more repetitive answers. Higher gives more varied ones.").size(11.0).color(MUTED));
                 ui.add_space(6.0);
+                ui.checkbox(&mut self.settings.chat_tools, "Let Stratagem use tools");
+                ui.label(RichText::new("Stratagem can look up and use the calculator, the clock, its notes for each chat, and your MCP tools in Settings > Tools (MCP). Tools set to \"Ask me each time\" ask in the chat first; \"Never allow\" tools are hidden from it.").size(11.0).color(MUTED));
+                ui.add_space(6.0);
                 ui.label("Instructions sent at the start of every chat (optional)");
                 ui.add(egui::TextEdit::multiline(&mut self.settings.chat_system_prompt).desired_rows(3).desired_width(f32::INFINITY).hint_text("For example: You are Stratagem, a helpful assistant for Roblox game makers."));
                 ui.add_space(6.0);
@@ -2090,6 +2099,7 @@ impl eframe::App for StratagemApp {
         self.update_status();
         self.update_chat_server_status();
         self.poll_stream();
+        self.process_tools(&ui.ctx().clone());
         self.take_dropped_files(&ui.ctx().clone());
         ui.ctx().request_repaint_after(Duration::from_millis(800));
 

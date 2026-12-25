@@ -3,9 +3,16 @@
 use super::*;
 use crate::chat::{
     parse_inline, parse_markdown, request_body, start_stream, Attachment, Block, ChatMessage,
-    Conversation, GenerationOptions, Span, StreamEvent, MAX_FILES, MAX_IMAGES,
+    Conversation, GenerationOptions, Span, StreamEvent, ToolCall, MAX_FILES, MAX_IMAGES,
 };
+use crate::mcp::Permission;
+use crate::tools::{self, Source};
+use std::collections::VecDeque;
 use std::sync::mpsc;
+
+/// Most tool steps in a row after one message, so a confused model can't loop.
+pub(crate) const MAX_TOOL_ROUNDS: u32 = 4;
+const TOOL_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub(crate) const SIDEBAR: Color32 = Color32::from_rgb(13, 15, 19);
 const USER_BUBBLE: Color32 = Color32::from_rgb(38, 43, 53);
@@ -16,6 +23,26 @@ pub(crate) struct ActiveStream {
     pub chat_id: String,
     pub receiver: mpsc::Receiver<StreamEvent>,
     pub cancel: Arc<AtomicBool>,
+}
+
+/// Tools Stratagem asked for that are still being run.
+pub(crate) struct ToolRun {
+    pub chat_id: String,
+    pub queue: VecDeque<ToolCall>,
+    pub waiting: Option<ToolWait>,
+}
+
+pub(crate) enum ToolWait {
+    /// Waiting for the user to allow or refuse an MCP tool.
+    Asking { call: ToolCall, server: String },
+    Running { call: ToolCall, receiver: mpsc::Receiver<Result<String, String>> },
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum ToolAnswer {
+    Once,
+    Always,
+    No,
 }
 
 /// Chat window state kept on the app.
@@ -31,6 +58,9 @@ pub(crate) struct ChatState {
     pub probe_in_flight: Arc<AtomicBool>,
     pub last_probe: Instant,
     pub confirm_delete: Option<String>,
+    pub tool_run: Option<ToolRun>,
+    /// Tool steps since the user's last message.
+    pub tool_rounds: u32,
     /// Debug builds only: text sent once at start, for automated screenshots.
     pub demo_send: Option<String>,
 }
@@ -51,6 +81,8 @@ impl ChatState {
             probe_in_flight: Arc::new(AtomicBool::new(false)),
             last_probe: Instant::now() - Duration::from_secs(10),
             confirm_delete: None,
+            tool_run: None,
+            tool_rounds: 0,
             demo_send: if cfg!(debug_assertions) { std::env::var("STRATAGEM_DEMO_SEND").ok() } else { None },
         }
     }
@@ -73,7 +105,7 @@ impl StratagemApp {
     }
 
     fn streaming(&self) -> bool {
-        self.chat.stream.is_some()
+        self.chat.stream.is_some() || self.chat.tool_run.is_some()
     }
 
     pub(crate) fn new_chat(&mut self) {
@@ -197,30 +229,38 @@ impl StratagemApp {
         let attachments = std::mem::take(&mut self.chat.attachments);
         self.chat.composer.clear();
         self.chat.notice.clear();
-
-        let options = GenerationOptions {
-            max_tokens: self.settings.chat_max_tokens,
-            temperature: self.settings.chat_temperature,
-            system_prompt: self.settings.chat_system_prompt.clone(),
-        };
-        let url = crate::chat::completions_url(&self.chat_server_base());
+        self.chat.tool_rounds = 0;
         let chat = &mut self.chat.chats[index];
         chat.messages.push(ChatMessage::user(text, attachments));
         chat.refresh_title();
         chat.updated = crate::chat::now_secs();
-        let body = request_body(&chat.messages, &options);
-        chat.messages.push(ChatMessage::assistant(""));
         let chat_id = chat.id.clone();
 
         // Newest chat goes to the top of the list.
         let moved = self.chat.chats.remove(index);
         self.chat.chats.insert(0, moved);
+        self.request_reply(ctx, &chat_id);
+    }
 
+    /// Asks the model for the next reply in a chat and starts streaming it.
+    fn request_reply(&mut self, ctx: &egui::Context, chat_id: &str) {
+        let url = crate::chat::completions_url(&self.chat_server_base());
+        let offer_tools = self.settings.chat_tools;
+        let Some(chat) = self.chat.chats.iter_mut().find(|chat| chat.id == chat_id) else { return };
+        let options = GenerationOptions {
+            max_tokens: self.settings.chat_max_tokens,
+            temperature: self.settings.chat_temperature,
+            system_prompt: self.settings.chat_system_prompt.clone(),
+            memory: chat.memory.clone(),
+            tools: if offer_tools { tools::offered_tools() } else { Vec::new() },
+        };
+        let body = request_body(&chat.messages, &options);
+        chat.messages.push(ChatMessage::assistant(""));
         let cancel = Arc::new(AtomicBool::new(false));
         let wake_ctx = ctx.clone();
         let receiver = start_stream(url, body, Arc::clone(&cancel), move || wake_ctx.request_repaint());
-        self.chat.stream = Some(ActiveStream { chat_id: chat_id.clone(), receiver, cancel });
-        self.save_chat(&chat_id);
+        self.chat.stream = Some(ActiveStream { chat_id: chat_id.to_owned(), receiver, cancel });
+        self.save_chat(chat_id);
     }
 
     fn stop_stream(&mut self) {
@@ -229,6 +269,14 @@ impl StratagemApp {
             let id = stream.chat_id.clone();
             self.chat.stream = None;
             self.finish_reply(&id, None);
+        }
+        if let Some(run) = self.chat.tool_run.take() {
+            if let Some(chat) = self.chat.chats.iter_mut().find(|chat| chat.id == run.chat_id) {
+                let mut note = ChatMessage::assistant("(Stopped before the tools finished.)");
+                note.error = true;
+                chat.messages.push(note);
+            }
+            self.save_chat(&run.chat_id);
         }
     }
 
@@ -243,7 +291,7 @@ impl StratagemApp {
                     } else {
                         last.text.push_str(&format!("\n\n_{error}_"));
                     }
-                } else if last.text.trim().is_empty() {
+                } else if last.text.trim().is_empty() && last.tool_calls.is_empty() {
                     last.text = "(Stopped before Stratagem wrote anything.)".to_owned();
                     last.error = true;
                 }
@@ -253,15 +301,193 @@ impl StratagemApp {
         self.save_chat(chat_id);
     }
 
+    /// After a finished reply that asked for tools, starts running them.
+    fn begin_tools(&mut self, chat_id: &str) {
+        let Some(chat) = self.chat.chats.iter().find(|chat| chat.id == chat_id) else { return };
+        let Some(last) = chat.messages.last().filter(|message| message.role == "assistant" && !message.error) else { return };
+        if last.tool_calls.is_empty() {
+            return;
+        }
+        self.chat.tool_rounds += 1;
+        self.chat.tool_run = Some(ToolRun { chat_id: chat_id.to_owned(), queue: last.tool_calls.iter().cloned().collect(), waiting: None });
+    }
+
+    fn add_tool_result(&mut self, chat_id: &str, call: &ToolCall, text: String) {
+        if let Some(chat) = self.chat.chats.iter_mut().find(|chat| chat.id == chat_id) {
+            chat.messages.push(ChatMessage::tool_result(call, text));
+            chat.updated = crate::chat::now_secs();
+        }
+        self.save_chat(chat_id);
+    }
+
+    fn remember(&mut self, chat_id: &str, call: &ToolCall) -> String {
+        let note = call.arguments.get("note").and_then(serde_json::Value::as_str).and_then(tools::clean_note);
+        let Some(note) = note else { return "Error: the note was empty.".to_owned() };
+        let Some(chat) = self.chat.chats.iter_mut().find(|chat| chat.id == chat_id) else { return "Error: no chat.".to_owned() };
+        if !chat.memory.contains(&note) {
+            chat.memory.push(note);
+            while chat.memory.len() > tools::MAX_NOTES {
+                chat.memory.remove(0);
+            }
+        }
+        "Saved.".to_owned()
+    }
+
+    fn run_mcp_tool(&mut self, ctx: &egui::Context, call: ToolCall, server_id: &str) -> ToolWait {
+        let (sender, receiver) = mpsc::channel();
+        let server = self.settings.mcp_servers.iter().find(|server| server.id == server_id).cloned();
+        let wake = ctx.clone();
+        self.log(format!("Running tool {} from {server_id}", call.name));
+        let name = call.name.clone();
+        let arguments = call.arguments.clone();
+        thread::spawn(move || {
+            let result = match server {
+                Some(server) => crate::mcp::call_tool(&server.command, &server.args, &name, &arguments, TOOL_TIMEOUT),
+                None => Err("that tool's server isn't set up any more".to_owned()),
+            };
+            let _ = sender.send(result);
+            wake.request_repaint();
+        });
+        ToolWait::Running { call, receiver }
+    }
+
+    /// Runs the tools Stratagem asked for, one at a time, then asks it to go on.
+    pub(crate) fn process_tools(&mut self, ctx: &egui::Context) {
+        loop {
+            let Some(run) = self.chat.tool_run.as_mut() else { return };
+            let chat_id = run.chat_id.clone();
+            match run.waiting.take() {
+                Some(ToolWait::Asking { call, server }) => {
+                    run.waiting = Some(ToolWait::Asking { call, server });
+                    return;
+                }
+                Some(ToolWait::Running { call, receiver }) => match receiver.try_recv() {
+                    Ok(result) => {
+                        let text = result.unwrap_or_else(|error| format!("Error: {error}"));
+                        self.add_tool_result(&chat_id, &call, text);
+                        continue;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => {
+                        run.waiting = Some(ToolWait::Running { call, receiver });
+                        return;
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        self.add_tool_result(&chat_id, &call, "Error: the tool stopped unexpectedly.".to_owned());
+                        continue;
+                    }
+                },
+                None => {}
+            }
+            let Some(call) = run.queue.pop_front() else {
+                self.chat.tool_run = None;
+                if self.chat.tool_rounds >= MAX_TOOL_ROUNDS {
+                    if let Some(chat) = self.chat.chats.iter_mut().find(|chat| chat.id == chat_id) {
+                        let mut note = ChatMessage::assistant(format!("(Stopped after {MAX_TOOL_ROUNDS} tool steps in a row. Send a message to go on.)"));
+                        note.error = true;
+                        chat.messages.push(note);
+                    }
+                    self.save_chat(&chat_id);
+                } else {
+                    self.request_reply(ctx, &chat_id);
+                }
+                return;
+            };
+            if call.name == "remember" {
+                let text = self.remember(&chat_id, &call);
+                self.add_tool_result(&chat_id, &call, text);
+                continue;
+            }
+            let catalog = tools::catalog(&self.settings.mcp_servers);
+            if let Some(text) = tools::run_builtin(&call.name, &call.arguments, &catalog) {
+                self.add_tool_result(&chat_id, &call, text);
+                continue;
+            }
+            let Some(spec) = catalog.iter().find(|tool| tool.name == call.name) else {
+                let text = format!("Error: there's no tool called {} that you can use. Use find_tools to look for one.", call.name);
+                self.add_tool_result(&chat_id, &call, text);
+                continue;
+            };
+            let Source::Mcp { server } = spec.source.clone() else { continue };
+            let wait = match spec.permission {
+                Permission::Allow => self.run_mcp_tool(ctx, call, &server),
+                Permission::Ask => ToolWait::Asking { call, server },
+                Permission::Deny => {
+                    self.add_tool_result(&chat_id, &call, "Error: the user doesn't allow this tool.".to_owned());
+                    continue;
+                }
+            };
+            if let Some(run) = self.chat.tool_run.as_mut() {
+                run.waiting = Some(wait);
+            }
+        }
+    }
+
+    /// The user's answer to "Stratagem wants to use a tool".
+    fn answer_tool_request(&mut self, ctx: &egui::Context, answer: ToolAnswer) {
+        let Some(run) = self.chat.tool_run.as_mut() else { return };
+        let chat_id = run.chat_id.clone();
+        let Some(ToolWait::Asking { call, server }) = run.waiting.take() else { return };
+        match answer {
+            ToolAnswer::No => self.add_tool_result(&chat_id, &call, "The user said no to using this tool.".to_owned()),
+            ToolAnswer::Once | ToolAnswer::Always => {
+                if answer == ToolAnswer::Always {
+                    if let Some(tool) = self.settings.mcp_servers.iter_mut()
+                        .find(|item| item.id == server)
+                        .and_then(|item| item.tools.iter_mut().find(|tool| tool.name == call.name))
+                    {
+                        tool.permission = Some(Permission::Allow);
+                    }
+                    self.save_settings();
+                }
+                let wait = self.run_mcp_tool(ctx, call, &server);
+                if let Some(run) = self.chat.tool_run.as_mut() {
+                    run.waiting = Some(wait);
+                }
+            }
+        }
+    }
+
+    /// The card that asks before an MCP tool set to "Ask me each time" runs.
+    fn tool_request_card(&mut self, ui: &mut egui::Ui) {
+        let Some(ToolWait::Asking { call, server }) = self.chat.tool_run.as_ref().and_then(|run| run.waiting.as_ref()) else { return };
+        if self.chat.current.as_deref() != self.chat.tool_run.as_ref().map(|run| run.chat_id.as_str()) {
+            return;
+        }
+        let arguments = crate::mcp::shorten(&call.arguments.to_string(), 300);
+        let title = format!("Stratagem wants to use {} from {server}", call.name);
+        let mut answer = None;
+        egui::Frame::NONE
+            .fill(CARD)
+            .stroke(Stroke::new(1.0, AMBER))
+            .corner_radius(12.0)
+            .inner_margin(egui::Margin::symmetric(14, 10))
+            .show(ui, |ui| {
+                ui.label(RichText::new(title).strong().color(TEXT));
+                ui.label(RichText::new(format!("With: {arguments}")).size(12.0).monospace().color(MUTED));
+                ui.horizontal(|ui| {
+                    if ui.button("Allow once").clicked() { answer = Some(ToolAnswer::Once); }
+                    if ui.button("Always allow").on_hover_text("Changes this tool to Always allow in Settings > Tools (MCP)").clicked() { answer = Some(ToolAnswer::Always); }
+                    if ui.button("Don't allow").clicked() { answer = Some(ToolAnswer::No); }
+                });
+            });
+        ui.add_space(6.0);
+        if let Some(answer) = answer {
+            let ctx = ui.ctx().clone();
+            self.answer_tool_request(&ctx, answer);
+        }
+    }
+
     /// Moves streamed text from the background thread into the chat.
     pub(crate) fn poll_stream(&mut self) {
         let Some(stream) = &self.chat.stream else { return };
         let chat_id = stream.chat_id.clone();
         let mut ended: Option<Option<String>> = None;
         let mut text = String::new();
+        let mut asked: Vec<ToolCall> = Vec::new();
         loop {
             match stream.receiver.try_recv() {
                 Ok(StreamEvent::Delta(delta)) => text.push_str(&delta),
+                Ok(StreamEvent::ToolCalls(calls)) => asked.extend(calls),
                 Ok(StreamEvent::Done) => {
                     ended = Some(None);
                     break;
@@ -277,17 +503,22 @@ impl StratagemApp {
                 }
             }
         }
-        if !text.is_empty() {
+        if !text.is_empty() || !asked.is_empty() {
             if let Some(last) = self.chat.chats.iter_mut()
                 .find(|chat| chat.id == chat_id)
                 .and_then(|chat| chat.messages.last_mut())
             {
                 last.text.push_str(&text);
+                last.tool_calls.extend(asked);
             }
         }
         if let Some(error) = ended {
             self.chat.stream = None;
+            let failed = error.is_some();
             self.finish_reply(&chat_id, error);
+            if !failed {
+                self.begin_tools(&chat_id);
+            }
         }
     }
 
@@ -502,11 +733,20 @@ impl StratagemApp {
                         });
                     });
             });
+        } else if message.role == "tool" {
+            let result = crate::mcp::shorten(&message.text.split_whitespace().collect::<Vec<_>>().join(" "), 160);
+            ui.label(RichText::new(format!("Tool {} answered: {result}", message.tool_name)).size(12.0).color(MUTED));
         } else {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("STRATAGEM").size(10.0).strong().color(ACCENT));
             });
-            if message.error {
+            for call in &message.tool_calls {
+                let arguments = crate::mcp::shorten(&call.arguments.to_string(), 160);
+                ui.label(RichText::new(format!("Uses {} {arguments}", call.name)).size(12.0).monospace().color(MUTED));
+            }
+            if message.text.is_empty() && !message.tool_calls.is_empty() && !message.error {
+                // Only tool calls, already shown above.
+            } else if message.error {
                 ui.add(egui::Label::new(RichText::new(&message.text).size(14.0).color(AMBER)).wrap());
             } else if message.text.is_empty() && typing {
                 ui.label(RichText::new("Thinking…").size(14.0).italics().color(MUTED));
@@ -567,6 +807,7 @@ impl StratagemApp {
             ui.add_space(pad);
             ui.vertical(|ui| {
                 ui.set_width(width);
+                self.tool_request_card(ui);
                 if !self.chat.notice.is_empty() {
                     ui.label(RichText::new(&self.chat.notice).size(12.0).color(AMBER));
                 }
@@ -592,7 +833,7 @@ impl StratagemApp {
                         ui.horizontal(|ui| {
                             attach = ui.button("Attach").on_hover_text("Add pictures or files (you can also drop them here)").clicked();
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if self.chat.stream.is_some() {
+                                if self.streaming() {
                                     stop = ui.add(egui::Button::new(RichText::new("Stop").strong()).fill(Color32::from_rgb(83, 43, 46))).clicked();
                                 } else {
                                     let ready = !self.chat.composer.trim().is_empty() || !self.chat.attachments.is_empty();
