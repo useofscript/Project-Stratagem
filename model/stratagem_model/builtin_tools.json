@@ -1,0 +1,10 @@
+[
+  {"name": "find_tools", "description": "Search your other tools by what they do.",
+   "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}},
+  {"name": "remember", "description": "Save a short note to this chat's memory.",
+   "parameters": {"type": "object", "properties": {"note": {"type": "string"}}, "required": ["note"]}},
+  {"name": "calculator", "description": "Work out a sum, like 12*(3+4).",
+   "parameters": {"type": "object", "properties": {"expression": {"type": "string"}}, "required": ["expression"]}},
+  {"name": "get_time", "description": "The date and time now.",
+   "parameters": {"type": "object", "properties": {}}}
+]

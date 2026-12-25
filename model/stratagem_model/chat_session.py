@@ -41,6 +41,10 @@ SAMPLE_QUESTIONS: tuple[tuple[str | None, str], ...] = (
     (None, "Give me three tips for staying focused."),
     (None, "Write a short Luau function that adds two numbers."),
 )
+TOOL_QUESTIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("What is 12 times 7?", ("calculator", "get_time")),
+    ("What's the weather like in Oslo?", ("find_tools", "remember")),
+)
 _TRAIN_LINE = re.compile(r"^step\s+(\d+)/(\d+)\s+\|\s+assistant-token loss\s+([0-9.eE+-]+)")
 
 
@@ -49,7 +53,8 @@ def ensure_chat_data(data_dir: Path, context: int, trees: Path | None = None) ->
     complete = data_dir / "COMPLETE.json"
     if complete.exists():
         summary = json.loads(complete.read_text(encoding="utf-8"))
-        if summary.get("context_bytes") == context and (data_dir / "train.jsonl").exists():
+        if (summary.get("context_bytes") == context and summary.get("format") == chat_data.DATA_FORMAT
+                and (data_dir / "train.jsonl").exists()):
             return {**summary, "built_now": False}
     if trees is not None:
         source = {"name": chat_data.OASST_DATASET, "license": chat_data.OASST_LICENSE, "file": str(trees)}
@@ -126,9 +131,25 @@ def sample_answers(checkpoint: Path, validation: Path, *, max_tokens: int = 200,
             record = json.loads(line)
             messages = record["messages"]
             first_answer = next(i for i, m in enumerate(messages) if m["role"] == "assistant")
+            if not messages[first_answer].get("content") or messages[first_answer].get("tool_calls"):
+                continue  # tool practice; the tool questions above cover it
             questions.append({"messages": messages[:first_answer], "question": messages[first_answer - 1]["content"],
                               "expected": messages[first_answer]["content"]})
+    from .chat_format import builtin_tools
+    from .serve import generate_reply
+
+    builtin = {tool["name"]: tool for tool in builtin_tools()}
     samples = []
+    for question, offered in TOOL_QUESTIONS:
+        torch.manual_seed(0)
+        reply = generate_reply(model, tokenizer, [{"role": "user", "content": question}],
+                               [builtin[name] for name in offered], max_tokens=max_tokens, temperature=0.7)
+        if reply["tool_calls"]:
+            answer = "(asks to use a tool) " + "; ".join(
+                f"{call['name']} {json.dumps(call['arguments'], ensure_ascii=False)}" for call in reply["tool_calls"])
+        else:
+            answer = (reply["content"] or "").strip()
+        samples.append({"question": f"{question} [tools offered: {', '.join(offered)}]", "answer": answer})
     for item in questions:
         torch.manual_seed(0)
         text, _, _ = generate_completion(model, tokenizer, item["messages"], max_tokens=max_tokens, temperature=0.7)
