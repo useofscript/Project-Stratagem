@@ -1,0 +1,308 @@
+"""Openly licensed chat examples for teaching Stratagem to answer like an assistant.
+
+Source: OpenAssistant OASST2 (Apache-2.0). Volunteers wrote both the questions
+and the answers by hand, and each message was reviewed and ranked by other
+volunteers. Messages that OASST marks as synthetic (written by a model) are
+left out, so no text written by another company's AI ends up in the data.
+
+What this module does:
+
+1. Downloads OASST2's "ready" message trees from Hugging Face, after checking
+   that the dataset card still says Apache-2.0.
+2. Walks each English tree along the best-ranked replies and turns it into
+   chat conversations in Stratagem's format
+   (``{"messages": [...], "metadata": {...}}``).
+3. Fits every conversation into the model's context (512 bytes for the
+   current 60M model). Long answers are cut at the end of a sentence; answers
+   that can't be cut cleanly are left out.
+4. Splits the result into ``train.jsonl`` and a held-out ``validation.jsonl``
+   with ``prepare_sft_dataset`` and writes ``SOURCES.json`` with the licence.
+
+Uses only the standard library, so it runs on the training PC before
+anything else is installed.
+"""
+from __future__ import annotations
+
+import argparse
+import gzip
+import hashlib
+import json
+import random
+import re
+import time
+from pathlib import Path
+from typing import Any, Callable, Iterable, Iterator
+
+try:  # imported as part of the package
+    from .bulk_books import _get
+    from .dataset_prep import prepare_sft_dataset
+except ImportError:  # run as a plain script from its own folder
+    from bulk_books import _get  # type: ignore
+    from dataset_prep import prepare_sft_dataset  # type: ignore
+
+OASST_DATASET = "OpenAssistant/oasst2"
+OASST_API = f"https://huggingface.co/api/datasets/{OASST_DATASET}"
+OASST_FILE_URL = f"https://huggingface.co/datasets/{OASST_DATASET}/resolve/main/{{name}}"
+OASST_LICENSE = "Apache-2.0"
+ALLOWED_LICENSES = {"apache-2.0"}
+OASST_TREES_PATTERN = re.compile(r"(^|/)[^/]*ready\.trees\.jsonl\.gz$")
+
+DEFAULT_CONTEXT = 512
+MIN_ANSWER_BYTES = 120
+SYSTEM_PROMPT_SHARE = 0.25
+# Short, plain setup lines, so the model also learns to answer when the app
+# sends a system prompt. They carry no facts beyond the assistant's name.
+SYSTEM_PROMPTS = (
+    "You are Stratagem, a helpful assistant.",
+    "You are Stratagem. Answer clearly and briefly.",
+    "You are a helpful assistant.",
+)
+# Answers that name another assistant would teach Stratagem the wrong name.
+_OTHER_IDENTITY = re.compile(
+    r"open[\s-]?assistant|\blaion\b|\bchatgpt\b|\bopenai\b|as an ai language model", re.I
+)
+_SENTENCE_END = re.compile(r"(?<=[.!?:])\s|\n")
+
+
+class ChatDataError(RuntimeError):
+    """The source could not be used as expected (licence changed, file missing)."""
+
+
+def message_cost(role: str, text: str) -> int:
+    """Tokens one message takes with the byte tokenizer: header, text, end token."""
+    return len(f"\n<{role}>\n".encode("utf-8")) + len(text.encode("utf-8")) + 1
+
+
+def conversation_cost(messages: list[dict[str, str]]) -> int:
+    """Tokens a whole conversation takes, including the start token."""
+    return 1 + sum(message_cost(m["role"], m["content"]) for m in messages)
+
+
+def trim_answer(text: str, budget: int, minimum: int = MIN_ANSWER_BYTES) -> str | None:
+    """Cut ``text`` at a sentence end so it is at most ``budget`` UTF-8 bytes.
+
+    Returns ``None`` when no clean cut keeps at least ``minimum`` bytes, or
+    the cut would end inside a code block.
+    """
+    raw = text.encode("utf-8")
+    if len(raw) <= budget:
+        return text
+    if budget < minimum:
+        return None
+    head = raw[:budget].decode("utf-8", errors="ignore")
+    cuts = [match.start() for match in _SENTENCE_END.finditer(head)]
+    for cut in reversed(cuts):
+        kept = head[:cut].rstrip()
+        if len(kept.encode("utf-8")) < minimum:
+            return None
+        if kept.count("```") % 2 == 0:
+            return kept
+    return None
+
+
+def _usable(node: dict[str, Any]) -> bool:
+    text = node.get("text")
+    return (
+        isinstance(text, str) and bool(text.strip())
+        and node.get("lang") == "en"
+        and not node.get("deleted")
+        and not node.get("synthetic")
+        and node.get("review_result", True) is not False
+    )
+
+
+def _ranked(replies: Iterable[dict[str, Any]], role: str) -> list[dict[str, Any]]:
+    usable = [r for r in replies or [] if r.get("role") == role and _usable(r)]
+    return sorted(usable, key=lambda r: (r.get("rank") is None, r.get("rank") or 0))
+
+
+def _role(oasst_role: str) -> str:
+    return "user" if oasst_role == "prompter" else "assistant"
+
+
+def fit_conversation(turns: list[dict[str, str]], context: int,
+                     system: str | None = None) -> list[dict[str, str]] | None:
+    """Keep as many whole turns as fit, ending on an assistant answer.
+
+    ``turns`` alternates user, assistant. The last kept answer may be cut at
+    a sentence end. Returns ``None`` if not even the first answer fits.
+    """
+    limit = context + 1  # one training window holds context + 1 tokens
+    messages: list[dict[str, str]] = [{"role": "system", "content": system}] if system else []
+    kept: list[dict[str, str]] = []
+    for index in range(0, len(turns) - 1, 2):
+        user, answer = turns[index], turns[index + 1]
+        base = conversation_cost(messages + kept + [user]) + message_cost("assistant", "")
+        room = limit - base
+        if room <= 0:
+            break
+        text = trim_answer(answer["content"], room)
+        if text is None:
+            break
+        kept += [user, {"role": "assistant", "content": text}]
+        if text != answer["content"]:
+            break  # a cut answer ends the conversation
+    if not kept:
+        return None
+    return messages + kept
+
+
+def tree_conversations(tree: dict[str, Any]) -> Iterator[list[dict[str, str]]]:
+    """Conversations from one OASST tree: the best path, plus the second-best
+    first answer on its own."""
+    root = tree.get("prompt") or {}
+    if root.get("role") != "prompter" or not _usable(root):
+        return
+    answers = _ranked(root.get("replies"), "assistant")
+    for position, answer in enumerate(answers[:2]):
+        turns = [{"role": "user", "content": root["text"].strip()},
+                 {"role": "assistant", "content": answer["text"].strip()}]
+        if _OTHER_IDENTITY.search(answer["text"]):
+            continue
+        node = answer
+        while position == 0:  # follow the best path only from the best answer
+            follow = _ranked(node.get("replies"), "prompter")
+            if not follow:
+                break
+            reply = _ranked(follow[0].get("replies"), "assistant")
+            if not reply or _OTHER_IDENTITY.search(reply[0]["text"]):
+                break
+            turns += [{"role": "user", "content": follow[0]["text"].strip()},
+                      {"role": "assistant", "content": reply[0]["text"].strip()}]
+            node = reply[0]
+        yield turns
+
+
+def build_records(trees: Iterable[dict[str, Any]], context: int = DEFAULT_CONTEXT,
+                  seed: int = 1337) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """Chat records that fit ``context``, with counts of what was kept and why."""
+    rng = random.Random(seed)
+    records: list[dict[str, Any]] = []
+    counts = {"trees": 0, "english_trees": 0, "conversations": 0, "kept": 0,
+              "kept_whole": 0, "kept_cut": 0, "too_long": 0}
+    for tree in trees:
+        counts["trees"] += 1
+        if (tree.get("prompt") or {}).get("lang") != "en":
+            continue
+        counts["english_trees"] += 1
+        tree_id = str(tree.get("message_tree_id") or "unknown")
+        for turns in tree_conversations(tree):
+            counts["conversations"] += 1
+            system = rng.choice(SYSTEM_PROMPTS) if rng.random() < SYSTEM_PROMPT_SHARE else None
+            messages = fit_conversation(turns, context, system)
+            if messages is None and system:
+                messages = fit_conversation(turns, context)
+            if messages is None:
+                counts["too_long"] += 1
+                continue
+            dialogue = [m for m in messages if m["role"] != "system"]
+            whole = dialogue == turns[:len(dialogue)]
+            counts["kept"] += 1
+            counts["kept_whole" if whole else "kept_cut"] += 1
+            records.append({
+                "messages": messages,
+                "metadata": {
+                    "source": f"{OASST_DATASET} tree {tree_id}",
+                    "license": OASST_LICENSE,
+                    "domain": "chat",
+                },
+            })
+    return records, counts
+
+
+def read_trees(path: Path) -> Iterator[dict[str, Any]]:
+    opener = gzip.open if path.suffix == ".gz" else open
+    with opener(path, "rt", encoding="utf-8") as stream:
+        for line in stream:
+            if line.strip():
+                yield json.loads(line)
+
+
+def find_trees_file(info: dict[str, Any]) -> str:
+    """Check the dataset card's licence and pick the reviewed trees file."""
+    license_value = (info.get("cardData") or {}).get("license")
+    licenses = {str(v).lower() for v in (license_value if isinstance(license_value, list) else [license_value])}
+    if not licenses or not licenses <= ALLOWED_LICENSES:
+        raise ChatDataError(f"{OASST_DATASET} licence is {license_value!r}, not Apache-2.0; not using it")
+    names = sorted(s.get("rfilename", "") for s in info.get("siblings") or [])
+    matches = [name for name in names if OASST_TREES_PATTERN.search(name)]
+    if not matches:
+        raise ChatDataError(f"no '*ready.trees.jsonl.gz' file found in {OASST_DATASET}")
+    return matches[-1]
+
+
+def fetch_oasst(cache_dir: Path, getter: Callable[..., bytes] = _get) -> tuple[Path, dict[str, Any]]:
+    """Download OASST2's reviewed trees once. Returns the file and its source record."""
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    info = json.loads(getter(OASST_API, timeout=60.0).decode("utf-8"))
+    name = find_trees_file(info)
+    target = cache_dir / Path(name).name
+    url = OASST_FILE_URL.format(name=name)
+    if not target.exists():
+        data = getter(url, timeout=600.0)
+        gzip.decompress(data)  # fails early on a broken download
+        temporary = target.with_suffix(target.suffix + ".part")
+        temporary.write_bytes(data)
+        temporary.replace(target)
+    source = {
+        "name": OASST_DATASET,
+        "url": f"https://huggingface.co/datasets/{OASST_DATASET}",
+        "file": url,
+        "license": OASST_LICENSE,
+        "license_checked": (info.get("cardData") or {}).get("license"),
+        "revision": info.get("sha"),
+        "sha256": hashlib.sha256(target.read_bytes()).hexdigest(),
+        "written_by": "human volunteers; messages marked synthetic were left out",
+        "downloaded": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    return target, source
+
+
+def prepare_chat_data(out_dir: Path, trees_path: Path, source: dict[str, Any], *,
+                      context: int = DEFAULT_CONTEXT, validation_fraction: float = 0.05,
+                      seed: int = 1337) -> dict[str, Any]:
+    """Build, split and record the chat data. Writes COMPLETE.json last."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    records, counts = build_records(read_trees(trees_path), context=context, seed=seed)
+    if not records:
+        raise ChatDataError("no chat conversations fit the model's context")
+    raw = out_dir / "conversations.jsonl"
+    raw.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records), encoding="utf-8")
+    manifest = prepare_sft_dataset([raw], out_dir, validation_fraction=validation_fraction, seed=seed)
+    sources = {"sources": [{**source, **{k: v for k, v in counts.items()}}], "context_bytes": context}
+    (out_dir / "SOURCES.json").write_text(json.dumps(sources, indent=2) + "\n", encoding="utf-8")
+    summary = {
+        "context_bytes": context,
+        "train_records": manifest["train_records"],
+        "validation_records": manifest["validation_records"],
+        "train_sha256": manifest["train_sha256"],
+        "validation_sha256": manifest["validation_sha256"],
+        **counts,
+    }
+    (out_dir / "COMPLETE.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    return summary
+
+
+def main(argv: Iterable[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--out-dir", required=True, help="where train.jsonl, validation.jsonl and SOURCES.json go")
+    parser.add_argument("--cache-dir", help="where the downloaded OASST2 file is kept (default: OUT_DIR/download)")
+    parser.add_argument("--trees", help="use this OASST trees file instead of downloading")
+    parser.add_argument("--context", type=int, default=DEFAULT_CONTEXT, help="model context in tokens (bytes)")
+    parser.add_argument("--validation-fraction", type=float, default=0.05)
+    parser.add_argument("--seed", type=int, default=1337)
+    args = parser.parse_args(list(argv) if argv is not None else None)
+    out_dir = Path(args.out_dir)
+    if args.trees:
+        trees = Path(args.trees)
+        source = {"name": OASST_DATASET, "license": OASST_LICENSE, "file": str(trees),
+                  "sha256": hashlib.sha256(trees.read_bytes()).hexdigest()}
+    else:
+        trees, source = fetch_oasst(Path(args.cache_dir) if args.cache_dir else out_dir / "download")
+    summary = prepare_chat_data(out_dir, trees, source, context=args.context,
+                                validation_fraction=args.validation_fraction, seed=args.seed)
+    print(json.dumps(summary, indent=2))
+
+
+if __name__ == "__main__":
+    main()

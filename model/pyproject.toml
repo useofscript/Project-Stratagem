@@ -31,6 +31,7 @@ stratagem-read-file = "stratagem_model.file_input:main"
 stratagem-vision-train = "stratagem_model.vision_train:main"
 stratagem-describe = "stratagem_model.describe:main"
 stratagem-fetch-coco = "stratagem_model.coco_fetch:main"
+stratagem-chat-data = "stratagem_model.chat_data:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
