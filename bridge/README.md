@@ -14,6 +14,7 @@ All settings are optional environment variables. Defaults are shown below.
 | \`STRATAGEM_PROFILE\` | \`auto\` | auto, roleplay, coding, creative, or general. |
 | \`STRATAGEM_FAST_MODE\` | \`false\` | Skip optimizer inference. |
 | \`STRATAGEM_MANAGE_CONTEXT\` | \`true\` | Apply bounded first-and-recent history selection to target requests. |
+| \`STRATAGEM_COMPACT_ROLEPLAY_HISTORY\` | \`true\` | Replace repeated phrases in older roleplay turns with short aliases and a compact vocabulary legend when estimated savings justify it. System/developer instructions and the latest user turn are never rewritten. |
 | \`STRATAGEM_TARGET_CONTEXT_TOKENS\` | \`8192\` | Target history-selection budget only; does not set Ollama's runtime context. \`OLLAMA_NUM_CTX\` is a legacy alias. |
 | \`OPTIMIZER_NUM_CTX\` | \`8192\` | Native optimizer context option, clamped to its model's reported limit. |
 | \`OLLAMA_KEEP_ALIVE\` | \`10m\` | Keep optimizer model resident between native analysis calls. |
@@ -40,6 +41,8 @@ The OpenAI-compatible target request fills only the supported \`temperature\` an
 ## Context policy
 
 When context management is enabled (the default), the bridge preserves every system/developer message in its original position and the first user message, then retains the most recent configured messages. Assistant tool-call messages are retained with all corresponding tool results, including multi-tool calls. If the approximate character budget is exceeded, it drops complete older messages before the newest turn; it never slices a message in half. The target-history budget is capped at roughly three characters per requested context token and is also used for optimizer analysis. This is a conservative character-based estimate, not a tokenizer. Set `STRATAGEM_MANAGE_CONTEXT=false` to forward the full target history.
+
+For detected or explicitly selected roleplay requests, the optional compact-history tokenizer scans older retained text for repeated names and phrases. It replaces repeated exact phrases with short aliases and inserts a compact vocabulary legend so the target model can reconstruct their meaning. The latest user turn and all existing system/developer messages remain unchanged. Compression is skipped unless estimated character savings exceed the legend cost by at least 80 characters. This is a reversible prompt-level dictionary compressor, not a replacement tokenizer for Ollama; actual token savings depend on the target model tokenizer. Metrics expose compacted request count, aliases, and estimated characters saved. Set `STRATAGEM_COMPACT_ROLEPLAY_HISTORY=false` to disable it.
 
 The target context budget controls only which history the bridge retains; it does not set Ollama's runtime context. The OpenAI-compatible endpoint does not expose per-request \`num_ctx\` or \`keep_alive\`. To raise the actual target context, configure \`OLLAMA_CONTEXT_LENGTH\` in the Ollama server environment or create a Modelfile with \`PARAMETER num_ctx\`. The bridge reads the model's reported architecture limit to avoid budgeting history beyond that maximum.
 

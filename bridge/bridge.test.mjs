@@ -5,8 +5,46 @@ import {
   addGuidance, applyTargetDefaults, applyContextManagement, detect, normalizeText,
   selectContext, textForAnalysis, upstreamUrl, createRateLimiter, waitForDrainOrClose,
   imageDataFromPart, audioDataFromPart, isLocalAsrUrl, buildMultimodalAnalysis, transcribeMessageAudio,
-  publicConfig, modelContextLimit, retryBeforeResponse
+  publicConfig, modelContextLimit, retryBeforeResponse, compressRoleplayHistory
 } from "./bridge.mjs";
+
+test("compact roleplay tokenizer replaces repeated phrases but preserves instructions and latest user turn", () => {
+  const phrase = "Captain Eleanor Vance";
+  const messages = [
+    { role: "system", content: "Persistent character card and scenario." },
+    { role: "user", content: phrase + " enters the observatory. " + "The silver observatory is quiet. ".repeat(3) },
+    { role: "assistant", content: phrase + " examines the star charts. " + "The silver observatory is quiet. ".repeat(3) },
+    { role: "user", content: phrase + " discovers a hidden letter. " + "The silver observatory is quiet. ".repeat(3) },
+    { role: "assistant", content: phrase + " reads the letter aloud. " + "The silver observatory is quiet. ".repeat(3) },
+    { role: "user", content: "What does " + phrase + " do next?" }
+  ];
+  const result = compressRoleplayHistory(messages, 20);
+  assert.ok(result.aliases > 0);
+  assert.ok(result.savedChars >= 20);
+  assert.equal(result.messages[0].content, messages[0].content);
+  assert.equal(result.messages.at(-1).content, messages.at(-1).content);
+  assert.ok(result.messages.some(message => message.role !== "system" &&
+    typeof message.content === "string" && /⟦S[0-9A-Z]+⟧/.test(message.content)
+  ));
+  assert.ok(result.messages.some(message =>
+    message.role === "system" && message.content.includes("[STRATAGEM COMPACT VOCABULARY]")
+  ));
+  assert.ok(!result.messages.slice(2, -1).some(message =>
+    typeof message.content === "string" && message.content.includes(phrase)
+  ));
+});
+
+test("compact roleplay tokenizer leaves short or low-repetition histories untouched", () => {
+  const messages = [
+    { role: "system", content: "Character card" },
+    { role: "user", content: "A short old turn." },
+    { role: "assistant", content: "A different short response." },
+    { role: "user", content: "Continue." }
+  ];
+  const result = compressRoleplayHistory(messages);
+  assert.equal(result.aliases, 0);
+  assert.equal(result.messages, messages);
+});
 
 test("context selection preserves system instructions and first user turn", () => {
   const messages = [
