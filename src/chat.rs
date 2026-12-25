@@ -247,28 +247,133 @@ pub struct GenerationOptions {
     pub memory: Vec<String>,
     /// OpenAI-style tools Stratagem may ask to use.
     pub tools: Vec<Value>,
+    /// Auto compact: short lines standing in for older messages that no
+    /// longer fit, sent under "Earlier in this chat:".
+    pub summary: Vec<String>,
 }
+
+/// Matches chat_format.SUMMARY_HEADER.
+pub const SUMMARY_HEADER: &str = "Earlier in this chat:";
+/// The model's context when the server doesn't say (the current 60M model).
+pub const DEFAULT_CONTEXT: usize = 512;
+/// Room kept free for the answer when deciding what fits.
+pub const ANSWER_ROOM: usize = 160;
+/// Longest auto-compact summary, in bytes.
+pub const SUMMARY_BYTES: usize = 150;
+const CLIP_CHARS: usize = 60;
 
 /// Matches chat_format.MEMORY_HEADER.
 pub const MEMORY_HEADER: &str = "Notes for this chat:";
 
-/// The system message: the user's instructions, then the chat's notes.
-pub fn system_text(prompt: &str, memory: &[String]) -> String {
+/// The system message: the user's instructions, the chat's notes, then
+/// the auto-compact summary of older messages.
+pub fn system_text(prompt: &str, memory: &[String], summary: &[String]) -> String {
     let mut parts = Vec::new();
     if !prompt.trim().is_empty() {
         parts.push(prompt.trim().to_owned());
     }
-    if !memory.is_empty() {
-        let notes: Vec<String> = memory.iter().map(|note| format!("- {note}")).collect();
-        parts.push(format!("{MEMORY_HEADER}\n{}", notes.join("\n")));
+    for (header, lines) in [(MEMORY_HEADER, memory), (SUMMARY_HEADER, summary)] {
+        if !lines.is_empty() {
+            let lines: Vec<String> = lines.iter().map(|line| format!("- {line}")).collect();
+            parts.push(format!("{header}\n{}", lines.join("\n")));
+        }
     }
     parts.join("\n")
+}
+
+fn clip(text: &str) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    // The first sentence is usually the point.
+    let first = flat.split_inclusive(['.', '!', '?']).next().unwrap_or(&flat).trim();
+    crate::mcp::shorten(first, CLIP_CHARS)
+}
+
+/// Short lines for older messages, newest kept first, within `SUMMARY_BYTES`.
+/// Tool steps are left out; the chat's notes keep anything Stratagem saved.
+pub fn summarize(messages: &[ChatMessage]) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut used = 0;
+    for message in messages.iter().rev().filter(|message| !message.error && message.tool_calls.is_empty()) {
+        let who = match message.role.as_str() {
+            "user" => "User said",
+            "assistant" => "You said",
+            _ => continue,
+        };
+        let text = if message.text.trim().is_empty() {
+            message.attachments.first().map(|file| format!("(sent {})", file.name)).unwrap_or_default()
+        } else {
+            clip(&message.text)
+        };
+        if text.is_empty() {
+            continue;
+        }
+        let line = format!("{who}: {text}");
+        if used + line.len() + 3 > SUMMARY_BYTES {
+            break;
+        }
+        used += line.len() + 3;
+        lines.push(line);
+    }
+    lines.reverse();
+    lines
+}
+
+/// About how many tokens (bytes, for the byte tokenizer) the server's prompt takes.
+pub fn prompt_cost(messages: &[ChatMessage], options: &GenerationOptions) -> usize {
+    let tool_list: usize = if options.tools.is_empty() {
+        0
+    } else {
+        "Tools you can call:".len()
+            + options.tools.iter().map(|tool| crate::tools::line_for_json(tool).len() + 1).sum::<usize>()
+    };
+    let system = system_text(&options.system_prompt, &options.memory, &options.summary);
+    let mut cost = 1 + "\n<assistant>\n".len();
+    if !system.is_empty() || tool_list > 0 {
+        cost += "\n<system>\n".len() + system.len() + tool_list + 2;
+    }
+    for message in messages.iter().filter(|message| !message.error) {
+        cost += message.role.len() + 5;
+        cost += message.text.len();
+        cost += message.tool_calls.iter().map(|call| call.name.len() + call.arguments.to_string().len() + 50).sum::<usize>();
+        cost += message.attachments.iter().map(|file| if file.is_image { 64 } else { 200 }).sum::<usize>();
+    }
+    cost
+}
+
+/// Auto compact: which messages to send, and the summary that stands in for
+/// the rest. Keeps everything that fits in `context` minus room for the
+/// answer, always keeps the newest user message and whatever follows it,
+/// and never starts in the middle of a tool step.
+pub fn compact(messages: &[ChatMessage], options: &GenerationOptions, context: usize) -> (usize, Vec<String>) {
+    let budget = context.saturating_sub(ANSWER_ROOM);
+    let last_user = messages.iter().rposition(|message| message.role == "user").unwrap_or(0);
+    let mut start = 0;
+    let mut summary = Vec::new();
+    loop {
+        let trial = GenerationOptions { summary: summary.clone(), ..options.clone() };
+        if prompt_cost(&messages[start..], &trial) <= budget {
+            return (start, summary);
+        }
+        if start >= last_user {
+            // Only the newest question is left: keep as much summary as fits.
+            if summary.is_empty() {
+                return (start, summary);
+            }
+            summary.remove(0);
+            continue;
+        }
+        start += 1;
+        while start < last_user && messages[start].role != "user" {
+            start += 1;
+        }
+        summary = summarize(&messages[..start]);
+    }
 }
 
 /// Builds an OpenAI-style chat request for the native Stratagem server.
 pub fn request_body(messages: &[ChatMessage], options: &GenerationOptions) -> Value {
     let mut payload = Vec::new();
-    let system = system_text(&options.system_prompt, &options.memory);
+    let system = system_text(&options.system_prompt, &options.memory, &options.summary);
     if !system.is_empty() {
         payload.push(json!({"role": "system", "content": system}));
     }
@@ -691,6 +796,53 @@ mod tests {
         assert_eq!(sent[3], json!({"role": "tool", "tool_call_id": "call_1", "content": "42"}));
         assert_eq!(body["tools"][0]["function"]["name"], "find_tools");
         assert!(request_body(&messages, &options()).get("tools").is_none());
+    }
+
+    #[test]
+    fn short_chats_are_sent_whole() {
+        let messages = vec![ChatMessage::user("hi", vec![]), ChatMessage::assistant("Hello!"), ChatMessage::user("how are you?", vec![])];
+        assert_eq!(compact(&messages, &options(), DEFAULT_CONTEXT), (0, Vec::new()));
+    }
+
+    #[test]
+    fn long_chats_are_compacted_into_a_summary_that_fits() {
+        let mut messages = Vec::new();
+        for turn in 0..8 {
+            messages.push(ChatMessage::user(format!("Question {turn}: tell me about rivers and lakes please."), vec![]));
+            messages.push(ChatMessage::assistant(format!("Answer {turn}. Rivers flow to the sea. ").repeat(3)));
+        }
+        messages.push(ChatMessage::user("And oceans?", vec![]));
+        let mut opts = options();
+        opts.tools = crate::tools::offered_tools();
+        opts.memory = vec!["User's game is Ball Bearing Bash.".into()];
+        let (start, summary) = compact(&messages, &opts, DEFAULT_CONTEXT);
+        assert!(start > 0 && messages[start].role == "user");
+        assert!(!summary.is_empty() && summary.iter().map(|line| line.len() + 3).sum::<usize>() <= SUMMARY_BYTES);
+        assert!(summary.last().unwrap().starts_with("You said: Answer"));
+        let fitted = GenerationOptions { summary: summary.clone(), ..opts.clone() };
+        assert!(prompt_cost(&messages[start..], &fitted) <= DEFAULT_CONTEXT - ANSWER_ROOM);
+        let body = request_body(&messages[start..], &fitted);
+        let system = body["messages"][0]["content"].as_str().unwrap();
+        assert!(system.contains("Notes for this chat:\n- User's game is Ball Bearing Bash."));
+        assert!(system.contains("\nEarlier in this chat:\n- "));
+    }
+
+    #[test]
+    fn compact_keeps_the_newest_question_and_its_tool_steps() {
+        let call = ToolCall { id: "c".into(), name: "calculator".into(), arguments: json!({"expression": "1+1"}) };
+        let mut asked = ChatMessage::assistant("");
+        asked.tool_calls = vec![call.clone()];
+        let messages = vec![
+            ChatMessage::user("x".repeat(600), vec![]),
+            ChatMessage::assistant("y".repeat(600)),
+            ChatMessage::user("1+1?", vec![]),
+            asked,
+            ChatMessage::tool_result(&call, "2"),
+        ];
+        let (start, _) = compact(&messages, &options(), DEFAULT_CONTEXT);
+        assert_eq!(start, 2);
+        let huge = vec![ChatMessage::user("z".repeat(2000), vec![])];
+        assert_eq!(compact(&huge, &options(), DEFAULT_CONTEXT).0, 0);
     }
 
     #[test]
