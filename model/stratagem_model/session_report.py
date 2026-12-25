@@ -24,7 +24,7 @@ from typing import Callable
 HISTORY_ROWS = 20
 SAMPLE_PROMPTS = ("Once upon a time", "local function ")
 KIND_NAMES = {"text": "Text", "pictures": "Pictures", "picture-download": "Picture download", "chat": "Chat",
-              "chat-data": "Chat data"}
+              "chat-data": "Chat data", "chat-skipped": "Chat (waited)"}
 STATUS_NAMES = {"success": "worked", "trained": "worked", "downloading": "downloaded pictures", "failed": "failed"}
 
 
@@ -115,6 +115,8 @@ def render(entry: dict, history: list[dict], rows: int = HISTORY_ROWS) -> str:
                   "The full log is in the run's artifacts.", ""]
     elif entry.get("kind") == "picture-download":
         lines += [f"This session downloaded pictures instead of training. {entry.get('note') or ''}".rstrip(), ""]
+    elif entry.get("kind") == "chat-skipped":
+        lines += [f"This chat session didn't train. {entry.get('note') or ''}".rstrip(), ""]
     elif entry.get("kind") == "chat-data":
         lines += [f"This session built the chat training data instead of training. {entry.get('note') or ''}".rstrip(), ""]
     else:

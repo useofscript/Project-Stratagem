@@ -90,7 +90,7 @@ jobs:
           $summaryPath = Join-Path $env:GITHUB_WORKSPACE "training-session-summary.json"
           if (-not (Test-Path -LiteralPath $summaryPath)) { Write-Host "No session summary; not starting another session."; exit 0 }
           $summary = Get-Content -LiteralPath $summaryPath -Raw | ConvertFrom-Json
-          $prepared = $summary.kind -eq "chat-data"
+          $prepared = $summary.kind -eq "chat-data" -or $summary.kind -eq "chat-skipped"
           if ($summary.status -ne "success" -or ([int]$summary.steps_completed -lt 1 -and -not $prepared)) { Write-Host "The session did not train; not starting another session."; exit 0 }
           $body = @{ ref = $env:DISPATCH_REF } | ConvertTo-Json
           $headers = @{ Authorization = "Bearer $env:GITHUB_TOKEN"; Accept = "application/vnd.github+json" }

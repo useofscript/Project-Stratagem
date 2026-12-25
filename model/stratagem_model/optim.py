@@ -86,12 +86,15 @@ def train_step(
     device: torch.device = torch.device("cpu"),
     precision: torch.dtype | None = None,
     max_grad_norm: float = 1.0,
+    skip_above: float | None = None,
 ) -> tuple[float, float]:
     """Run one optimizer update over ``grad_accum`` micro-batches.
 
     Returns the mean micro-batch loss and the gradient norm before clipping.
     A non-finite loss or gradient raises before ``optimizer.step()`` so the
     weights and the last checkpoint are never overwritten with NaN/Inf values.
+    When ``skip_above`` is set and the gradient norm is larger, the update is
+    skipped (the weights don't change); the caller sees the norm and decides.
     """
     if grad_accum < 1:
         raise ValueError("grad_accum must be positive")
@@ -112,5 +115,8 @@ def train_step(
     if not torch.isfinite(grad_norm):
         optimizer.zero_grad(set_to_none=True)
         raise RuntimeError("training produced a non-finite gradient; weights were not updated")
+    if skip_above is not None and float(grad_norm) > skip_above:
+        optimizer.zero_grad(set_to_none=True)
+        return total / grad_accum, float(grad_norm)
     optimizer.step()
     return total / grad_accum, float(grad_norm)

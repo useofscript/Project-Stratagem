@@ -60,7 +60,7 @@ try {
     if (-not (Test-Path -LiteralPath $resultPath -PathType Leaf)) { throw "Chat session finished without writing its result." }
     $result = Get-Content -LiteralPath $resultPath -Raw -Encoding UTF8 | ConvertFrom-Json
 
-    $kind = if ($result.status -eq "data-only") { "chat-data" } else { "chat" }
+    $kind = if ($result.status -eq "data-only") { "chat-data" } elseif ($result.status -eq "skipped") { "chat-skipped" } else { "chat" }
     if ($kind -eq "chat" -and [int]$result.steps_completed -lt 1) { throw "The chat session did not train." }
     if ($env:GITHUB_WORKSPACE) { Copy-Item -LiteralPath $sessionLog -Destination (Join-Path $env:GITHUB_WORKSPACE "training-session.log") -Force }
 
