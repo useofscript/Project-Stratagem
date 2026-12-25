@@ -55,6 +55,24 @@ pub struct McpTool {
     /// `None` follows the server's setting.
     #[serde(default)]
     pub permission: Option<Permission>,
+    /// Argument names from the tool's input schema, shown to the model.
+    #[serde(default)]
+    pub arguments: Vec<String>,
+}
+
+/// A tool as a server lists it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FoundTool {
+    pub name: String,
+    pub description: String,
+    pub arguments: Vec<String>,
+}
+
+impl McpServer {
+    /// The permission that applies to one of this server's tools.
+    pub fn permission_for(&self, tool: &McpTool) -> Permission {
+        tool.permission.unwrap_or(self.permission)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -187,104 +205,183 @@ pub fn save_files(dir: &Path, servers: &[McpServer]) -> Result<(), String> {
 #[derive(Debug, PartialEq)]
 pub struct CheckResult {
     pub server_name: String,
-    pub tools: Vec<(String, String)>,
+    pub tools: Vec<FoundTool>,
 }
 
 /// Reads `tools` from one tools/list page, returning the next cursor.
-pub fn parse_tools_page(result: &Value, tools: &mut Vec<(String, String)>) -> Result<Option<String>, String> {
+pub fn parse_tools_page(result: &Value, tools: &mut Vec<FoundTool>) -> Result<Option<String>, String> {
     let list = result.get("tools").and_then(Value::as_array).ok_or("The server's tool list was not in the expected format.")?;
     for tool in list {
         let name = tool.get("name").and_then(Value::as_str).filter(|name| !name.trim().is_empty());
         let Some(name) = name else { return Err("The server listed a tool without a name.".to_owned()) };
         let description = tool.get("description").and_then(Value::as_str).unwrap_or("").trim().to_owned();
-        tools.push((name.to_owned(), description));
+        let arguments = tool
+            .pointer("/inputSchema/properties")
+            .and_then(Value::as_object)
+            .map(|properties| properties.keys().cloned().collect())
+            .unwrap_or_default();
+        tools.push(FoundTool { name: name.to_owned(), description, arguments });
     }
     Ok(result.get("nextCursor").and_then(Value::as_str).map(str::to_owned))
+}
+
+/// One short conversation with an MCP server over stdio. The server is
+/// stopped when this is dropped.
+struct Session {
+    child: std::process::Child,
+    stdin: Option<std::process::ChildStdin>,
+    lines: mpsc::Receiver<String>,
+    deadline: Instant,
+}
+
+impl Session {
+    fn start(command: &str, args: &[String], timeout: Duration) -> Result<Self, String> {
+        let mut process = Command::new(command);
+        process.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            process.creation_flags(0x08000000);
+        }
+        let mut child = process.spawn().map_err(|error| format!("Couldn't start {command}: {error}"))?;
+        let stdin = child.stdin.take().ok_or("Couldn't talk to the server.")?;
+        let stdout = child.stdout.take().ok_or("Couldn't read from the server.")?;
+        let (lines_tx, lines) = mpsc::channel::<String>();
+        thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if lines_tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(Self { child, stdin: Some(stdin), lines, deadline: Instant::now() + timeout })
+    }
+
+    fn send(&mut self, message: Value) -> Result<(), String> {
+        let mut text = message.to_string();
+        text.push('\n');
+        let stdin = self.stdin.as_mut().ok_or("The server closed before answering.")?;
+        stdin.write_all(text.as_bytes()).and_then(|_| stdin.flush()).map_err(|_| "The server closed before answering.".to_owned())
+    }
+
+    fn wait_for(&self, id: u64) -> Result<Value, String> {
+        loop {
+            let left = self.deadline.saturating_duration_since(Instant::now());
+            let line = self.lines.recv_timeout(left).map_err(|error| match error {
+                mpsc::RecvTimeoutError::Timeout => "The server didn't answer in time.".to_owned(),
+                mpsc::RecvTimeoutError::Disconnected => "The server stopped before answering.".to_owned(),
+            })?;
+            let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
+            if message.get("id").and_then(Value::as_u64) != Some(id) {
+                continue;
+            }
+            if let Some(error) = message.get("error") {
+                let text = error.get("message").and_then(Value::as_str).unwrap_or("unknown error");
+                return Err(format!("The server refused: {text}"));
+            }
+            return message.get("result").cloned().ok_or_else(|| "The server's answer had no result.".to_owned());
+        }
+    }
+
+    /// Says hello as MCP asks. Returns the server's name.
+    fn hello(&mut self) -> Result<String, String> {
+        self.send(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-03-26",
+            "capabilities": {},
+            "clientInfo": {"name": "project-stratagem-desktop", "version": env!("CARGO_PKG_VERSION")},
+        }}))?;
+        let hello = self.wait_for(1)?;
+        if hello.get("protocolVersion").and_then(Value::as_str).is_none_or(str::is_empty) {
+            return Err("The server didn't say which MCP version it speaks.".to_owned());
+        }
+        let server_name = hello.pointer("/serverInfo/name").and_then(Value::as_str).unwrap_or("").to_owned();
+        self.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))?;
+        Ok(server_name)
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.stdin.take();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 /// Starts the server, says hello, lists its tools and closes it again.
 /// Nothing is called on the server. Gives up after `timeout`.
 pub fn check_server(command: &str, args: &[String], timeout: Duration) -> Result<CheckResult, String> {
-    let mut process = Command::new(command);
-    process.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        process.creation_flags(0x08000000);
+    let mut session = Session::start(command, args, timeout)?;
+    let server_name = session.hello()?;
+    let mut tools = Vec::new();
+    let mut cursor: Option<String> = None;
+    for page in 0..20u64 {
+        let params = cursor.as_ref().map(|cursor| json!({"cursor": cursor})).unwrap_or_else(|| json!({}));
+        session.send(json!({"jsonrpc": "2.0", "id": 2 + page, "method": "tools/list", "params": params}))?;
+        let next = parse_tools_page(&session.wait_for(2 + page)?, &mut tools)?;
+        match next {
+            Some(next) if Some(&next) != cursor.as_ref() => cursor = Some(next),
+            _ => break,
+        }
     }
-    let mut child = process.spawn().map_err(|error| format!("Couldn't start {command}: {error}"))?;
-    let mut stdin = child.stdin.take().ok_or("Couldn't talk to the server.")?;
-    let stdout = child.stdout.take().ok_or("Couldn't read from the server.")?;
-    let (lines_tx, lines) = mpsc::channel::<String>();
-    thread::spawn(move || {
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            if lines_tx.send(line).is_err() {
-                break;
-            }
-        }
-    });
-    let deadline = Instant::now() + timeout;
-    let result = (|| {
-        let mut send = |message: Value| -> Result<(), String> {
-            let mut text = message.to_string();
-            text.push('\n');
-            stdin.write_all(text.as_bytes()).and_then(|_| stdin.flush()).map_err(|_| "The server closed before answering.".to_owned())
-        };
-        let wait_for = |id: u64| -> Result<Value, String> {
-            loop {
-                let left = deadline.saturating_duration_since(Instant::now());
-                let line = lines.recv_timeout(left).map_err(|error| match error {
-                    mpsc::RecvTimeoutError::Timeout => "The server didn't answer in time.".to_owned(),
-                    mpsc::RecvTimeoutError::Disconnected => "The server stopped before answering.".to_owned(),
-                })?;
-                let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
-                if message.get("id").and_then(Value::as_u64) != Some(id) {
-                    continue;
-                }
-                if let Some(error) = message.get("error") {
-                    let text = error.get("message").and_then(Value::as_str).unwrap_or("unknown error");
-                    return Err(format!("The server refused: {text}"));
-                }
-                return message.get("result").cloned().ok_or_else(|| "The server's answer had no result.".to_owned());
-            }
-        };
-        send(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-            "protocolVersion": "2025-03-26",
-            "capabilities": {},
-            "clientInfo": {"name": "project-stratagem-desktop", "version": env!("CARGO_PKG_VERSION")},
-        }}))?;
-        let hello = wait_for(1)?;
-        if hello.get("protocolVersion").and_then(Value::as_str).is_none_or(str::is_empty) {
-            return Err("The server didn't say which MCP version it speaks.".to_owned());
-        }
-        let server_name = hello.pointer("/serverInfo/name").and_then(Value::as_str).unwrap_or("").to_owned();
-        send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))?;
-        let mut tools = Vec::new();
-        let mut cursor: Option<String> = None;
-        for page in 0..20u64 {
-            let params = cursor.as_ref().map(|cursor| json!({"cursor": cursor})).unwrap_or_else(|| json!({}));
-            send(json!({"jsonrpc": "2.0", "id": 2 + page, "method": "tools/list", "params": params}))?;
-            let next = parse_tools_page(&wait_for(2 + page)?, &mut tools)?;
-            match next {
-                Some(next) if Some(&next) != cursor.as_ref() => cursor = Some(next),
-                _ => break,
-            }
-        }
-        Ok(CheckResult { server_name, tools })
-    })();
-    drop(stdin);
-    let _ = child.kill();
-    let _ = child.wait();
-    result
+    Ok(CheckResult { server_name, tools })
+}
+
+/// Longest tool result passed back to the model, which reads only 512 bytes at a time.
+pub const MAX_RESULT_CHARS: usize = 300;
+
+/// The text of a `tools/call` result, shortened for the model.
+pub fn result_text(result: &Value) -> String {
+    let mut text = result
+        .get("content")
+        .and_then(Value::as_array)
+        .map(|parts| {
+            parts
+                .iter()
+                .filter_map(|part| match part.get("type").and_then(Value::as_str) {
+                    Some("text") => part.get("text").and_then(Value::as_str).map(str::to_owned),
+                    Some(other) => Some(format!("[{other}]")),
+                    None => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default();
+    if text.trim().is_empty() {
+        text = "(no output)".to_owned();
+    }
+    if result.get("isError").and_then(Value::as_bool) == Some(true) {
+        text = format!("Error: {text}");
+    }
+    shorten(text.trim(), MAX_RESULT_CHARS)
+}
+
+pub fn shorten(text: &str, limit: usize) -> String {
+    if text.chars().count() <= limit {
+        return text.to_owned();
+    }
+    let mut short: String = text.chars().take(limit.saturating_sub(1)).collect();
+    short = short.trim_end().to_owned();
+    short.push('…');
+    short
+}
+
+/// Starts the server, calls one tool and closes it again.
+pub fn call_tool(command: &str, args: &[String], tool: &str, arguments: &Value, timeout: Duration) -> Result<String, String> {
+    let mut session = Session::start(command, args, timeout)?;
+    session.hello()?;
+    session.send(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                        "params": {"name": tool, "arguments": arguments}}))?;
+    Ok(result_text(&session.wait_for(2)?))
 }
 
 /// Keeps the permission picked for tools that are still there after a new check.
-pub fn merge_tools(old: &[McpTool], found: Vec<(String, String)>) -> Vec<McpTool> {
+pub fn merge_tools(old: &[McpTool], found: Vec<FoundTool>) -> Vec<McpTool> {
     found
         .into_iter()
-        .map(|(name, description)| {
+        .map(|FoundTool { name, description, arguments }| {
             let permission = old.iter().find(|tool| tool.name == name).and_then(|tool| tool.permission);
-            McpTool { name, description, permission }
+            McpTool { name, description, permission, arguments }
         })
         .collect()
 }
@@ -292,6 +389,10 @@ pub fn merge_tools(old: &[McpTool], found: Vec<(String, String)>) -> Vec<McpTool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn found(name: &str, description: &str) -> FoundTool {
+        FoundTool { name: name.into(), description: description.into(), arguments: Vec::new() }
+    }
 
     fn server(id: &str) -> McpServer {
         McpServer { id: id.into(), command: "npx".into(), args: vec![], enabled: true, permission: Permission::Ask, tools: vec![] }
@@ -326,14 +427,14 @@ mod tests {
         let mut docs = server("docs");
         docs.permission = Permission::Allow;
         docs.tools = vec![
-            McpTool { name: "search".into(), description: String::new(), permission: None },
-            McpTool { name: "delete".into(), description: String::new(), permission: Some(Permission::Deny) },
-            McpTool { name: "read".into(), description: String::new(), permission: Some(Permission::Ask) },
+            McpTool { name: "search".into(), description: String::new(), permission: None, arguments: Vec::new() },
+            McpTool { name: "delete".into(), description: String::new(), permission: Some(Permission::Deny), arguments: Vec::new() },
+            McpTool { name: "read".into(), description: String::new(), permission: Some(Permission::Ask), arguments: Vec::new() },
         ];
         let mut off = server("off");
         off.enabled = false;
         off.permission = Permission::Allow;
-        off.tools = vec![McpTool { name: "x".into(), description: String::new(), permission: Some(Permission::Allow) }];
+        off.tools = vec![McpTool { name: "x".into(), description: String::new(), permission: Some(Permission::Allow), arguments: Vec::new() }];
         let file = permission_file(&[docs, server("plain"), off]);
         assert_eq!(file["version"], 1);
         assert_eq!(
@@ -358,15 +459,17 @@ mod tests {
         let mut tools = Vec::new();
         let next = parse_tools_page(&json!({"tools": [{"name": "a", "description": " Finds "}], "nextCursor": "p2"}), &mut tools).unwrap();
         assert_eq!(next.as_deref(), Some("p2"));
-        assert_eq!(tools, vec![("a".to_owned(), "Finds".to_owned())]);
+        assert_eq!(tools, vec![found("a", "Finds")]);
+        parse_tools_page(&json!({"tools": [{"name": "w", "inputSchema": {"properties": {"city": {}, "days": {}}}}]}), &mut tools).unwrap();
+        assert_eq!(tools[1].arguments, vec!["city".to_owned(), "days".to_owned()]);
         assert!(parse_tools_page(&json!({"tools": [{"description": "x"}]}), &mut tools).is_err());
         assert!(parse_tools_page(&json!({}), &mut tools).is_err());
     }
 
     #[test]
     fn merge_keeps_choices_for_tools_still_there() {
-        let old = vec![McpTool { name: "a".into(), description: String::new(), permission: Some(Permission::Deny) }];
-        let merged = merge_tools(&old, vec![("a".into(), "new".into()), ("b".into(), String::new())]);
+        let old = vec![McpTool { name: "a".into(), description: String::new(), permission: Some(Permission::Deny), arguments: Vec::new() }];
+        let merged = merge_tools(&old, vec![found("a", "new"), found("b", "")]);
         assert_eq!(merged[0].permission, Some(Permission::Deny));
         assert_eq!(merged[0].description, "new");
         assert_eq!(merged[1].permission, None);
@@ -404,7 +507,40 @@ for line in sys.stdin:
         }
         let result = check_server(python, &["-c".into(), script.into()], Duration::from_secs(20)).unwrap();
         assert_eq!(result.server_name, "fake");
-        assert_eq!(result.tools, vec![("read".into(), "Read a file".into()), ("write".into(), String::new())]);
+        assert_eq!(result.tools, vec![found("read", "Read a file"), found("write", "")]);
+    }
+
+    #[test]
+    fn call_runs_one_tool_on_a_real_stdio_server() {
+        let script = r#"
+import json, sys
+for line in sys.stdin:
+    msg = json.loads(line)
+    if msg.get("method") == "initialize":
+        out = {"protocolVersion": "2025-03-26", "capabilities": {}, "serverInfo": {"name": "fake"}}
+    elif msg.get("method") == "tools/call":
+        p = msg["params"]
+        out = {"content": [{"type": "text", "text": p["name"] + ":" + p["arguments"]["city"]}]}
+    else:
+        continue
+    print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": out}), flush=True)
+"#;
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        if Command::new(python).arg("--version").output().is_err() {
+            eprintln!("python not found; skipping");
+            return;
+        }
+        let text = call_tool(python, &["-c".into(), script.into()], "weather", &json!({"city": "Oslo"}), Duration::from_secs(20)).unwrap();
+        assert_eq!(text, "weather:Oslo");
+    }
+
+    #[test]
+    fn results_are_flattened_marked_and_shortened() {
+        assert_eq!(result_text(&json!({"content": [{"type": "text", "text": "a"}, {"type": "image"}]})), "a\n[image]");
+        assert_eq!(result_text(&json!({"content": [{"type": "text", "text": "nope"}], "isError": true})), "Error: nope");
+        assert_eq!(result_text(&json!({})), "(no output)");
+        let long = result_text(&json!({"content": [{"type": "text", "text": "x".repeat(1000)}]}));
+        assert_eq!(long.chars().count(), MAX_RESULT_CHARS);
     }
 
     #[test]
