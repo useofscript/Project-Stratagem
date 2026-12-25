@@ -1,0 +1,708 @@
+//! The ChatGPT-style chat window: chat list, messages, message box.
+
+use super::*;
+use crate::chat::{
+    parse_inline, parse_markdown, request_body, start_stream, Attachment, Block, ChatMessage,
+    Conversation, GenerationOptions, Span, StreamEvent, MAX_FILES, MAX_IMAGES,
+};
+use std::sync::mpsc;
+
+pub(crate) const SIDEBAR: Color32 = Color32::from_rgb(13, 15, 19);
+const USER_BUBBLE: Color32 = Color32::from_rgb(38, 43, 53);
+const CODE_BG: Color32 = Color32::from_rgb(8, 10, 14);
+const COMPOSER_ID: &str = "stratagem-chat-composer";
+
+pub(crate) struct ActiveStream {
+    pub chat_id: String,
+    pub receiver: mpsc::Receiver<StreamEvent>,
+    pub cancel: Arc<AtomicBool>,
+}
+
+/// Chat window state kept on the app.
+pub(crate) struct ChatState {
+    pub store: crate::chat::ChatStore,
+    pub chats: Vec<Conversation>,
+    pub current: Option<String>,
+    pub composer: String,
+    pub attachments: Vec<Attachment>,
+    pub stream: Option<ActiveStream>,
+    pub notice: String,
+    pub server_online: Arc<AtomicBool>,
+    pub probe_in_flight: Arc<AtomicBool>,
+    pub last_probe: Instant,
+    pub confirm_delete: Option<String>,
+    /// Debug builds only: text sent once at start, for automated screenshots.
+    pub demo_send: Option<String>,
+}
+
+impl ChatState {
+    pub fn new(dir: PathBuf) -> Self {
+        let store = crate::chat::ChatStore::new(dir);
+        let chats = store.load_all();
+        Self {
+            store,
+            chats,
+            current: None,
+            composer: String::new(),
+            attachments: Vec::new(),
+            stream: None,
+            notice: String::new(),
+            server_online: Arc::new(AtomicBool::new(false)),
+            probe_in_flight: Arc::new(AtomicBool::new(false)),
+            last_probe: Instant::now() - Duration::from_secs(10),
+            confirm_delete: None,
+            demo_send: if cfg!(debug_assertions) { std::env::var("STRATAGEM_DEMO_SEND").ok() } else { None },
+        }
+    }
+}
+
+impl StratagemApp {
+    /// The local server the chat window talks to.
+    pub(crate) fn chat_server_base(&self) -> String {
+        let custom = self.settings.chat_server_url.trim();
+        if custom.is_empty() {
+            self.native_model_url()
+        } else {
+            normalize_base_url(custom)
+        }
+    }
+
+    fn current_chat_index(&self) -> Option<usize> {
+        let id = self.chat.current.as_ref()?;
+        self.chat.chats.iter().position(|chat| &chat.id == id)
+    }
+
+    fn streaming(&self) -> bool {
+        self.chat.stream.is_some()
+    }
+
+    pub(crate) fn new_chat(&mut self) {
+        self.chat.current = None;
+        self.chat.composer.clear();
+        self.chat.attachments.clear();
+        self.chat.notice.clear();
+        self.page = Page::Chat;
+    }
+
+    fn save_chat(&mut self, id: &str) {
+        if let Some(chat) = self.chat.chats.iter().find(|chat| chat.id == id) {
+            if let Err(error) = self.chat.store.save(chat) {
+                self.log(format!("Could not save chat: {error}"));
+            }
+        }
+    }
+
+    fn delete_chat(&mut self, id: &str) {
+        if self.chat.stream.as_ref().is_some_and(|stream| stream.chat_id == id) {
+            self.stop_stream();
+        }
+        if let Err(error) = self.chat.store.delete(id) {
+            self.log(format!("Could not delete chat: {error}"));
+            return;
+        }
+        self.chat.chats.retain(|chat| chat.id != id);
+        if self.chat.current.as_deref() == Some(id) {
+            self.chat.current = None;
+        }
+    }
+
+    /// Checks the chat server's /health every few seconds, off the UI thread.
+    pub(crate) fn update_chat_server_status(&mut self) {
+        if self.chat.last_probe.elapsed() < Duration::from_secs(3)
+            || self.chat.probe_in_flight
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+        {
+            return;
+        }
+        self.chat.last_probe = Instant::now();
+        let url = format!("{}/health", self.chat_server_base());
+        let online = Arc::clone(&self.chat.server_online);
+        let in_flight = Arc::clone(&self.chat.probe_in_flight);
+        thread::spawn(move || {
+            let ready = reqwest::blocking::Client::builder()
+                .timeout(Duration::from_millis(1500))
+                .build()
+                .ok()
+                .and_then(|client| client.get(url).send().ok())
+                .is_some_and(|response| response.status().is_success());
+            online.store(ready, Ordering::Release);
+            in_flight.store(false, Ordering::Release);
+        });
+    }
+
+    fn add_attachment(&mut self, attachment: Attachment) {
+        let images = self.chat.attachments.iter().filter(|file| file.is_image).count();
+        let files = self.chat.attachments.len() - images;
+        if attachment.is_image && images >= MAX_IMAGES {
+            self.chat.notice = format!("You can add up to {MAX_IMAGES} pictures to one message.");
+        } else if !attachment.is_image && files >= MAX_FILES {
+            self.chat.notice = format!("You can add up to {MAX_FILES} files to one message.");
+        } else {
+            self.chat.attachments.push(attachment);
+        }
+    }
+
+    fn attach_from_dialog(&mut self) {
+        let Some(paths) = rfd::FileDialog::new()
+            .add_filter("Pictures and files", &["png", "jpg", "jpeg", "gif", "bmp", "webp", "txt", "md", "pdf", "json", "csv", "lua", "luau", "py", "rs", "js", "ts", "html", "css", "toml", "yaml", "yml", "ps1", "obj", "gltf"])
+            .add_filter("All files", &["*"])
+            .pick_files()
+        else {
+            return;
+        };
+        for path in paths {
+            match Attachment::from_path(&path) {
+                Ok(file) => self.add_attachment(file),
+                Err(error) => self.chat.notice = error,
+            }
+        }
+    }
+
+    /// Files dropped onto the window are added to the message box.
+    pub(crate) fn take_dropped_files(&mut self, ctx: &egui::Context) {
+        let dropped = ctx.input(|input| input.raw.dropped_files.clone());
+        if dropped.is_empty() || self.page != Page::Chat {
+            return;
+        }
+        for file in dropped {
+            let path = file.path();
+            let result = if path.is_file() {
+                Attachment::from_path(path)
+            } else {
+                let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| "file".to_owned());
+                file.bytes().and_then(|bytes| Attachment::from_bytes(&name, &bytes))
+            };
+            match result {
+                Ok(attachment) => self.add_attachment(attachment),
+                Err(error) => self.chat.notice = error,
+            }
+        }
+    }
+
+    fn send_message(&mut self, ctx: &egui::Context) {
+        let text = self.chat.composer.trim().to_owned();
+        if self.streaming() || (text.is_empty() && self.chat.attachments.is_empty()) {
+            return;
+        }
+        let index = match self.current_chat_index() {
+            Some(index) => index,
+            None => {
+                let chat = Conversation::new();
+                self.chat.current = Some(chat.id.clone());
+                self.chat.chats.insert(0, chat);
+                0
+            }
+        };
+        let attachments = std::mem::take(&mut self.chat.attachments);
+        self.chat.composer.clear();
+        self.chat.notice.clear();
+
+        let options = GenerationOptions {
+            max_tokens: self.settings.chat_max_tokens,
+            temperature: self.settings.chat_temperature,
+            system_prompt: self.settings.chat_system_prompt.clone(),
+        };
+        let url = crate::chat::completions_url(&self.chat_server_base());
+        let chat = &mut self.chat.chats[index];
+        chat.messages.push(ChatMessage::user(text, attachments));
+        chat.refresh_title();
+        chat.updated = crate::chat::now_secs();
+        let body = request_body(&chat.messages, &options);
+        chat.messages.push(ChatMessage::assistant(""));
+        let chat_id = chat.id.clone();
+
+        // Newest chat goes to the top of the list.
+        let moved = self.chat.chats.remove(index);
+        self.chat.chats.insert(0, moved);
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let wake_ctx = ctx.clone();
+        let receiver = start_stream(url, body, Arc::clone(&cancel), move || wake_ctx.request_repaint());
+        self.chat.stream = Some(ActiveStream { chat_id: chat_id.clone(), receiver, cancel });
+        self.save_chat(&chat_id);
+    }
+
+    fn stop_stream(&mut self) {
+        if let Some(stream) = &self.chat.stream {
+            stream.cancel.store(true, Ordering::Release);
+            let id = stream.chat_id.clone();
+            self.chat.stream = None;
+            self.finish_reply(&id, None);
+        }
+    }
+
+    /// Ends the reply in the chat: saves it, or turns an empty reply into an error.
+    fn finish_reply(&mut self, chat_id: &str, error: Option<String>) {
+        if let Some(chat) = self.chat.chats.iter_mut().find(|chat| chat.id == chat_id) {
+            if let Some(last) = chat.messages.last_mut().filter(|message| message.role == "assistant") {
+                if let Some(error) = error {
+                    if last.text.trim().is_empty() {
+                        last.text = error;
+                        last.error = true;
+                    } else {
+                        last.text.push_str(&format!("\n\n_{error}_"));
+                    }
+                } else if last.text.trim().is_empty() {
+                    last.text = "(Stopped before Stratagem wrote anything.)".to_owned();
+                    last.error = true;
+                }
+            }
+            chat.updated = crate::chat::now_secs();
+        }
+        self.save_chat(chat_id);
+    }
+
+    /// Moves streamed text from the background thread into the chat.
+    pub(crate) fn poll_stream(&mut self) {
+        let Some(stream) = &self.chat.stream else { return };
+        let chat_id = stream.chat_id.clone();
+        let mut ended: Option<Option<String>> = None;
+        let mut text = String::new();
+        loop {
+            match stream.receiver.try_recv() {
+                Ok(StreamEvent::Delta(delta)) => text.push_str(&delta),
+                Ok(StreamEvent::Done) => {
+                    ended = Some(None);
+                    break;
+                }
+                Ok(StreamEvent::Error(error)) => {
+                    ended = Some(Some(error));
+                    break;
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    ended = Some(Some("The connection to the model closed unexpectedly.".to_owned()));
+                    break;
+                }
+            }
+        }
+        if !text.is_empty() {
+            if let Some(last) = self.chat.chats.iter_mut()
+                .find(|chat| chat.id == chat_id)
+                .and_then(|chat| chat.messages.last_mut())
+            {
+                last.text.push_str(&text);
+            }
+        }
+        if let Some(error) = ended {
+            self.chat.stream = None;
+            self.finish_reply(&chat_id, error);
+        }
+    }
+
+    pub(crate) fn chat_sidebar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.image((self.icon_texture.id(), Vec2::splat(36.0)));
+            ui.vertical(|ui| {
+                ui.label(RichText::new("STRATAGEM").size(16.0).strong().color(TEXT));
+                ui.label(RichText::new("YOUR OWN AI").size(9.0).strong().color(ACCENT));
+            });
+        });
+        ui.add_space(14.0);
+        if ui.add_sized([ui.available_width(), 38.0], egui::Button::new(RichText::new("+  New chat").size(14.0).strong()).fill(CARD)).clicked() {
+            self.new_chat();
+        }
+        ui.add_space(12.0);
+        ui.label(RichText::new("CHATS").size(10.0).strong().color(MUTED));
+        ui.add_space(4.0);
+
+        let footer_height = 92.0;
+        let list_height = (ui.available_height() - footer_height).max(80.0);
+        let mut open = None;
+        let mut delete = None;
+        egui::ScrollArea::vertical().max_height(list_height).auto_shrink([false, false]).show(ui, |ui| {
+            if self.chat.chats.is_empty() {
+                ui.label(RichText::new("Your chats will show up here.").size(12.0).color(MUTED));
+            }
+            for chat in &self.chat.chats {
+                let selected = self.chat.current.as_deref() == Some(chat.id.as_str());
+                ui.horizontal(|ui| {
+                    let width = ui.available_width() - 30.0;
+                    let button = egui::Button::new(RichText::new(&chat.title).size(13.0).color(if selected { TEXT } else { Color32::from_rgb(200, 205, 212) }))
+                        .fill(if selected { Color32::from_rgb(43, 36, 26) } else { Color32::TRANSPARENT })
+                        .stroke(Stroke::NONE)
+                        .truncate()
+                        .right_text("");
+                    if ui.add_sized([width, 30.0], button).on_hover_text(&chat.title).clicked() {
+                        open = Some(chat.id.clone());
+                    }
+                    if ui.add(egui::Button::new(RichText::new("x").size(12.0).color(MUTED)).frame(false)).on_hover_text("Delete this chat").clicked() {
+                        delete = Some(chat.id.clone());
+                    }
+                });
+            }
+        });
+        if let Some(id) = open {
+            self.chat.current = Some(id);
+            self.chat.notice.clear();
+        }
+        if let Some(id) = delete {
+            self.chat.confirm_delete = Some(id);
+        }
+
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+            ui.add_space(2.0);
+            if ui.add_sized([ui.available_width(), 36.0], egui::Button::new(RichText::new("Settings").size(14.0).strong()).fill(CARD)).clicked() {
+                self.page = Page::Settings;
+            }
+            ui.add_space(4.0);
+            let online = self.chat.server_online.load(Ordering::Acquire);
+            ui.horizontal(|ui| {
+                status_dot(ui, if online { GREEN } else { RED });
+                ui.label(RichText::new(if online { "Model ready" } else { "Model offline" }).size(12.0).color(MUTED));
+            });
+            ui.separator();
+        });
+    }
+
+    fn delete_dialog(&mut self, ctx: &egui::Context) {
+        let Some(id) = self.chat.confirm_delete.clone() else { return };
+        let title = self.chat.chats.iter().find(|chat| chat.id == id).map(|chat| chat.title.clone()).unwrap_or_default();
+        let mut close = false;
+        egui::Window::new("Delete chat?")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.label(format!("\"{title}\" will be removed from this computer."));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.add(egui::Button::new("Delete").fill(Color32::from_rgb(110, 44, 48))).clicked() {
+                        self.delete_chat(&id);
+                        close = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        close = true;
+                    }
+                });
+            });
+        if close {
+            self.chat.confirm_delete = None;
+        }
+    }
+
+    pub(crate) fn chat_page(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        if let Some(text) = self.chat.demo_send.take() {
+            self.chat.composer = text;
+            self.send_message(&ctx);
+        }
+        self.delete_dialog(&ctx);
+        let online = self.chat.server_online.load(Ordering::Acquire);
+        let current = self.current_chat_index();
+
+        egui::Panel::top("chat-header")
+            .frame(egui::Frame::NONE.fill(BG).inner_margin(egui::Margin::symmetric(22, 12)))
+            .show_separator_line(true)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let title = current.map(|index| self.chat.chats[index].title.clone()).unwrap_or_else(|| "New chat".to_owned());
+                    ui.label(RichText::new(title).size(17.0).strong().color(TEXT));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if online {
+                            ui.label(RichText::new("Stratagem · running on this PC").size(12.0).color(GREEN));
+                        } else {
+                            if ui.button("Start model").clicked() {
+                                if self.start_native_model() {
+                                    self.chat.notice = "Starting Stratagem's model. It can take a few seconds to load.".to_owned();
+                                } else {
+                                    self.chat.notice = "The model couldn't start. Check the folders in Settings > Model (details are in Settings > Activity).".to_owned();
+                                }
+                                self.chat.last_probe = Instant::now() - Duration::from_secs(10);
+                            }
+                            ui.label(RichText::new("Model offline").size(12.0).color(RED));
+                        }
+                    });
+                });
+            });
+
+        egui::Panel::bottom("chat-composer")
+            .frame(egui::Frame::NONE.fill(BG).inner_margin(egui::Margin { left: 22, right: 22, top: 8, bottom: 14 }))
+            .show_separator_line(false)
+            .show(ui, |ui| self.composer(ui));
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(BG).inner_margin(egui::Margin::symmetric(22, 10)))
+            .show(ui, |ui| {
+                let Some(index) = current.filter(|index| !self.chat.chats[*index].messages.is_empty()) else {
+                    Self::welcome(ui, online);
+                    return;
+                };
+                let streaming_here = self.chat.stream.as_ref().is_some_and(|stream| stream.chat_id == self.chat.chats[index].id);
+                let mut copy = None;
+                egui::ScrollArea::vertical()
+                    .stick_to_bottom(true)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let full = ui.available_width();
+                        let width = full.min(820.0);
+                        let pad = ((full - width) / 2.0).max(0.0);
+                        let messages = &self.chat.chats[index].messages;
+                        let count = messages.len();
+                        for (position, message) in messages.iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.add_space(pad);
+                                ui.vertical(|ui| {
+                                    ui.set_width(width);
+                                    let typing = streaming_here && position + 1 == count;
+                                    if let Some(text) = Self::message(ui, message, typing) {
+                                        copy = Some(text);
+                                    }
+                                });
+                            });
+                            ui.add_space(14.0);
+                        }
+                    });
+                if let Some(text) = copy {
+                    ui.ctx().copy_text(text);
+                }
+            });
+    }
+
+    fn welcome(ui: &mut egui::Ui, online: bool) {
+        ui.vertical_centered(|ui| {
+            ui.add_space((ui.available_height() * 0.28).max(20.0));
+            ui.label(RichText::new("What should we make today?").size(28.0).strong().color(TEXT));
+            ui.add_space(8.0);
+            ui.label(RichText::new("Stratagem runs on this PC. Your chats are saved here and never sent anywhere else.").size(13.0).color(MUTED));
+            ui.add_space(4.0);
+            if !online {
+                ui.label(RichText::new("The model is offline. Press Start model at the top right, or set it up in Settings > Model.").size(12.0).color(AMBER));
+            }
+            ui.add_space(6.0);
+            ui.label(RichText::new("You can add pictures and files with Attach, or drop them onto this window.").size(12.0).color(MUTED));
+        });
+    }
+
+    /// Draws one message. Returns text to copy when its Copy button was pressed.
+    fn message(ui: &mut egui::Ui, message: &ChatMessage, typing: bool) -> Option<String> {
+        let mut copy = None;
+        if message.role == "user" {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                // Size the bubble to its text, up to most of the column.
+                let max = ui.available_width() * 0.78;
+                let text_width = ui
+                    .painter()
+                    .layout(message.text.clone(), egui::FontId::proportional(14.5), TEXT, max)
+                    .size()
+                    .x;
+                let width = if message.attachments.is_empty() { text_width } else { text_width.max(max.min(320.0)) };
+                egui::Frame::NONE
+                    .fill(USER_BUBBLE)
+                    .corner_radius(14.0)
+                    .inner_margin(egui::Margin::symmetric(14, 10))
+                    .show(ui, |ui| {
+                        ui.set_width(width.ceil() + 1.0);
+                        ui.vertical(|ui| {
+                            Self::attachment_chips(ui, &message.attachments, None);
+                            if !message.text.is_empty() {
+                                ui.add(egui::Label::new(RichText::new(&message.text).size(14.5).color(TEXT)).wrap().selectable(true));
+                            }
+                        });
+                    });
+            });
+        } else {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("STRATAGEM").size(10.0).strong().color(ACCENT));
+            });
+            if message.error {
+                ui.add(egui::Label::new(RichText::new(&message.text).size(14.0).color(AMBER)).wrap());
+            } else if message.text.is_empty() && typing {
+                ui.label(RichText::new("Thinking…").size(14.0).italics().color(MUTED));
+            } else {
+                copy = Self::markdown(ui, &message.text);
+                if typing {
+                    ui.label(RichText::new("Writing…").size(11.0).italics().color(MUTED));
+                } else if ui.add(egui::Button::new(RichText::new("Copy").size(11.0).color(MUTED)).frame(false)).clicked() {
+                    copy = Some(message.text.clone());
+                }
+            }
+        }
+        copy
+    }
+
+    fn attachment_chips(ui: &mut egui::Ui, files: &[Attachment], mut remove: Option<&mut Option<usize>>) {
+        if files.is_empty() {
+            return;
+        }
+        ui.horizontal_wrapped(|ui| {
+            for (index, file) in files.iter().enumerate() {
+                egui::Frame::NONE
+                    .fill(CARD)
+                    .stroke(Stroke::new(1.0, BORDER))
+                    .corner_radius(8.0)
+                    .inner_margin(egui::Margin::symmetric(8, 4))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let kind = if file.is_image { "Picture" } else { "File" };
+                            ui.label(RichText::new(kind).size(10.0).strong().color(ACCENT));
+                            ui.label(RichText::new(&file.name).size(12.0).color(TEXT));
+                            if let Some(slot) = remove.as_deref_mut() {
+                                if ui.add(egui::Button::new(RichText::new("x").size(11.0).color(MUTED)).frame(false)).on_hover_text("Remove").clicked() {
+                                    *slot = Some(index);
+                                }
+                            }
+                        });
+                    });
+            }
+        });
+    }
+
+    fn composer(&mut self, ui: &mut egui::Ui) {
+        let full = ui.available_width();
+        let width = full.min(820.0);
+        let pad = ((full - width) / 2.0).max(0.0);
+        let ctx = ui.ctx().clone();
+        let composer_id = egui::Id::unique(COMPOSER_ID);
+        // Enter sends; Shift+Enter makes a new line.
+        let enter_pressed = ui.memory(|memory| memory.has_focus(composer_id))
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+        let mut send = enter_pressed;
+        let mut stop = false;
+        let mut attach = false;
+        let mut remove = None;
+
+        ui.horizontal(|ui| {
+            ui.add_space(pad);
+            ui.vertical(|ui| {
+                ui.set_width(width);
+                if !self.chat.notice.is_empty() {
+                    ui.label(RichText::new(&self.chat.notice).size(12.0).color(AMBER));
+                }
+                egui::Frame::NONE
+                    .fill(CARD)
+                    .stroke(Stroke::new(1.0, BORDER))
+                    .corner_radius(16.0)
+                    .inner_margin(egui::Margin::symmetric(14, 10))
+                    .show(ui, |ui| {
+                        Self::attachment_chips(ui, &self.chat.attachments, Some(&mut remove));
+                        let response = ui.add(
+                            egui::TextEdit::multiline(&mut self.chat.composer)
+                                .id(composer_id)
+                                .hint_text("Message Stratagem…")
+                                .desired_rows(2)
+                                .desired_width(f32::INFINITY)
+                                .frame(egui::Frame::NONE)
+                                .font(egui::FontId::proportional(15.0)),
+                        );
+                        if self.chat.current.is_none() && self.chat.composer.is_empty() && !response.has_focus() && self.chat.confirm_delete.is_none() {
+                            response.request_focus();
+                        }
+                        ui.horizontal(|ui| {
+                            attach = ui.button("Attach").on_hover_text("Add pictures or files (you can also drop them here)").clicked();
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if self.chat.stream.is_some() {
+                                    stop = ui.add(egui::Button::new(RichText::new("Stop").strong()).fill(Color32::from_rgb(83, 43, 46))).clicked();
+                                } else {
+                                    let ready = !self.chat.composer.trim().is_empty() || !self.chat.attachments.is_empty();
+                                    let button = egui::Button::new(RichText::new("Send").strong().color(if ready { Color32::BLACK } else { MUTED }))
+                                        .fill(if ready { ACCENT } else { CARD });
+                                    send |= ui.add_enabled(ready, button).clicked();
+                                }
+                            });
+                        });
+                    });
+                ui.label(RichText::new("Enter to send · Shift+Enter for a new line · Stratagem is small and still learning, so check what it says.").size(10.5).color(MUTED));
+            });
+        });
+
+        if let Some(index) = remove {
+            self.chat.attachments.remove(index);
+        }
+        if attach {
+            self.attach_from_dialog();
+        }
+        if stop {
+            self.stop_stream();
+        } else if send {
+            self.send_message(&ctx);
+        }
+    }
+
+    /// Draws Markdown. Returns code to copy when a code block's Copy was pressed.
+    fn markdown(ui: &mut egui::Ui, text: &str) -> Option<String> {
+        let mut copy = None;
+        for block in parse_markdown(text) {
+            match block {
+                Block::Heading(level, title) => {
+                    let size = match level { 1 => 22.0, 2 => 19.0, _ => 16.5 };
+                    ui.add_space(4.0);
+                    ui.add(egui::Label::new(Self::inline(&title, size, true)).wrap().selectable(true));
+                }
+                Block::Paragraph(text) => {
+                    ui.add(egui::Label::new(Self::inline(&text, 14.5, false)).wrap().selectable(true));
+                }
+                Block::Bullet(text) => {
+                    ui.horizontal_top(|ui| {
+                        ui.label(RichText::new("  •").size(14.5).color(ACCENT));
+                        ui.add(egui::Label::new(Self::inline(&text, 14.5, false)).wrap().selectable(true));
+                    });
+                }
+                Block::Numbered(number, text) => {
+                    ui.horizontal_top(|ui| {
+                        ui.label(RichText::new(format!("  {number}.")).size(14.5).color(ACCENT));
+                        ui.add(egui::Label::new(Self::inline(&text, 14.5, false)).wrap().selectable(true));
+                    });
+                }
+                Block::Quote(text) => {
+                    egui::Frame::NONE
+                        .stroke(Stroke::new(1.0, BORDER))
+                        .inner_margin(egui::Margin::symmetric(10, 4))
+                        .show(ui, |ui| {
+                            ui.add(egui::Label::new(Self::inline(&text, 14.0, false)).wrap().selectable(true));
+                        });
+                }
+                Block::Rule => {
+                    ui.separator();
+                }
+                Block::Code { language, code } => {
+                    egui::Frame::NONE
+                        .fill(CODE_BG)
+                        .stroke(Stroke::new(1.0, BORDER))
+                        .corner_radius(10.0)
+                        .inner_margin(egui::Margin::symmetric(12, 8))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(if language.is_empty() { "code" } else { &language }).size(11.0).color(MUTED));
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if ui.add(egui::Button::new(RichText::new("Copy code").size(11.0)).small()).clicked() {
+                                        copy = Some(code.clone());
+                                    }
+                                });
+                            });
+                            egui::ScrollArea::horizontal().id_salt(ui.next_auto_id()).show(ui, |ui| {
+                                ui.add(egui::Label::new(RichText::new(&code).monospace().size(13.0).color(Color32::from_rgb(214, 222, 235))).extend().selectable(true));
+                            });
+                        });
+                }
+            }
+        }
+        copy
+    }
+
+    fn inline(text: &str, size: f32, heading: bool) -> egui::text::LayoutJob {
+        let mut job = egui::text::LayoutJob::default();
+        let base = egui::TextFormat {
+            font_id: egui::FontId::proportional(size),
+            color: TEXT,
+            ..Default::default()
+        };
+        for span in parse_inline(text) {
+            let (content, format) = match span {
+                Span::Plain(text) => (text, egui::TextFormat { color: if heading { Color32::WHITE } else { TEXT }, ..base.clone() }),
+                Span::Bold(text) => (text, egui::TextFormat { color: Color32::WHITE, ..base.clone() }),
+                Span::Italic(text) => (text, egui::TextFormat { italics: true, ..base.clone() }),
+                Span::Code(text) => (text, egui::TextFormat {
+                    font_id: egui::FontId::monospace(size - 1.5),
+                    color: Color32::from_rgb(236, 196, 120),
+                    background: CODE_BG,
+                    ..base.clone()
+                }),
+            };
+            job.append(&content, 0.0, format);
+        }
+        job
+    }
+}

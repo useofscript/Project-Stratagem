@@ -18,6 +18,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod chat;
+mod chat_ui;
+
 const APP_NAME: &str = "Project Stratagem";
 const BG: Color32 = Color32::from_rgb(10, 12, 16);
 const PANEL: Color32 = Color32::from_rgb(17, 20, 26);
@@ -62,6 +65,15 @@ struct Settings {
     native_checkpoint_dir: String,
     #[serde(default = "default_native_model_port")]
     native_model_port: u16,
+    /// Chat window server. Empty means the native model on native_model_port.
+    #[serde(default)]
+    chat_server_url: String,
+    #[serde(default = "default_chat_max_tokens")]
+    chat_max_tokens: u32,
+    #[serde(default = "default_chat_temperature")]
+    chat_temperature: f32,
+    #[serde(default)]
+    chat_system_prompt: String,
 }
 
 impl Default for Settings {
@@ -82,16 +94,58 @@ impl Default for Settings {
             native_model_dir: String::new(),
             native_checkpoint_dir: String::new(),
             native_model_port: default_native_model_port(),
+            chat_server_url: String::new(),
+            chat_max_tokens: default_chat_max_tokens(),
+            chat_temperature: default_chat_temperature(),
+            chat_system_prompt: String::new(),
         }
     }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
-    Dashboard,
-    Intelligence,
+    Chat,
     Settings,
+}
+
+/// Sections of the Settings screen. Everything that isn't chatting lives here.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SettingsTab {
+    Model,
+    Connectors,
+    Intelligence,
+    Advanced,
     Activity,
+}
+
+impl SettingsTab {
+    const ALL: [SettingsTab; 5] = [
+        SettingsTab::Model,
+        SettingsTab::Connectors,
+        SettingsTab::Intelligence,
+        SettingsTab::Advanced,
+        SettingsTab::Activity,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            SettingsTab::Model => "Model & chat",
+            SettingsTab::Connectors => "Connectors",
+            SettingsTab::Intelligence => "Prompt helper",
+            SettingsTab::Advanced => "Paths & tokens",
+            SettingsTab::Activity => "Activity logs",
+        }
+    }
+
+    fn subtitle(self) -> &'static str {
+        match self {
+            SettingsTab::Model => "Stratagem's own model and how it answers in chat",
+            SettingsTab::Connectors => "Ollama, the bridge, the Cloudflare tunnel and Clank World",
+            SettingsTab::Intelligence => "The optional Ollama prompt optimizer in the bridge",
+            SettingsTab::Advanced => "Program paths, gateway addresses and the bridge token",
+            SettingsTab::Activity => "What the app and its services have been doing",
+        }
+    }
 }
 
 struct ManagedProcess {
@@ -104,6 +158,8 @@ struct StratagemApp {
     worker_api_key: String,
     show_token: bool,
     page: Page,
+    settings_tab: SettingsTab,
+    chat: chat_ui::ChatState,
     processes: HashMap<String, ManagedProcess>,
     logs: Arc<Mutex<VecDeque<String>>>,
     log_path: PathBuf,
@@ -122,6 +178,12 @@ struct StratagemApp {
     icon_texture: egui::TextureHandle,
 }
 
+/// A small coloured circle, drawn rather than typed so it never shows as a box.
+fn status_dot(ui: &mut egui::Ui, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(12.0), egui::Sense::hover());
+    ui.painter().circle_filled(rect.center(), 4.5, color);
+}
+
 fn data_dir() -> PathBuf {
     dirs::data_local_dir()
         .or_else(dirs::home_dir)
@@ -138,6 +200,31 @@ fn default_optimizer_model() -> String { "qwen3.5:9b".to_owned() }
 fn default_optimization_profile() -> String { "auto".to_owned() }
 fn default_native_python() -> String { find_executable("python") }
 fn default_native_model_port() -> u16 { 11436 }
+fn default_chat_max_tokens() -> u32 { 256 }
+fn default_chat_temperature() -> f32 { 0.8 }
+
+/// Where the training workflow keeps Stratagem's checkpoint and its code on
+/// the Windows training PC. Used only to fill empty folders in Settings.
+fn detected_native_paths() -> (Option<PathBuf>, Option<PathBuf>) {
+    let training_root = env::var_os("STRATAGEM_TRAINING_DIR")
+        .map(PathBuf::from)
+        .or_else(|| dirs::home_dir().map(|home| home.join("StratagemTraining")));
+    let checkpoint = training_root
+        .map(|root| root.join("checkpoints").join("stratagem-60m"))
+        .filter(|path| path.join("model.pt").is_file());
+    let mut model_dirs = Vec::new();
+    if let Ok(exe) = env::current_exe() {
+        // A copy of the app sitting inside the repository (target\release).
+        for ancestor in exe.ancestors().skip(1).take(4) {
+            model_dirs.push(ancestor.join("model"));
+        }
+    }
+    model_dirs.push(PathBuf::from(r"C:\actions-runner-stratagem\_work\Project-Stratagem\Project-Stratagem\model"));
+    let model_dir = model_dirs
+        .into_iter()
+        .find(|path| path.join("pyproject.toml").is_file() && path.join("stratagem_model").join("serve.py").is_file());
+    (checkpoint, model_dir)
+}
 
 /// Turns whatever the user pasted into a clean origin with no trailing
 /// `/`, `/v1`, or `/v1/chat/completions`. Without this, a pasted Base URL
@@ -522,7 +609,8 @@ impl StratagemApp {
             style.visuals.window_fill = PANEL;
             style.visuals.override_text_color = Some(TEXT);
             style.visuals.widgets.noninteractive.bg_fill = PANEL;
-            style.visuals.widgets.inactive.bg_fill = CARD;
+            // Checkbox boxes and slider rails use this; buttons use weak_bg_fill.
+            style.visuals.widgets.inactive.bg_fill = Color32::from_rgb(62, 68, 80);
             style.visuals.widgets.hovered.bg_fill = Color32::from_rgb(39, 51, 68);
             style.visuals.widgets.active.bg_fill = Color32::from_rgb(44, 86, 135);
             style.visuals.selection.bg_fill = ACCENT;
@@ -555,6 +643,17 @@ impl StratagemApp {
                 settings = stored;
             }
         }
+        let (found_checkpoint, found_model_dir) = detected_native_paths();
+        if settings.native_checkpoint_dir.trim().is_empty() {
+            if let Some(path) = found_checkpoint {
+                settings.native_checkpoint_dir = path.to_string_lossy().into_owned();
+            }
+        }
+        if settings.native_model_dir.trim().is_empty() {
+            if let Some(path) = found_model_dir {
+                settings.native_model_dir = path.to_string_lossy().into_owned();
+            }
+        }
 
         let logs = Arc::new(Mutex::new(VecDeque::new()));
         // Remember a decryption failure so it shows in Activity instead of the
@@ -572,7 +671,9 @@ impl StratagemApp {
             token,
             worker_api_key: String::new(),
             show_token: false,
-            page: Page::Dashboard,
+            page: Page::Chat,
+            settings_tab: SettingsTab::Model,
+            chat: chat_ui::ChatState::new(root.join("chats")),
             processes: HashMap::new(),
             logs,
             log_path,
@@ -590,6 +691,16 @@ impl StratagemApp {
             prompt_preview_result: Arc::new(Mutex::new("Enter a prompt and run a local preview.".to_owned())),
             icon_texture,
         };
+        let mut app = app;
+        // Debug builds only: open a Settings section at start, for automated screenshots.
+        if cfg!(debug_assertions) {
+            if let Ok(tab) = env::var("STRATAGEM_DEMO_SETTINGS") {
+                app.page = Page::Settings;
+                if let Some(found) = SettingsTab::ALL.into_iter().find(|item| item.label().eq_ignore_ascii_case(&tab)) {
+                    app.settings_tab = found;
+                }
+            }
+        }
         app.log("Project Stratagem started. Native Rust build.");
         if let Some(error) = token_error {
             app.log(format!("Saved bridge token could not be read ({error}). Enter it again in Settings and save it."));
@@ -1366,7 +1477,7 @@ foreach ($ownerPid in $owners) {
                 ui.set_min_width(190.0);
                 ui.horizontal(|ui| {
                     let color = if healthy { GREEN } else { RED };
-                    ui.label(RichText::new("●").color(color).size(14.0));
+                    status_dot(ui, color);
                     ui.label(RichText::new(title).size(12.0).strong().color(MUTED));
                 });
                 ui.add_space(8.0);
@@ -1392,10 +1503,10 @@ foreach ($ownerPid in $owners) {
                         ui.label(RichText::new("Start your model server, bridge, and secure tunnel in one move.").color(MUTED));
                         ui.add_space(12.0);
                         ui.horizontal_wrapped(|ui| {
-                            if ui.add_sized([138.0, 38.0], egui::Button::new(RichText::new("▶  START ALL").strong()).fill(Color32::from_rgb(37, 110, 75))).clicked() {
+                            if ui.add_sized([138.0, 38.0], egui::Button::new(RichText::new("START ALL").strong()).fill(Color32::from_rgb(37, 110, 75))).clicked() {
                                 self.start_all();
                             }
-                            if ui.add_sized([110.0, 38.0], egui::Button::new(RichText::new("■  STOP ALL").strong()).fill(Color32::from_rgb(83, 43, 46))).clicked() {
+                            if ui.add_sized([110.0, 38.0], egui::Button::new(RichText::new("STOP ALL").strong()).fill(Color32::from_rgb(83, 43, 46))).clicked() {
                                 self.stop_all();
                             }
                         });
@@ -1407,7 +1518,7 @@ foreach ($ownerPid in $owners) {
         ui.horizontal(|ui| {
             ui.heading("Services");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("↻ Refresh").clicked() {
+                if ui.small_button("Refresh").clicked() {
                     self.last_status_check = Instant::now() - Duration::from_secs(3);
                 }
             });
@@ -1483,7 +1594,6 @@ foreach ($ownerPid in $owners) {
     }
 
     fn intelligence_page(&mut self, ui: &mut egui::Ui) {
-        ui.heading(RichText::new("Stratagem Intelligence").size(24.0).strong());
         ui.label(RichText::new("Local prompt analysis before requests reach the target model. Original messages and generation parameters are preserved.").color(MUTED));
         ui.add_space(12.0);
 
@@ -1556,8 +1666,130 @@ foreach ($ownerPid in $owners) {
             });
     }
 
+    fn save_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            if ui.add_sized([150.0, 36.0], egui::Button::new(RichText::new("SAVE SETTINGS").strong().color(Color32::BLACK)).fill(ACCENT)).clicked() {
+                self.save_settings();
+            }
+            if !self.saved_message.is_empty() {
+                ui.label(RichText::new(&self.saved_message).color(MUTED));
+            }
+        });
+    }
+
+    fn model_settings_page(&mut self, ui: &mut egui::Ui) {
+        let online = self.chat.server_online.load(Ordering::Acquire);
+        egui::Frame::group(ui.style())
+            .fill(CARD)
+            .stroke(Stroke::new(1.0, BORDER))
+            .inner_margin(egui::Margin::same(14))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    status_dot(ui, if online { GREEN } else { RED });
+                    ui.label(RichText::new(if online { "Stratagem's model is running" } else { "Stratagem's model is offline" }).size(16.0).strong());
+                });
+                ui.label(RichText::new(format!("Chat window server: {}", self.chat_server_base())).monospace().size(11.0).color(MUTED));
+            });
+        ui.add_space(12.0);
+        egui::Frame::group(ui.style())
+            .fill(CARD)
+            .stroke(Stroke::new(1.0, BORDER))
+            .inner_margin(egui::Margin::same(14))
+            .show(ui, |ui| {
+                ui.heading("Native Stratagem model");
+                ui.label(RichText::new("The chat window talks to this model. It runs a trained Stratagem checkpoint on this PC.").color(MUTED).size(11.0));
+                ui.checkbox(&mut self.settings.native_model_enabled, "Also use it for the bridge and Start All (instead of Ollama)");
+                ui.add_space(5.0);
+                ui.label("Python executable");
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.settings.native_python_path).desired_width(ui.available_width() - 130.0));
+                    if ui.button("Browse").clicked() {
+                        if let Some(path) = Self::browse_file(&self.settings.native_python_path, ("Python executable", &["exe"])) {
+                            self.settings.native_python_path = path;
+                        }
+                    }
+                });
+                ui.label("Repository model directory");
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.settings.native_model_dir).desired_width(ui.available_width() - 130.0));
+                    if ui.button("Browse folder").clicked() {
+                        if let Some(path) = rfd::FileDialog::new().pick_folder() {
+                            self.settings.native_model_dir = path.to_string_lossy().into_owned();
+                        }
+                    }
+                });
+                ui.label("Trained checkpoint directory");
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.settings.native_checkpoint_dir).desired_width(ui.available_width() - 130.0));
+                    if ui.button("Browse folder").clicked() {
+                        if let Some(path) = rfd::FileDialog::new().pick_folder() {
+                            self.settings.native_checkpoint_dir = path.to_string_lossy().into_owned();
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Native API port");
+                    ui.add(egui::DragValue::new(&mut self.settings.native_model_port).range(1024..=65535));
+                });
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Find folders automatically").clicked() {
+                        let (checkpoint, model_dir) = detected_native_paths();
+                        match (&checkpoint, &model_dir) {
+                            (None, None) => self.saved_message = "Couldn't find the training folders on this PC".to_owned(),
+                            _ => self.saved_message = "Filled in the folders that were found. Save to keep them.".to_owned(),
+                        }
+                        if let Some(path) = checkpoint { self.settings.native_checkpoint_dir = path.to_string_lossy().into_owned(); }
+                        if let Some(path) = model_dir { self.settings.native_model_dir = path.to_string_lossy().into_owned(); }
+                    }
+                    if ui.button("Start native model").clicked() { self.start_native_model(); self.chat.last_probe = Instant::now() - Duration::from_secs(10); }
+                    if ui.button("Stop native model").clicked() { self.stop_native_model(); }
+                    if ui.button("Copy native API URL").clicked() {
+                        ui.ctx().copy_text(self.native_model_url());
+                        self.saved_message = "Native model API URL copied".to_owned();
+                    }
+                });
+                ui.label(RichText::new("Requires a completed checkpoint containing model.pt, config.json, and tokenizer.json. The server uses CUDA when the selected Python environment has CUDA-enabled PyTorch. It does not install dependencies or start training.").color(AMBER).size(11.0));
+            });
+
+        ui.add_space(12.0);
+        egui::Frame::group(ui.style())
+            .fill(CARD)
+            .stroke(Stroke::new(1.0, BORDER))
+            .inner_margin(egui::Margin::same(14))
+            .show(ui, |ui| {
+                ui.heading("Chat answers");
+                ui.label(RichText::new("How the chat window asks Stratagem for answers.").color(MUTED).size(11.0));
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label("Longest answer (tokens)");
+                    ui.add(egui::Slider::new(&mut self.settings.chat_max_tokens, 16..=512));
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Creativity (temperature)");
+                    ui.add(egui::Slider::new(&mut self.settings.chat_temperature, 0.1..=2.0).fixed_decimals(2));
+                });
+                ui.label(RichText::new("Lower creativity gives steadier, more repetitive answers. Higher gives more varied ones.").size(11.0).color(MUTED));
+                ui.add_space(6.0);
+                ui.label("Instructions sent at the start of every chat (optional)");
+                ui.add(egui::TextEdit::multiline(&mut self.settings.chat_system_prompt).desired_rows(3).desired_width(f32::INFINITY).hint_text("For example: You are Stratagem, a helpful assistant for Roblox game makers."));
+                ui.add_space(6.0);
+                ui.label("Chat server address (leave empty to use the native model above)");
+                let default_server = self.native_model_url();
+                ui.add(egui::TextEdit::singleline(&mut self.settings.chat_server_url).desired_width(f32::INFINITY).hint_text(default_server));
+                ui.label(RichText::new("Any server that speaks the same chat format as Stratagem's own server works here, as long as it runs on your computer.").size(11.0).color(MUTED));
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("Chats are saved in {}", self.chat.store.dir().display())).size(11.0).color(MUTED));
+                    if ui.small_button("Open folder").clicked() {
+                        Self::open_path(self.chat.store.dir());
+                    }
+                });
+            });
+        ui.add_space(12.0);
+        self.save_bar(ui);
+    }
+
     fn settings_page(&mut self, ui: &mut egui::Ui) {
-        ui.heading(RichText::new("Configuration").size(24.0).strong());
         ui.label(RichText::new("Configure the local executables, gateway URLs, and bridge authentication.").color(MUTED));
         ui.add_space(12.0);
 
@@ -1571,7 +1803,7 @@ foreach ($ownerPid in $owners) {
 
                 ui.label("bridge.mjs");
                 ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.settings.bridge_path).desired_width(f32::INFINITY));
+                    ui.add(egui::TextEdit::singleline(&mut self.settings.bridge_path).desired_width(ui.available_width() - 130.0));
                     if ui.button("Browse").clicked() {
                         if let Some(path) = Self::browse_file(&self.settings.bridge_path, ("JavaScript modules", &["mjs", "js"])) {
                             self.settings.bridge_path = path;
@@ -1582,7 +1814,7 @@ foreach ($ownerPid in $owners) {
                 ui.add_space(7.0);
                 ui.label("Node.js executable");
                 ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.settings.node_path).desired_width(f32::INFINITY));
+                    ui.add(egui::TextEdit::singleline(&mut self.settings.node_path).desired_width(ui.available_width() - 130.0));
                     if ui.button("Browse").clicked() {
                         if let Some(path) = Self::browse_file(&self.settings.node_path, ("Windows executable", &["exe"])) {
                             self.settings.node_path = path;
@@ -1593,7 +1825,7 @@ foreach ($ownerPid in $owners) {
                 ui.add_space(7.0);
                 ui.label("cloudflared.exe");
                 ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.settings.cloudflared_path).desired_width(f32::INFINITY));
+                    ui.add(egui::TextEdit::singleline(&mut self.settings.cloudflared_path).desired_width(ui.available_width() - 130.0));
                     if ui.button("Browse").clicked() {
                         if let Some(path) = Self::browse_file(&self.settings.cloudflared_path, ("Windows executable", &["exe"])) {
                             self.settings.cloudflared_path = path;
@@ -1602,57 +1834,6 @@ foreach ($ownerPid in $owners) {
                 });
             });
 
-        ui.add_space(12.0);
-        egui::Frame::group(ui.style())
-            .fill(CARD)
-            .stroke(Stroke::new(1.0, BORDER))
-            .inner_margin(egui::Margin::same(14))
-            .show(ui, |ui| {
-                ui.heading("Native Stratagem model");
-                ui.label(RichText::new("Run a trained Stratagem checkpoint directly. When enabled, Start All launches this model instead of Ollama and points the bridge at its local API.").color(MUTED).size(11.0));
-                ui.checkbox(&mut self.settings.native_model_enabled, "Use native Stratagem as the target model");
-                ui.add_space(5.0);
-                ui.label("Python executable");
-                ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.settings.native_python_path).desired_width(f32::INFINITY));
-                    if ui.button("Browse").clicked() {
-                        if let Some(path) = Self::browse_file(&self.settings.native_python_path, ("Python executable", &["exe"])) {
-                            self.settings.native_python_path = path;
-                        }
-                    }
-                });
-                ui.label("Repository model directory");
-                ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.settings.native_model_dir).desired_width(f32::INFINITY));
-                    if ui.button("Browse folder").clicked() {
-                        if let Some(path) = rfd::FileDialog::new().pick_folder() {
-                            self.settings.native_model_dir = path.to_string_lossy().into_owned();
-                        }
-                    }
-                });
-                ui.label("Trained checkpoint directory");
-                ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.settings.native_checkpoint_dir).desired_width(f32::INFINITY));
-                    if ui.button("Browse folder").clicked() {
-                        if let Some(path) = rfd::FileDialog::new().pick_folder() {
-                            self.settings.native_checkpoint_dir = path.to_string_lossy().into_owned();
-                        }
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Native API port");
-                    ui.add(egui::DragValue::new(&mut self.settings.native_model_port).range(1024..=65535));
-                });
-                ui.horizontal_wrapped(|ui| {
-                    if ui.button("Start native model").clicked() { self.start_native_model(); }
-                    if ui.button("Stop native model").clicked() { self.stop_native_model(); }
-                    if ui.button("Copy native API URL").clicked() {
-                        ui.ctx().copy_text(self.native_model_url());
-                        self.saved_message = "Native model API URL copied".to_owned();
-                    }
-                });
-                ui.label(RichText::new("Requires a completed checkpoint containing model.pt, config.json, and tokenizer.json. The server uses CUDA when the selected Python environment has CUDA-enabled PyTorch. It does not install dependencies or start training.").color(AMBER).size(11.0));
-            });
 
         ui.add_space(12.0);
         egui::Frame::group(ui.style())
@@ -1681,7 +1862,7 @@ foreach ($ownerPid in $owners) {
                     ui.add(
                         egui::TextEdit::singleline(&mut self.token)
                             .password(!self.show_token)
-                            .desired_width(f32::INFINITY),
+                            .desired_width(ui.available_width() - 190.0),
                     );
                     if ui.button(if self.show_token { "Hide" } else { "Show" }).clicked() {
                         self.show_token = !self.show_token;
@@ -1720,7 +1901,7 @@ foreach ($ownerPid in $owners) {
                 ui.label(RichText::new("Clank World API Key = the Cloudflare Worker API_KEY secret.").size(11.0).color(AMBER));
                 ui.label("Worker API key test (same key you enter in Clank World)");
                 ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.worker_api_key).password(true).desired_width(f32::INFINITY));
+                    ui.add(egui::TextEdit::singleline(&mut self.worker_api_key).password(true).desired_width(ui.available_width() - 140.0));
                     if ui.button("Test Worker Key").clicked() { self.test_worker_api_key(); }
                 });
                 ui.label(RichText::new("Tests every hop: local bridge, Quick Tunnel, then the Worker. It reports exactly which hop fails. The key is kept in memory only, never saved or logged.").size(11.0).color(MUTED));
@@ -1739,21 +1920,13 @@ foreach ($ownerPid in $owners) {
                 }
             });
         ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            if ui.add_sized([150.0, 36.0], egui::Button::new(RichText::new("SAVE SETTINGS").strong()).fill(ACCENT)).clicked() {
-                self.save_settings();
-            }
-            if !self.saved_message.is_empty() {
-                ui.label(RichText::new(&self.saved_message).color(MUTED));
-            }
-        });
+        self.save_bar(ui);
         ui.add_space(8.0);
         ui.label(RichText::new("Token storage uses Windows DPAPI and is tied to this Windows user account.").size(11.0).color(MUTED));
     }
 
     fn activity_page(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.heading(RichText::new("Activity").size(24.0).strong());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Open log folder").clicked() {
                     Self::open_path(&self.logs_dir);
@@ -1797,128 +1970,111 @@ foreach ($ownerPid in $owners) {
     }
 }
 
+impl StratagemApp {
+    fn settings_sidebar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.image((self.icon_texture.id(), Vec2::splat(36.0)));
+            ui.vertical(|ui| {
+                ui.label(RichText::new("STRATAGEM").size(16.0).strong().color(TEXT));
+                ui.label(RichText::new("SETTINGS").size(9.0).strong().color(ACCENT));
+            });
+        });
+        ui.add_space(14.0);
+        if ui.add_sized([ui.available_width(), 38.0], egui::Button::new(RichText::new("<  Back to chat").size(14.0).strong()).fill(CARD)).clicked() {
+            self.page = Page::Chat;
+        }
+        ui.add_space(14.0);
+        for tab in SettingsTab::ALL {
+            let selected = self.settings_tab == tab;
+            let button = egui::Button::new(RichText::new(tab.label()).size(14.0).color(if selected { TEXT } else { Color32::from_rgb(200, 205, 212) }))
+                .fill(if selected { Color32::from_rgb(43, 36, 26) } else { Color32::TRANSPARENT })
+                .stroke(Stroke::NONE)
+                .right_text("");
+            if ui.add_sized([ui.available_width(), 34.0], button).clicked() {
+                self.settings_tab = tab;
+            }
+        }
+        ui.add_space(18.0);
+        ui.label(RichText::new("SERVICES").size(10.0).strong().color(MUTED));
+        ui.add_space(6.0);
+        let model_online = self.chat.server_online.load(Ordering::Acquire);
+        for (label, online) in [
+            ("Stratagem model", model_online),
+            ("Ollama", self.ollama_online && !self.settings.native_model_enabled),
+            ("Bridge", self.bridge_online),
+            ("Tunnel", self.tunnel_running),
+        ] {
+            ui.horizontal(|ui| {
+                status_dot(ui, if online { GREEN } else { RED });
+                ui.label(RichText::new(label).color(TEXT).size(12.0));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new(if online { "READY" } else { "OFF" }).size(9.0).color(if online { GREEN } else { MUTED }));
+                });
+            });
+        }
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+            ui.label(RichText::new("Local-first. Your hardware.").size(10.0).color(MUTED));
+            ui.label(RichText::new(concat!(env!("CARGO_PKG_VERSION"), " · CHAT EDITION")).size(9.0).color(MUTED));
+            ui.separator();
+        });
+    }
+
+    fn settings_screen(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(RichText::new(self.settings_tab.label()).size(23.0).strong().color(TEXT));
+                ui.label(RichText::new(self.settings_tab.subtitle()).size(11.0).color(MUTED));
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Open data folder").clicked() {
+                    Self::open_path(&data_dir());
+                }
+            });
+        });
+        ui.add_space(12.0);
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.set_max_width(ui.available_width().min(980.0));
+            match self.settings_tab {
+                SettingsTab::Model => self.model_settings_page(ui),
+                SettingsTab::Connectors => self.dashboard(ui),
+                SettingsTab::Intelligence => self.intelligence_page(ui),
+                SettingsTab::Advanced => self.settings_page(ui),
+                SettingsTab::Activity => self.activity_page(ui),
+            }
+            ui.add_space(18.0);
+        });
+    }
+}
+
 impl eframe::App for StratagemApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.update_status();
+        self.update_chat_server_status();
+        self.poll_stream();
+        self.take_dropped_files(&ui.ctx().clone());
         ui.ctx().request_repaint_after(Duration::from_millis(800));
-        let full_width = ui.available_width();
-        let sidebar_width = 204.0;
-        let main_width = (full_width - sidebar_width - 18.0 - 72.0).max(360.0);
 
-        let full_height = ui.available_height();
-        ui.painter().rect_filled(ui.max_rect(), 0.0, Color32::from_rgb(7, 9, 12));
-        ui.horizontal(|ui| {
-            ui.set_min_height(full_height);
-            egui::Frame::default()
-                .fill(Color32::from_rgb(13, 15, 19))
-                .inner_margin(egui::Margin::symmetric(14, 16))
-                .show(ui, |ui| {
-                    ui.set_min_height(full_height - 32.0);
-                    ui.set_width(sidebar_width);
-                    ui.vertical(|ui| {
-                        ui.set_min_height(full_height - 32.0);
-                        ui.horizontal(|ui| {
-                            ui.image((self.icon_texture.id(), Vec2::splat(48.0)));
-                            ui.vertical(|ui| {
-                                ui.label(RichText::new("STRATAGEM").size(18.0).strong().color(TEXT));
-                                ui.label(RichText::new("LOCAL AI CONTROL").size(9.0).strong().color(ACCENT));
-                            });
-                        });
-                        ui.add_space(24.0);
-                        ui.label(RichText::new("WORKSPACE").size(10.0).strong().color(MUTED));
-                        ui.add_space(6.0);
-                        for (page, label) in [
-                            (Page::Dashboard, "◈  Overview"),
-                            (Page::Intelligence, "✧  Intelligence"),
-                            (Page::Settings, "⚙  Settings"),
-                            (Page::Activity, "≡  Activity logs"),
-                        ] {
-                            let selected = self.page == page;
-                            egui::Frame::default()
-                                .fill(if selected { Color32::from_rgb(43, 36, 26) } else { Color32::TRANSPARENT })
-                                .inner_margin(egui::Margin::symmetric(5, 3))
-                                .show(ui, |ui| {
-                                    if ui.add_sized(
-                                        [sidebar_width - 34.0, 36.0],
-                                        egui::Button::new(RichText::new(label).size(14.0).strong())
-                                            .fill(if selected { Color32::from_rgb(43, 36, 26) } else { CARD }),
-                                    ).clicked() {
-                                        self.page = page;
-                                    }
-                                });
-                        }
-                        ui.add_space(22.0);
-                        ui.label(RichText::new("SERVICES").size(10.0).strong().color(MUTED));
-                        ui.add_space(8.0);
-                        for (label, online) in [
-                            (if self.settings.native_model_enabled { "Native model" } else { "Ollama" }, self.ollama_online),
-                            ("Bridge", self.bridge_online),
-                            ("Tunnel", self.tunnel_running),
-                        ] {
-                            let dot = if online { GREEN } else { RED };
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new("●").color(dot));
-                                ui.label(RichText::new(label).color(TEXT).size(12.0));
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    ui.label(RichText::new(if online { "READY" } else { "OFF" }).size(9.0).color(if online { GREEN } else { MUTED }));
-                                });
-                            });
-                        }
-                        ui.add_space(20.0);
-                        ui.separator();
-                        ui.label(RichText::new("0.4.0 · INTELLIGENCE EDITION").size(9.0).color(MUTED));
-                        ui.label(RichText::new("Local-first. Your hardware.").size(10.0).color(MUTED));
-                    });
-                });
-
-            ui.separator();
-            ui.vertical(|ui| {
-                ui.set_min_height(full_height);
-                ui.set_width(main_width);
-                egui::Frame::default()
-                    .fill(PANEL)
-                    .inner_margin(egui::Margin::symmetric(22, 16))
-                    .show(ui, |ui| {
-                        ui.set_min_height(full_height - 32.0);
-                        ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
-                                let (title, subtitle) = match self.page {
-                                    Page::Dashboard => ("Command center", "System overview and connection controls"),
-                                    Page::Intelligence => ("Intelligence", "Prompt optimization and inspection"),
-                                    Page::Settings => ("Settings", "Configure local services and authentication"),
-                                    Page::Activity => ("Activity", "Service output and diagnostic history"),
-                                };
-                                ui.label(RichText::new(title).size(23.0).strong().color(TEXT));
-                                ui.label(RichText::new(subtitle).size(11.0).color(MUTED));
-                            });
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.button("Open data folder").clicked() {
-                                    Self::open_path(&data_dir());
-                                }
-                            });
-                        });
-                        ui.add_space(15.0);
-                        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                            match self.page {
-                                Page::Dashboard => self.dashboard(ui),
-                                Page::Intelligence => self.intelligence_page(ui),
-                                Page::Settings => self.settings_page(ui),
-                                Page::Activity => self.activity_page(ui),
-                            }
-                            ui.add_space(18.0);
-                            ui.separator();
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new("PROJECT STRATAGEM · WINDOWS DESKTOP").size(10.0).color(MUTED));
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    if ui.button("Open log folder").clicked() {
-                                        Self::open_path(&self.logs_dir);
-                                    }
-                                });
-                            });
-                        });
-                    });
+        egui::Panel::left("stratagem-sidebar")
+            .exact_size(250.0)
+            .resizable(false)
+            .frame(egui::Frame::NONE.fill(chat_ui::SIDEBAR).inner_margin(egui::Margin::symmetric(14, 16)))
+            .show(ui, |ui| match self.page {
+                Page::Chat => self.chat_sidebar(ui),
+                Page::Settings => self.settings_sidebar(ui),
             });
-        });
+
+        match self.page {
+            Page::Chat => {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE.fill(BG))
+                    .show(ui, |ui| self.chat_page(ui));
+            }
+            Page::Settings => {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE.fill(PANEL).inner_margin(egui::Margin::symmetric(26, 18)))
+                    .show(ui, |ui| self.settings_screen(ui));
+            }
+        }
     }
 }
 

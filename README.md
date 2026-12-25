@@ -1,10 +1,35 @@
 # Project Stratagem
 
-**Current release line: 0.4.0 · Intelligence Edition**
+**Current release line: 0.5.0 · Chat Edition**
 
 Stratagem includes an optional local prompt-intelligence layer. The desktop app configures the bridge optimizer, model, and request profile, and provides a local prompt inspector. The optimizer uses Ollama locally and adds only supplemental guidance. If analysis is unavailable, generation continues without that guidance; configured target context management and generation defaults still apply. Client-supplied generation settings take precedence.
 
 Project Stratagem is a native Windows desktop control panel for the local Ollama gateway stack. The interface and process manager are written in Rust and rendered with eframe/egui. It is a real desktop executable, not a browser-based dashboard or a Python wrapper.
+
+## Chat window (0.5.0)
+
+The app now opens on a ChatGPT-style chat window that talks to Stratagem's own
+model on this PC. Nothing is sent to an outside service.
+
+- **Chats list** on the left: start a **New chat**, reopen an old one, or delete it. Chats are saved as files in `%LOCALAPPDATA%\ProjectStratagem\chats`.
+- **Streaming replies**: the answer appears word by word. **Stop** ends it early.
+- **Code and formatting**: replies show headings, lists, `inline code` and code blocks with a **Copy code** button.
+- **Pictures and files**: use **Attach** or drop files onto the window. Pictures need a checkpoint that can see; text files, code and PDFs are read as text.
+- **Enter** sends, **Shift+Enter** starts a new line.
+
+If the model is offline, press **Start model** at the top right. The app looks
+for the training checkpoint at `%USERPROFILE%\StratagemTraining\checkpoints\stratagem-60m`
+and fills in the folders under **Settings > Model & chat** when it finds them.
+
+Everything else lives in **Settings** (bottom left):
+
+| Section | What's there |
+| --- | --- |
+| Model & chat | Start/stop Stratagem's model, its folders and port, answer length, creativity, optional instructions, chat server address |
+| Connectors | Ollama, the bridge, the Cloudflare tunnel and the Clank World gateway (the old dashboard) |
+| Prompt helper | The optional Ollama prompt optimizer in the bridge |
+| Paths & tokens | Program paths, gateway addresses and the encrypted bridge token |
+| Activity logs | What the app and its services have been doing |
 
 ## What it manages
 

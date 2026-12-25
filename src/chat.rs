@@ -1,0 +1,755 @@
+//! Chat data, local chat history, streaming requests and a small Markdown
+//! reader for the desktop chat window.
+//!
+//! Everything here stays on this computer: chats are JSON files in the app's
+//! data folder and requests only go to the configured local Stratagem server.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc,
+    },
+    thread,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+/// The native server's model id (see model/stratagem_model/serve.py).
+pub const MODEL_ID: &str = "stratagem-native";
+/// Matches MAX_IMAGES_PER_REQUEST and MAX_FILES_PER_REQUEST in serve.py.
+pub const MAX_IMAGES: usize = 6;
+pub const MAX_FILES: usize = 16;
+/// Per-file limit; the server refuses request bodies over 24 MiB.
+pub const MAX_ATTACHMENT_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Attachment {
+    pub name: String,
+    pub mime: String,
+    /// Base64 file contents (no `data:` prefix).
+    pub data: String,
+    pub is_image: bool,
+}
+
+impl Attachment {
+    pub fn from_bytes(name: &str, bytes: &[u8]) -> Result<Self, String> {
+        if bytes.is_empty() {
+            return Err(format!("{name} is empty"));
+        }
+        if bytes.len() > MAX_ATTACHMENT_BYTES {
+            return Err(format!("{name} is larger than 8 MB"));
+        }
+        let mime = mime_for(name).to_owned();
+        let is_image = mime.starts_with("image/");
+        Ok(Self { name: name.to_owned(), mime, data: base64_encode(bytes), is_image })
+    }
+
+    pub fn from_path(path: &Path) -> Result<Self, String> {
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "file".to_owned());
+        let bytes = fs::read(path).map_err(|error| format!("Could not read {name}: {error}"))?;
+        Self::from_bytes(&name, &bytes)
+    }
+
+    pub fn data_url(&self) -> String {
+        format!("data:{};base64,{}", self.mime, self.data)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ChatMessage {
+    pub role: String,
+    pub text: String,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
+    /// Set on assistant messages that hold an error instead of an answer.
+    /// These are shown in the chat but never sent back to the model.
+    #[serde(default)]
+    pub error: bool,
+}
+
+impl ChatMessage {
+    pub fn user(text: impl Into<String>, attachments: Vec<Attachment>) -> Self {
+        Self { role: "user".to_owned(), text: text.into(), attachments, error: false }
+    }
+
+    pub fn assistant(text: impl Into<String>) -> Self {
+        Self { role: "assistant".to_owned(), text: text.into(), attachments: Vec::new(), error: false }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Conversation {
+    pub id: String,
+    pub title: String,
+    pub created: u64,
+    pub updated: u64,
+    pub messages: Vec<ChatMessage>,
+}
+
+impl Conversation {
+    pub fn new() -> Self {
+        let now = now_secs();
+        Self {
+            id: uuid::Uuid::new_v4().simple().to_string(),
+            title: "New chat".to_owned(),
+            created: now,
+            updated: now,
+            messages: Vec::new(),
+        }
+    }
+
+    /// Names the chat after the first thing the user asked.
+    pub fn refresh_title(&mut self) {
+        if self.title != "New chat" {
+            return;
+        }
+        if let Some(first) = self.messages.iter().find(|message| message.role == "user") {
+            let source = if first.text.trim().is_empty() {
+                first.attachments.first().map(|file| file.name.as_str()).unwrap_or("")
+            } else {
+                first.text.as_str()
+            };
+            let title = make_title(source);
+            if !title.is_empty() {
+                self.title = title;
+            }
+        }
+    }
+}
+
+impl Default for Conversation {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+pub fn make_title(text: &str) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut title: String = flat.chars().take(42).collect();
+    if flat.chars().count() > 42 {
+        title = title.trim_end().to_owned() + "…";
+    }
+    title
+}
+
+pub fn now_secs() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|time| time.as_secs()).unwrap_or(0)
+}
+
+/// Chats saved as one JSON file each under the app's data folder.
+pub struct ChatStore {
+    dir: PathBuf,
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.chars().all(|char| char.is_ascii_alphanumeric())
+}
+
+impl ChatStore {
+    pub fn new(dir: PathBuf) -> Self {
+        let _ = fs::create_dir_all(&dir);
+        Self { dir }
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    fn path_for(&self, id: &str) -> Option<PathBuf> {
+        valid_id(id).then(|| self.dir.join(format!("{id}.json")))
+    }
+
+    /// All saved chats, newest first. Unreadable files are skipped.
+    pub fn load_all(&self) -> Vec<Conversation> {
+        let mut chats: Vec<Conversation> = fs::read_dir(&self.dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
+            .filter_map(|entry| fs::read_to_string(entry.path()).ok())
+            .filter_map(|raw| serde_json::from_str::<Conversation>(&raw).ok())
+            .filter(|chat| valid_id(&chat.id))
+            .collect();
+        chats.sort_by(|a, b| b.updated.cmp(&a.updated));
+        chats
+    }
+
+    pub fn save(&self, chat: &Conversation) -> Result<(), String> {
+        let path = self.path_for(&chat.id).ok_or("invalid chat id")?;
+        let json = serde_json::to_string(chat).map_err(|error| error.to_string())?;
+        let temporary = path.with_extension("json.tmp");
+        fs::write(&temporary, json).map_err(|error| error.to_string())?;
+        fs::rename(&temporary, &path).map_err(|error| error.to_string())
+    }
+
+    pub fn delete(&self, id: &str) -> Result<(), String> {
+        let path = self.path_for(id).ok_or("invalid chat id")?;
+        match fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+}
+
+/// Generation settings sent with each request.
+#[derive(Clone, Debug)]
+pub struct GenerationOptions {
+    pub max_tokens: u32,
+    pub temperature: f32,
+    pub system_prompt: String,
+}
+
+/// Builds an OpenAI-style chat request for the native Stratagem server.
+pub fn request_body(messages: &[ChatMessage], options: &GenerationOptions) -> Value {
+    let mut payload = Vec::new();
+    let system = options.system_prompt.trim();
+    if !system.is_empty() {
+        payload.push(json!({"role": "system", "content": system}));
+    }
+    for message in messages.iter().filter(|message| !message.error) {
+        if message.role == "assistant" && message.text.trim().is_empty() {
+            continue;
+        }
+        let content = if message.attachments.is_empty() {
+            Value::String(message.text.clone())
+        } else {
+            let mut parts = Vec::new();
+            if !message.text.trim().is_empty() {
+                parts.push(json!({"type": "text", "text": message.text}));
+            }
+            for file in &message.attachments {
+                if file.is_image {
+                    parts.push(json!({"type": "image_url", "image_url": {"url": file.data_url()}}));
+                } else {
+                    parts.push(json!({"type": "file", "file": {"filename": file.name, "file_data": file.data_url()}}));
+                }
+            }
+            Value::Array(parts)
+        };
+        payload.push(json!({"role": message.role, "content": content}));
+    }
+    json!({
+        "model": MODEL_ID,
+        "messages": payload,
+        "stream": true,
+        "max_tokens": options.max_tokens.clamp(1, 512),
+        "temperature": options.temperature.clamp(0.05, 2.0),
+    })
+}
+
+#[derive(Debug, PartialEq)]
+pub enum StreamEvent {
+    Delta(String),
+    Done,
+    Error(String),
+}
+
+/// Reads a Server-Sent Events stream a piece at a time.
+#[derive(Default)]
+pub struct SseParser {
+    buffer: Vec<u8>,
+}
+
+impl SseParser {
+    pub fn feed(&mut self, bytes: &[u8]) -> Vec<StreamEvent> {
+        self.buffer.extend_from_slice(bytes);
+        let mut events = Vec::new();
+        while let Some(end) = self.buffer.iter().position(|byte| *byte == b'\n') {
+            let line: Vec<u8> = self.buffer.drain(..=end).collect();
+            let line = String::from_utf8_lossy(&line);
+            let line = line.trim_end_matches(['\r', '\n']);
+            let Some(data) = line.strip_prefix("data:") else { continue };
+            let data = data.trim_start();
+            if data == "[DONE]" {
+                events.push(StreamEvent::Done);
+                continue;
+            }
+            let Ok(chunk) = serde_json::from_str::<Value>(data) else { continue };
+            if let Some(message) = chunk.pointer("/error/message").and_then(Value::as_str) {
+                events.push(StreamEvent::Error(message.to_owned()));
+                continue;
+            }
+            if let Some(text) = chunk.pointer("/choices/0/delta/content").and_then(Value::as_str) {
+                if !text.is_empty() {
+                    events.push(StreamEvent::Delta(text.to_owned()));
+                }
+            }
+        }
+        events
+    }
+}
+
+/// Turns a refused request into a sentence for the chat.
+pub fn error_from_response(status: u16, body: &str) -> String {
+    let detail = serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|value| value.pointer("/error/message").and_then(Value::as_str).map(str::to_owned))
+        .unwrap_or_else(|| body.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect());
+    if detail.is_empty() {
+        format!("The model server answered with error {status}.")
+    } else {
+        format!("The model server answered with error {status}: {detail}")
+    }
+}
+
+/// The chat completions address for a server base URL.
+pub fn completions_url(base: &str) -> String {
+    let base = base.trim().trim_end_matches('/');
+    let base = base.strip_suffix("/v1/chat/completions").or_else(|| base.strip_suffix("/v1")).unwrap_or(base);
+    format!("{}/v1/chat/completions", base.trim_end_matches('/'))
+}
+
+/// Sends the request on a background thread and returns its events.
+/// Setting `cancel` stops reading and closes the connection.
+pub fn start_stream(url: String, body: Value, cancel: Arc<AtomicBool>, wake: impl Fn() + Send + 'static) -> mpsc::Receiver<StreamEvent> {
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let send = |event: StreamEvent| {
+            let _ = sender.send(event);
+            wake();
+        };
+        let client = match reqwest::blocking::Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(None::<Duration>)
+            .build()
+        {
+            Ok(client) => client,
+            Err(error) => return send(StreamEvent::Error(format!("Could not prepare the request: {error}"))),
+        };
+        let mut response = match client.post(&url).json(&body).send() {
+            Ok(response) => response,
+            Err(error) if error.is_connect() => {
+                return send(StreamEvent::Error(
+                    "Stratagem's model isn't running. Start it from Settings > Model, then send your message again.".to_owned(),
+                ))
+            }
+            Err(error) => return send(StreamEvent::Error(format!("The request failed: {error}"))),
+        };
+        let status = response.status();
+        if !status.is_success() {
+            let text = response.text().unwrap_or_default();
+            return send(StreamEvent::Error(error_from_response(status.as_u16(), &text)));
+        }
+        let mut parser = SseParser::default();
+        let mut buffer = [0u8; 4096];
+        loop {
+            if cancel.load(Ordering::Acquire) {
+                return send(StreamEvent::Done);
+            }
+            match response.read(&mut buffer) {
+                Ok(0) => return send(StreamEvent::Done),
+                Ok(read) => {
+                    for event in parser.feed(&buffer[..read]) {
+                        let finished = matches!(event, StreamEvent::Done | StreamEvent::Error(_));
+                        send(event);
+                        if finished {
+                            return;
+                        }
+                    }
+                }
+                Err(error) => return send(StreamEvent::Error(format!("The answer stopped early: {error}"))),
+            }
+        }
+    });
+    receiver
+}
+
+pub fn mime_for(name: &str) -> &'static str {
+    let extension = name.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase()).unwrap_or_default();
+    match extension.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "bmp" => "image/bmp",
+        "webp" => "image/webp",
+        "pdf" => "application/pdf",
+        "json" => "application/json",
+        "md" | "markdown" => "text/markdown",
+        "csv" => "text/csv",
+        "html" | "htm" => "text/html",
+        _ => "text/plain",
+    }
+}
+
+const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+pub fn base64_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        out.push(BASE64[(n >> 18) as usize & 63] as char);
+        out.push(BASE64[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 { BASE64[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if chunk.len() > 2 { BASE64[n as usize & 63] as char } else { '=' });
+    }
+    out
+}
+
+#[cfg(test)]
+pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() / 4 * 3);
+    let mut acc = 0u32;
+    let mut bits = 0;
+    for byte in text.bytes() {
+        if byte == b'=' {
+            break;
+        }
+        let value = BASE64.iter().position(|item| *item == byte)? as u32;
+        acc = (acc << 6) | value;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
+}
+
+/// A piece of a reply, for drawing.
+#[derive(Debug, PartialEq)]
+pub enum Block {
+    Heading(usize, String),
+    Paragraph(String),
+    Bullet(String),
+    Numbered(String, String),
+    Quote(String),
+    Code { language: String, code: String },
+    Rule,
+}
+
+/// Splits Markdown into blocks. An unfinished code block (still streaming)
+/// is shown as code so far.
+pub fn parse_markdown(text: &str) -> Vec<Block> {
+    let mut blocks = Vec::new();
+    let mut paragraph: Vec<&str> = Vec::new();
+    let mut lines = text.lines();
+    let flush = |paragraph: &mut Vec<&str>, blocks: &mut Vec<Block>| {
+        if !paragraph.is_empty() {
+            blocks.push(Block::Paragraph(paragraph.join("\n")));
+            paragraph.clear();
+        }
+    };
+    while let Some(line) = lines.next() {
+        let trimmed = line.trim_start();
+        if let Some(language) = trimmed.strip_prefix("```") {
+            flush(&mut paragraph, &mut blocks);
+            let mut code = Vec::new();
+            for inner in lines.by_ref() {
+                if inner.trim_start().starts_with("```") {
+                    break;
+                }
+                code.push(inner);
+            }
+            blocks.push(Block::Code { language: language.trim().to_owned(), code: code.join("\n") });
+        } else if trimmed.is_empty() {
+            flush(&mut paragraph, &mut blocks);
+        } else if let Some((level, rest)) = heading(trimmed) {
+            flush(&mut paragraph, &mut blocks);
+            blocks.push(Block::Heading(level, rest.to_owned()));
+        } else if trimmed == "---" || trimmed == "***" || trimmed == "___" {
+            flush(&mut paragraph, &mut blocks);
+            blocks.push(Block::Rule);
+        } else if let Some(rest) = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")).or_else(|| trimmed.strip_prefix("+ ")) {
+            flush(&mut paragraph, &mut blocks);
+            blocks.push(Block::Bullet(rest.to_owned()));
+        } else if let Some((number, rest)) = numbered(trimmed) {
+            flush(&mut paragraph, &mut blocks);
+            blocks.push(Block::Numbered(number.to_owned(), rest.to_owned()));
+        } else if let Some(rest) = trimmed.strip_prefix('>') {
+            flush(&mut paragraph, &mut blocks);
+            blocks.push(Block::Quote(rest.trim_start().to_owned()));
+        } else {
+            paragraph.push(line);
+        }
+    }
+    flush(&mut paragraph, &mut blocks);
+    blocks
+}
+
+fn heading(line: &str) -> Option<(usize, &str)> {
+    let level = line.chars().take_while(|char| *char == '#').count();
+    if (1..=6).contains(&level) {
+        line[level..].strip_prefix(' ').map(|rest| (level, rest.trim()))
+    } else {
+        None
+    }
+}
+
+fn numbered(line: &str) -> Option<(&str, &str)> {
+    let digits = line.chars().take_while(char::is_ascii_digit).count();
+    if digits == 0 || digits > 3 {
+        return None;
+    }
+    let rest = &line[digits..];
+    rest.strip_prefix(". ").or_else(|| rest.strip_prefix(") ")).map(|rest| (&line[..digits], rest))
+}
+
+/// Inline styles inside a line: **bold**, *italic* and `code`.
+#[derive(Debug, PartialEq)]
+pub enum Span {
+    Plain(String),
+    Bold(String),
+    Italic(String),
+    Code(String),
+}
+
+pub fn parse_inline(text: &str) -> Vec<Span> {
+    let mut spans = Vec::new();
+    let mut plain = String::new();
+    let mut rest = text;
+    let push_plain = |plain: &mut String, spans: &mut Vec<Span>| {
+        if !plain.is_empty() {
+            spans.push(Span::Plain(std::mem::take(plain)));
+        }
+    };
+    while !rest.is_empty() {
+        let (marker, make): (&str, fn(String) -> Span) = if rest.starts_with('`') {
+            ("`", Span::Code)
+        } else if rest.starts_with("**") {
+            ("**", Span::Bold)
+        } else if rest.starts_with("__") {
+            ("__", Span::Bold)
+        } else if rest.starts_with('*') && !rest[1..].starts_with(' ') {
+            ("*", Span::Italic)
+        } else {
+            let char = rest.chars().next().unwrap_or_default();
+            plain.push(char);
+            rest = &rest[char.len_utf8()..];
+            continue;
+        };
+        let after = &rest[marker.len()..];
+        match after.find(marker) {
+            Some(end) if end > 0 => {
+                push_plain(&mut plain, &mut spans);
+                spans.push(make(after[..end].to_owned()));
+                rest = &after[end + marker.len()..];
+            }
+            _ => {
+                plain.push_str(marker);
+                rest = after;
+            }
+        }
+    }
+    push_plain(&mut plain, &mut spans);
+    spans
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn options() -> GenerationOptions {
+        GenerationOptions { max_tokens: 9999, temperature: 0.7, system_prompt: String::new() }
+    }
+
+    #[test]
+    fn request_uses_native_model_and_clamps_settings() {
+        let body = request_body(&[ChatMessage::user("hi", vec![])], &options());
+        assert_eq!(body["model"], "stratagem-native");
+        assert_eq!(body["stream"], true);
+        assert_eq!(body["max_tokens"], 512);
+        assert_eq!(body["messages"][0], json!({"role": "user", "content": "hi"}));
+    }
+
+    #[test]
+    fn request_skips_errors_and_adds_system_prompt() {
+        let mut failed = ChatMessage::assistant("server offline");
+        failed.error = true;
+        let messages = vec![ChatMessage::user("a", vec![]), failed, ChatMessage::user("b", vec![])];
+        let mut opts = options();
+        opts.system_prompt = "Be brief".to_owned();
+        let body = request_body(&messages, &opts);
+        let sent = body["messages"].as_array().unwrap();
+        assert_eq!(sent.len(), 3);
+        assert_eq!(sent[0]["role"], "system");
+        assert_eq!(sent[2]["content"], "b");
+    }
+
+    #[test]
+    fn request_sends_pictures_and_files_as_parts() {
+        let picture = Attachment::from_bytes("cat.PNG", b"\x89PNG").unwrap();
+        let notes = Attachment::from_bytes("notes.txt", b"hello").unwrap();
+        let body = request_body(&[ChatMessage::user("look", vec![picture, notes])], &options());
+        let parts = body["messages"][0]["content"].as_array().unwrap();
+        assert_eq!(parts[0], json!({"type": "text", "text": "look"}));
+        assert_eq!(parts[1]["type"], "image_url");
+        assert!(parts[1]["image_url"]["url"].as_str().unwrap().starts_with("data:image/png;base64,"));
+        assert_eq!(parts[2]["file"]["filename"], "notes.txt");
+        assert_eq!(parts[2]["file"]["file_data"], "data:text/plain;base64,aGVsbG8=");
+    }
+
+    #[test]
+    fn attachments_reject_empty_and_huge_files() {
+        assert!(Attachment::from_bytes("a.txt", b"").is_err());
+        assert!(Attachment::from_bytes("a.txt", &vec![0; MAX_ATTACHMENT_BYTES + 1]).is_err());
+    }
+
+    #[test]
+    fn sse_parser_handles_split_chunks_and_done() {
+        let mut parser = SseParser::default();
+        let first = parser.feed(b"data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"con");
+        assert!(first.is_empty());
+        let second = parser.feed(b"tent\":\"Hel\"}}]}\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}]}\n\ndata: [DONE]\n\n");
+        assert_eq!(second, vec![StreamEvent::Delta("Hel".into()), StreamEvent::Delta("lo".into()), StreamEvent::Done]);
+    }
+
+    #[test]
+    fn sse_parser_reports_errors() {
+        let mut parser = SseParser::default();
+        let events = parser.feed(b"data: {\"error\":{\"message\":\"boom\"}}\n");
+        assert_eq!(events, vec![StreamEvent::Error("boom".into())]);
+    }
+
+    fn serve_once(response: &'static [u8]) -> String {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = [0u8; 65536];
+            let _ = socket.read(&mut request);
+            socket.write_all(response).unwrap();
+        });
+        format!("http://{address}")
+    }
+
+    fn collect(base: String) -> Vec<StreamEvent> {
+        let body = request_body(&[ChatMessage::user("hi", vec![])], &options());
+        let receiver = start_stream(completions_url(&base), body, Arc::new(AtomicBool::new(false)), || {});
+        let mut events = Vec::new();
+        while let Ok(event) = receiver.recv_timeout(Duration::from_secs(10)) {
+            let end = matches!(event, StreamEvent::Done | StreamEvent::Error(_));
+            events.push(event);
+            if end {
+                break;
+            }
+        }
+        events
+    }
+
+    #[test]
+    fn stream_reads_a_real_sse_reply() {
+        let base = serve_once(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"Hi \"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"there\"}}]}\n\ndata: [DONE]\n\n");
+        assert_eq!(collect(base), vec![StreamEvent::Delta("Hi ".into()), StreamEvent::Delta("there".into()), StreamEvent::Done]);
+    }
+
+    #[test]
+    fn stream_reports_refused_requests() {
+        let base = serve_once(b"HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: 70\r\nConnection: close\r\n\r\n{\"error\":{\"message\":\"this Stratagem checkpoint can't see images yet\"}}");
+        let events = collect(base);
+        assert!(matches!(&events[0], StreamEvent::Error(text) if text.contains("can't see images yet")), "{events:?}");
+    }
+
+    #[test]
+    fn stream_explains_when_the_model_is_off() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        let events = collect(base);
+        assert!(matches!(&events[0], StreamEvent::Error(text) if text.contains("isn't running")), "{events:?}");
+    }
+
+    #[test]
+    fn errors_use_server_message() {
+        let text = error_from_response(400, r#"{"error":{"message":"this Stratagem checkpoint can't see images yet"}}"#);
+        assert!(text.ends_with("can't see images yet"));
+        assert_eq!(error_from_response(500, ""), "The model server answered with error 500.");
+    }
+
+    #[test]
+    fn completions_url_accepts_pasted_suffixes() {
+        for base in ["http://127.0.0.1:11436", "http://127.0.0.1:11436/", "http://127.0.0.1:11436/v1", "http://127.0.0.1:11436/v1/chat/completions"] {
+            assert_eq!(completions_url(base), "http://127.0.0.1:11436/v1/chat/completions");
+        }
+    }
+
+    #[test]
+    fn base64_round_trips() {
+        for sample in [&b""[..], b"f", b"fo", b"foo", b"foob", b"\x00\xff\x10hello"] {
+            assert_eq!(base64_decode(&base64_encode(sample)).unwrap(), sample);
+        }
+        assert_eq!(base64_encode(b"hello"), "aGVsbG8=");
+    }
+
+    #[test]
+    fn titles_are_short_single_lines() {
+        assert_eq!(make_title("  how do\n I   make a part spin?  "), "how do I make a part spin?");
+        let long = make_title(&"word ".repeat(30));
+        assert!(long.ends_with('…') && long.chars().count() <= 43);
+        let mut chat = Conversation::new();
+        chat.messages.push(ChatMessage::user("Write a Luau script", vec![]));
+        chat.refresh_title();
+        assert_eq!(chat.title, "Write a Luau script");
+    }
+
+    #[test]
+    fn store_saves_loads_and_deletes() {
+        let dir = std::env::temp_dir().join(format!("stratagem-chat-test-{}", uuid::Uuid::new_v4().simple()));
+        let store = ChatStore::new(dir.clone());
+        let mut older = Conversation::new();
+        older.updated = 10;
+        let mut newer = Conversation::new();
+        newer.updated = 20;
+        newer.messages.push(ChatMessage::assistant("hi"));
+        store.save(&older).unwrap();
+        store.save(&newer).unwrap();
+        fs::write(dir.join("broken.json"), "{not json").unwrap();
+        let loaded = store.load_all();
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded[0], newer);
+        store.delete(&older.id).unwrap();
+        assert_eq!(store.load_all().len(), 1);
+        assert!(store.delete("../settings").is_err());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn markdown_blocks() {
+        let text = "# Title\nSome **bold** text\nmore\n\n- one\n2. two\n> quote\n---\n```lua\nprint(1)\n```\nafter";
+        assert_eq!(
+            parse_markdown(text),
+            vec![
+                Block::Heading(1, "Title".into()),
+                Block::Paragraph("Some **bold** text\nmore".into()),
+                Block::Bullet("one".into()),
+                Block::Numbered("2".into(), "two".into()),
+                Block::Quote("quote".into()),
+                Block::Rule,
+                Block::Code { language: "lua".into(), code: "print(1)".into() },
+                Block::Paragraph("after".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn unfinished_code_block_still_shows_as_code() {
+        assert_eq!(parse_markdown("```py\nx = 1"), vec![Block::Code { language: "py".into(), code: "x = 1".into() }]);
+    }
+
+    #[test]
+    fn inline_styles() {
+        assert_eq!(
+            parse_inline("use `wait()` and **never** *spam* 2 * 3"),
+            vec![
+                Span::Plain("use ".into()),
+                Span::Code("wait()".into()),
+                Span::Plain(" and ".into()),
+                Span::Bold("never".into()),
+                Span::Plain(" ".into()),
+                Span::Italic("spam".into()),
+                Span::Plain(" 2 * 3".into()),
+            ]
+        );
+        assert_eq!(parse_inline("a ** b"), vec![Span::Plain("a ** b".into())]);
+    }
+}
