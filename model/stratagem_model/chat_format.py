@@ -25,6 +25,7 @@ Uses only the standard library.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any, Callable
 
 ASSISTANT_OPEN = "\n<assistant"
@@ -32,6 +33,15 @@ TEXT_TAIL = ">\n"
 CALL_TAIL = "_tool_call>\n"
 MAX_TOOL_DESCRIPTION = 60
 TOOLS_HEADER = "Tools you can call:"
+# System-message sections the desktop app adds (auto compact and chat memory).
+MEMORY_HEADER = "Notes for this chat:"
+SUMMARY_HEADER = "Earlier in this chat:"
+BUILTIN_TOOLS_FILE = Path(__file__).with_name("builtin_tools.json")
+
+
+def builtin_tools() -> list[dict[str, Any]]:
+    """Tools the desktop app always offers (the same list it reads from builtin_tools.json)."""
+    return json.loads(BUILTIN_TOOLS_FILE.read_text(encoding="utf-8"))
 
 
 def role_header(role: str) -> str:

@@ -37,5 +37,8 @@ stratagem-chat-data = "stratagem_model.chat_data:main"
 where = ["."]
 include = ["stratagem_model*"]
 
+[tool.setuptools.package-data]
+stratagem_model = ["builtin_tools.json"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

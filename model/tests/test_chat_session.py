@@ -40,7 +40,7 @@ def test_session_builds_data_trains_keeps_model_and_samples(tmp_path):
     assert result["kept_new_model"] is True and result["data"]["built_now"] is True
     chat = tmp_path / "checkpoints" / chat_session.CHAT_NAME
     assert (chat / "model.pt").is_file() and (chat / "chat_session.json").is_file()
-    assert len(result["samples"]) == len(chat_session.SAMPLE_QUESTIONS) + 2
+    assert len(result["samples"]) == len(chat_session.TOOL_QUESTIONS) + len(chat_session.SAMPLE_QUESTIONS) + 2
     assert all("expected" in s for s in result["samples"][-2:])
     assert result["heldout_start"] is not None and result["train_loss_end"] is not None
 

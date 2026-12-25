@@ -48,6 +48,11 @@ ALLOWED_LICENSES = {"apache-2.0"}
 OASST_TREES_PATTERN = re.compile(r"(^|/)[^/]*ready\.trees\.jsonl\.gz$")
 
 DEFAULT_CONTEXT = 512
+# Bump when the records change, so the training PC rebuilds its chat data.
+# 2: tool-use practice and tool lists added.
+DATA_FORMAT = 2
+TOOL_PRACTICE_SHARE = 0.25  # generated tool conversations, per human-written one
+TOOL_LIST_SHARE = 0.2  # human-written conversations also shown with a tool list
 MIN_ANSWER_BYTES = 120
 SYSTEM_PROMPT_SHARE = 0.25
 # Short, plain setup lines, so the model also learns to answer when the app
@@ -266,12 +271,31 @@ def prepare_chat_data(out_dir: Path, trees_path: Path, source: dict[str, Any], *
     records, counts = build_records(read_trees(trees_path), context=context, seed=seed)
     if not records:
         raise ChatDataError("no chat conversations fit the model's context")
+    from . import tool_data  # needs the package (torch-free parts only)
+
+    rng = random.Random(seed + 1)
+    shown_with_tools = 0
+    for index, record in enumerate(records):
+        if rng.random() < TOOL_LIST_SHARE:
+            changed = tool_data.with_tool_list(record, rng, context)
+            if changed is not None:
+                records[index] = changed
+                shown_with_tools += 1
+    practice = tool_data.generate(max(1, int(len(records) * TOOL_PRACTICE_SHARE)), context=context, seed=seed)
+    records += practice
+    counts["chat_shown_with_tools"] = shown_with_tools
+    counts["tool_practice"] = len(practice)
     raw = out_dir / "conversations.jsonl"
     raw.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records), encoding="utf-8")
     manifest = prepare_sft_dataset([raw], out_dir, validation_fraction=validation_fraction, seed=seed)
     sources = {"sources": [{**source, **{k: v for k, v in counts.items()}}], "context_bytes": context}
     (out_dir / "SOURCES.json").write_text(json.dumps(sources, indent=2) + "\n", encoding="utf-8")
+    tool_source = {"name": tool_data.SOURCE, "license": tool_data.LICENSE, "count": len(practice),
+                   "written_by": "templates and word lists in tool_data.py"}
+    sources["sources"].append(tool_source)
+    (out_dir / "SOURCES.json").write_text(json.dumps(sources, indent=2) + "\n", encoding="utf-8")
     summary = {
+        "format": DATA_FORMAT,
         "context_bytes": context,
         "train_records": manifest["train_records"],
         "validation_records": manifest["validation_records"],
