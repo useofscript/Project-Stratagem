@@ -19,7 +19,10 @@ def test_sft_masks_user_and_system_tokens_but_trains_assistant():
     )
     supervised = [token for token in labels if token != IGNORE_INDEX]
     assert supervised
-    assert tokenizer.decode(supervised) == "4"
+    # ">\n" after "\n<assistant" is trained too: it is how the model chooses
+    # to answer rather than call a tool (see chat_format).
+    assert tokenizer.decode(supervised) == ">\n4"
+    assert tokenizer.decode(ids[1:]).endswith("\n<assistant>\n4")
     assert len(ids) == len(labels)
 
 
@@ -81,7 +84,8 @@ def test_sft_supervises_structured_assistant_tool_calls_but_masks_tool_results()
     ]
     _, labels = encode_messages(messages, tokenizer, context_length=256)
     supervised = tokenizer.decode([token for token in labels if token != IGNORE_INDEX])
-    assert "<assistant_tool_call>" in supervised
+    assert '_tool_call>\n{"tool_calls":' in supervised
+    assert "call_1" not in supervised  # ids are left out to save context
     assert "mcp__weather__get_forecast" in supervised
     assert '"location":"Tokyo"' in supervised
     assert "The forecast is 12 degrees." in supervised
