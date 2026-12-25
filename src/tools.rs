@@ -65,6 +65,12 @@ fn spec_from_json(tool: &Value) -> Option<ToolSpec> {
     })
 }
 
+/// The line the model sees for one OpenAI-style tool.
+pub fn line_for_json(tool: &Value) -> String {
+    let function = tool.get("function").unwrap_or(tool);
+    spec_from_json(function).map(|spec| tool_line(&spec)).unwrap_or_default()
+}
+
 /// The OpenAI-style `tools` array sent with each chat request.
 pub fn offered_tools() -> Vec<Value> {
     builtin_json()

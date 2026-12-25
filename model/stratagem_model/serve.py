@@ -436,7 +436,8 @@ def make_handler(model: StratagemLM, tokenizer: Any, model_lock: threading.Lock,
                 return
             path = urlparse(self.path).path
             if path == "/health":
-                self._json(200, {"status":"ok","model":MODEL_ID,"device":str(next(model.parameters()).device)})
+                self._json(200, {"status":"ok","model":MODEL_ID,"device":str(next(model.parameters()).device),
+                                 "context_length":model.config.context_length})
             elif path == "/api/version":
                 self._json(200, {"version":"0.1.0"})
             elif path in {"/v1/models", "/api/tags"}:
