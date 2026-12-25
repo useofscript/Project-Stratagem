@@ -116,7 +116,8 @@ print(json.dumps({
         $trainArgs += @("--context", "128", "--width", "32", "--heads", "2", "--layers", "1", "--batch-size", "2", "--grad-accum", "1", "--warmup-steps", "2")
         $bytesPerStep = 128 * 2 * 1
     } else {
-        $trainArgs += @("--context", "512", "--width", "640", "--heads", "10", "--layers", "12", "--batch-size", "16", "--grad-accum", "2", "--warmup-steps", "1000")
+        # 1.5e-4 since Dec 25 2026: at 3e-4 the run diverged after ~230k steps.
+        $trainArgs += @("--context", "512", "--width", "640", "--heads", "10", "--layers", "12", "--batch-size", "16", "--grad-accum", "2", "--warmup-steps", "1000", "--learning-rate", "1.5e-4")
         $bytesPerStep = 512 * 16 * 2
     }
     if ($validationCorpus) { $trainArgs += @("--validation-data", $validationCorpus) }
@@ -143,6 +144,22 @@ print(json.dumps({
 }))
 '@
 
+    # If the last session's loss shows training had gone wrong, move the
+    # broken run aside and start again from the last good copy (see
+    # model/stratagem_model/train_guard.py). Nothing is deleted.
+    $history = Join-Path $logsDir "sessions.jsonl"
+    $snapshot = Join-Path $trainingRoot "checkpoints\vision-lm-snapshot"
+    $restoreFrom = $null
+    $guardJson = & $python -m stratagem_model.train_guard before --checkpoint $checkpoint --history $history --snapshot $snapshot
+    if ($LASTEXITCODE -ne 0 -or -not $guardJson) { throw "Could not check whether training had gone wrong." }
+    $guard = ($guardJson | Select-Object -Last 1) | ConvertFrom-Json
+    if ($guard.warning) { Write-Warning $guard.warning }
+    if ($guard.action -eq "restore") {
+        $restoreFrom = $guard.init_from
+        $archivedNote = $guard.note
+        Write-Host $guard.note
+    }
+
     $statePath = Join-Path $checkpoint "training_state.pt"
     $initialStep = 0
     if (Test-Path -LiteralPath $statePath -PathType Leaf) {
@@ -168,6 +185,8 @@ print(json.dumps({
             $archivedNote = "The training text changed, so the step count started again from 0. What it had learned was kept."
             $trainArgs += @("--init-from", $archive)
         }
+    } elseif ($restoreFrom) {
+        $trainArgs += @("--init-from", $restoreFrom)
     } else {
         Write-Host "No existing training state found; starting a new run."
     }
@@ -237,6 +256,15 @@ print(json.dumps({
         if ([double]::IsNaN($validationMetric.loss) -or [double]::IsInfinity($validationMetric.loss) -or [double]::IsNaN($validationMetric.perplexity) -or [double]::IsInfinity($validationMetric.perplexity) -or $validationMetric.loss -lt 0 -or $validationMetric.perplexity -lt 0) {
             throw "Training emitted invalid validation loss/perplexity metrics."
         }
+    }
+
+    $afterJson = & $python -m stratagem_model.train_guard after --checkpoint $checkpoint --history $history --loss "$($lastMetric.loss)"
+    if ($LASTEXITCODE -eq 0 -and $afterJson) {
+        $afterGuard = ($afterJson | Select-Object -Last 1) | ConvertFrom-Json
+        if ($afterGuard.healthy) { Write-Host "Training looks normal; kept a good copy in $checkpoint-good." }
+        else { Write-Warning "This session's loss ($($lastMetric.loss)) is far above the usual ($($afterGuard.usual_loss)). The next session will go back to the last good copy." }
+    } else {
+        Write-Warning "Could not check this session's loss against earlier sessions."
     }
 
     $artifactLogPath = if ($env:GITHUB_WORKSPACE) { Join-Path $env:GITHUB_WORKSPACE "training-session.log" } else { $trainingLog }

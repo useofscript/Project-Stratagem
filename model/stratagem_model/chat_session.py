@@ -168,6 +168,13 @@ def run_session(root: Path, *, minutes: float, steps: int, context: int, batch_s
     base = checkpoints / BASE_NAME
     if not (base / "model.pt").is_file():
         raise FileNotFoundError(f"no book-and-code model to start from at {base}")
+    from .train_guard import diverged, text_losses, usual_loss
+
+    losses = text_losses(root / "logs" / "sessions.jsonl")
+    if losses and diverged(losses[-1], usual_loss(losses[:-1])):
+        return {"status": "skipped", "steps_completed": 0,
+                "note": "The book-and-code model's last session went wrong, so chat training waits until "
+                        "the next book session has gone back to a good copy."}
     data_dir = root / "chat"
     data = ensure_chat_data(data_dir, context, trees)
     remaining = minutes - (time.monotonic() - started) / 60

@@ -16,6 +16,37 @@ from .tokenizer import BYTE_OFFSET, ByteTokenizer
 from .tokenizer_loader import load_tokenizer
 
 
+class SpikeGuard:
+    """Says when a gradient is so much larger than usual that the update
+    should be skipped. A run of growing gradient spikes is how a long
+    training run at a constant learning rate falls apart.
+
+    Tracks a slow running average of log gradient norms. The first
+    ``warmup`` steps of a session are never skipped, so the average settles.
+    """
+
+    def __init__(self, factor: float, warmup: int = 50, floor: float = 1.0) -> None:
+        self.factor, self.warmup, self.floor = factor, warmup, floor
+        self.log_average: float | None = None
+        self.seen = 0
+        self.skipped = 0
+
+    def limit(self) -> float | None:
+        if self.factor <= 0 or self.log_average is None or self.seen < self.warmup:
+            return None
+        return max(self.floor, math.exp(self.log_average) * self.factor)
+
+    def record(self, grad_norm: float) -> None:
+        limit = self.limit()
+        if limit is not None and grad_norm > limit:
+            self.skipped += 1
+        value = math.log(max(grad_norm, 1e-6))
+        if limit is not None:
+            value = min(value, math.log(limit))  # a spike moves the average only a little
+        self.log_average = value if self.log_average is None else 0.98 * self.log_average + 0.02 * value
+        self.seen += 1
+
+
 def make_batches(tokens: torch.Tensor, batch_size: int, context: int, device: torch.device,
                  offset: int = 0):
     """Yield random training windows.
@@ -235,6 +266,11 @@ def main() -> None:
         help="auto uses bf16 autocast on GPUs that support it and fp32 otherwise",
     )
     parser.add_argument("--seed", type=int, default=1337)
+    parser.add_argument(
+        "--skip-spike-factor", type=float, default=8.0,
+        help="skip an update whose gradient norm is more than this many times the recent typical norm "
+             "(guards against loss spikes that can wreck training); 0 turns it off",
+    )
     parser.add_argument("--checkpoint-every", type=int, default=100)
     parser.add_argument(
         "--max-minutes", type=float,
@@ -339,13 +375,15 @@ def main() -> None:
     model.train()
     deadline = time.monotonic() + args.max_minutes * 60 if args.max_minutes else None
     global_step = start_step
+    spikes = SpikeGuard(args.skip_spike_factor)
     for local_step in range(1, args.steps + 1):
         global_step = start_step + local_step
         lr = schedule.lr_at(global_step)
         loss_value, grad_norm = train_step(
             model, optimizer, batches, lr=lr, grad_accum=args.grad_accum,
-            device=device, precision=precision,
+            device=device, precision=precision, skip_above=spikes.limit(),
         )
+        spikes.record(grad_norm)
         out_of_time = deadline is not None and time.monotonic() >= deadline
         last = local_step == args.steps or out_of_time
         if local_step == 1 or local_step % 50 == 0 or last:
@@ -371,6 +409,8 @@ def main() -> None:
             print(f"Time limit of {args.max_minutes:g} minutes reached.")
             break
 
+    if spikes.skipped:
+        print(f"Skipped {spikes.skipped} updates with unusually large gradients.")
     print(f"Session complete. Global step: {global_step}. Checkpoint: {output.resolve()}")
 
 if __name__ == "__main__":
