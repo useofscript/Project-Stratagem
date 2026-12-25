@@ -55,3 +55,16 @@ absolute-position context window fills, it falls back to the existing
 sliding-window recomputation behavior. It still has no batching, quantization,
 speculative decoding, or tool-call execution; requests are serialized to limit
 concurrent GPU memory pressure.
+
+## Tools
+
+Send an OpenAI-style `tools` array with a chat request to let Stratagem ask
+for a tool. The server adds a short list of the tools to the system message
+(`chat_format.render_tools`) and ends the prompt with `\n<assistant`, so the
+model chooses between `>\n` (an answer) and `_tool_call>\n` plus one line of
+JSON (a tool call). A tool call comes back as `message.tool_calls`
+(`finish_reason: "tool_calls"`), or as one `tool_calls` delta when streaming;
+it is never streamed as text. A call to a tool that wasn't offered comes back
+as text and runs nothing. The server never runs tools itself: the host runs
+them, under the user's permissions, and sends the result back as a `tool`
+message. Pictures and tools can't be combined yet.

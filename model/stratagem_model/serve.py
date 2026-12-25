@@ -11,6 +11,8 @@ from .model import StratagemLM
 from .inference import forward_with_cache
 from .tokenizer_loader import load_tokenizer
 from .file_input import FileInputError, decode_data_url, image_format, read_file_bytes
+from .chat_format import (ASSISTANT_OPEN, CALL_TAIL, TEXT_TAIL, ReplyRouter, add_tools, call_body, role_header,
+                          tool_names)
 
 MODEL_ID = "stratagem-native"
 MAX_REQUEST_BYTES = 24 * 1024 * 1024
@@ -264,23 +266,36 @@ def generate_with_images(vlm: Any, tokenizer: Any, messages: list[dict[str, Any]
     return tokenizer.decode(generated), prompt_tokens, len(generated)
 
 def encode_chat_prompt(messages: list[dict[str, Any]], tokenizer: Any, *, file_chars: int | None = None,
-                       query: str = "") -> list[int]:
+                       query: str = "", tools: list[Any] | None = None) -> list[int]:
+    """The prompt in the shared chat format (see chat_format).
+
+    Without tools the prompt ends with ``\n<assistant>\n``, so the model
+    answers. With tools it ends with ``\n<assistant`` and the model chooses
+    between an answer and a tool call.
+    """
     if not isinstance(messages, list) or not messages:
         raise ValueError("messages must be a non-empty array")
+    if tools is not None and not isinstance(tools, list):
+        raise ValueError("tools must be an array")
     ids = [tokenizer.bos_id]
-    for index, message in enumerate(messages):
+    for index, message in enumerate(add_tools(messages, tools) if tools else messages):
         if not isinstance(message, dict):
             raise ValueError(f"message {index} must be an object")
         role, content = message.get("role"), message.get("content")
         if role not in {"system", "user", "assistant", "tool"}:
             raise ValueError(f"message {index} has an unsupported role")
+        if role == "assistant" and message.get("tool_calls"):
+            text = CALL_TAIL + call_body(message["tool_calls"])
+            ids.extend(tokenizer.encode(ASSISTANT_OPEN + text))
+            ids.append(tokenizer.eos_id)
+            continue
         content, _ = message_text(content, file_chars=file_chars, query=query)
         if not content.strip():
             raise ValueError(f"message {index} content must not be empty")
-        ids.extend(tokenizer.encode(f"\n<{role}>\n"))
+        ids.extend(tokenizer.encode(role_header(role)))
         ids.extend(tokenizer.encode(content))
         ids.append(tokenizer.eos_id)
-    ids.extend(tokenizer.encode("\n<assistant>\n"))
+    ids.extend(tokenizer.encode(ASSISTANT_OPEN if tools else ASSISTANT_OPEN + TEXT_TAIL))
     return ids
 
 @torch.inference_mode()
@@ -288,10 +303,7 @@ def generate_completion(model: StratagemLM, tokenizer: Any, messages: list[dict[
                         *, max_tokens: int = 128, temperature: float = 0.8, on_token=None,
                         vision: tuple[Any, Any] | None = None) -> tuple[str, int, int]:
     """``vision`` is an optional (StratagemVLM, tokenizer) pair used for messages with pictures."""
-    if not isinstance(max_tokens, int) or isinstance(max_tokens, bool) or not 1 <= max_tokens <= 512:
-        raise ValueError("max_tokens must be an integer from 1 to 512")
-    if isinstance(temperature, bool) or not isinstance(temperature, (int, float)) or not 0 <= temperature <= 2:
-        raise ValueError("temperature must be between 0 and 2")
+    _check_sampling(max_tokens, temperature)
     if messages_have_images(messages):
         if vision is None:
             raise ValueError(NO_VISION)
@@ -300,6 +312,52 @@ def generate_completion(model: StratagemLM, tokenizer: Any, messages: list[dict[
                                     temperature=temperature, on_token=on_token)
     input_ids = fit_files(lambda chars, query: encode_chat_prompt(messages, tokenizer, file_chars=chars, query=query),
                           messages, model.config.context_length)[-model.config.context_length:]
+    return _sample(model, tokenizer, input_ids, max_tokens=max_tokens, temperature=temperature, on_token=on_token)
+
+
+def _check_sampling(max_tokens: Any, temperature: Any) -> None:
+    if not isinstance(max_tokens, int) or isinstance(max_tokens, bool) or not 1 <= max_tokens <= 512:
+        raise ValueError("max_tokens must be an integer from 1 to 512")
+    if isinstance(temperature, bool) or not isinstance(temperature, (int, float)) or not 0 <= temperature <= 2:
+        raise ValueError("temperature must be between 0 and 2")
+
+
+@torch.inference_mode()
+def generate_reply(model: StratagemLM, tokenizer: Any, messages: list[dict[str, Any]], tools: list[Any],
+                   *, max_tokens: int = 128, temperature: float = 0.8, on_token=None) -> dict[str, Any]:
+    """One assistant turn when tools are offered: an answer or tool calls.
+
+    Returns ``{"content": str | None, "tool_calls": list | None, "prompt_tokens", "completion_tokens"}``.
+    Answer text is streamed through ``on_token``; a tool call is never
+    streamed. A call to a tool that wasn't offered comes back as text and
+    runs nothing.
+    """
+    _check_sampling(max_tokens, temperature)
+    if messages_have_images(messages):
+        raise ValueError("tools can't be used together with pictures yet")
+    offered = tool_names(tools)
+    input_ids = fit_files(lambda chars, query: encode_chat_prompt(messages, tokenizer, file_chars=chars, query=query,
+                                                                   tools=tools),
+                          messages, model.config.context_length)[-model.config.context_length:]
+    router = ReplyRouter(on_token)
+    _, prompt_tokens, completion_tokens = _sample(model, tokenizer, input_ids, max_tokens=max_tokens,
+                                                  temperature=temperature, on_token=router.feed)
+    kind, value = router.finish()
+    if kind == "tool_calls":
+        unknown = [call["name"] for call in value if call["name"] not in offered]
+        if not unknown:
+            return {"content": None, "tool_calls": value, "prompt_tokens": prompt_tokens,
+                    "completion_tokens": completion_tokens}
+        text = f"(Stratagem tried to use a tool that isn't available: {', '.join(unknown)})"
+        if on_token is not None:
+            on_token(text)
+        value = text
+    return {"content": value, "tool_calls": None, "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens}
+
+
+def _sample(model: StratagemLM, tokenizer: Any, input_ids: list[int], *, max_tokens: int, temperature: float,
+            on_token=None) -> tuple[str, int, int]:
     prompt_tokens = len(input_ids)
     tokens = torch.tensor([input_ids], dtype=torch.long, device=next(model.parameters()).device)
     generated: list[int] = []
@@ -423,9 +481,16 @@ def make_handler(model: StratagemLM, tokenizer: Any, model_lock: threading.Lock,
                 if payload.get("model", MODEL_ID) != MODEL_ID:
                     self._json(404, {"error":{"message":"Unknown model","type":"model_not_found"}})
                     return
+                tools = payload.get("tools")
+                if tools is not None and not isinstance(tools, list):
+                    raise ValueError("tools must be an array")
+                if tools:
+                    tool_names(tools)  # rejects malformed tool lists before any output
                 completion_id = "chatcmpl-" + uuid.uuid4().hex
                 created = int(time.time())
-                if stream:
+                if tools:
+                    self._reply_with_tools(payload, tools, stream, completion_id, created)
+                elif stream:
                     self.send_response(200)
                     self.send_header("Content-Type","text/event-stream; charset=utf-8")
                     self.send_header("Cache-Control","no-cache")
@@ -467,6 +532,49 @@ def make_handler(model: StratagemLM, tokenizer: Any, model_lock: threading.Lock,
             except Exception as exc:
                 print("[StratagemNative] inference failed: "+type(exc).__name__)
                 self._json(500, {"error":{"message":"Native inference failed","type":"server_error"}})
+        def _reply_with_tools(self, payload: dict[str, Any], tools: list[Any], stream: bool,
+                              completion_id: str, created: int) -> None:
+            def openai_calls(calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
+                return [{"index": i, "id": "call_" + uuid.uuid4().hex[:12], "type": "function",
+                         "function": {"name": c["name"], "arguments": json.dumps(c["arguments"], ensure_ascii=False)}}
+                        for i, c in enumerate(calls)]
+            options = {"max_tokens": payload.get("max_tokens", 128), "temperature": payload.get("temperature", 0.8)}
+            if not stream:
+                with model_lock:
+                    reply = generate_reply(model, tokenizer, payload.get("messages"), tools, **options)
+                message: dict[str, Any] = {"role": "assistant", "content": reply["content"]}
+                if reply["tool_calls"]:
+                    message["tool_calls"] = openai_calls(reply["tool_calls"])
+                self._json(200, {
+                    "id": completion_id, "object": "chat.completion", "created": created, "model": MODEL_ID,
+                    "choices": [{"index": 0, "message": message,
+                                 "finish_reason": "tool_calls" if reply["tool_calls"] else "stop"}],
+                    "usage": {"prompt_tokens": reply["prompt_tokens"], "completion_tokens": reply["completion_tokens"],
+                              "total_tokens": reply["prompt_tokens"] + reply["completion_tokens"]}})
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "close")
+            self.close_connection = True
+            self.end_headers()
+            def send(delta: dict[str, Any], finish: str | None = None) -> None:
+                chunk = {"id": completion_id, "object": "chat.completion.chunk", "created": created, "model": MODEL_ID,
+                         "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+                self.wfile.write(("data: " + json.dumps(chunk, ensure_ascii=False) + "\n\n").encode("utf-8"))
+                self.wfile.flush()
+            send({"role": "assistant"})
+            try:
+                with model_lock:
+                    reply = generate_reply(model, tokenizer, payload.get("messages"), tools,
+                                           on_token=lambda text: send({"content": text}), **options)
+                if reply["tool_calls"]:
+                    send({"tool_calls": openai_calls(reply["tool_calls"])})
+                send({}, "tool_calls" if reply["tool_calls"] else "stop")
+                self.wfile.write(b"data: [DONE]\n\n")
+                self.wfile.flush()
+            except Exception as exc:
+                print("[StratagemNative] streaming inference failed: " + type(exc).__name__)
     return Handler
 
 def main() -> None:

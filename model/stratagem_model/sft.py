@@ -8,6 +8,7 @@ from typing import Any
 import torch
 from torch.utils.data import Dataset
 
+from .chat_format import ASSISTANT_OPEN, CALL_TAIL, TEXT_TAIL, call_body, role_header
 from .tokenizer import ByteTokenizer
 
 IGNORE_INDEX = -100
@@ -21,9 +22,9 @@ def _validate_tool_calls(value: Any, message_index: int) -> list[dict[str, Any]]
     for call_index, call in enumerate(value):
         if not isinstance(call, dict):
             raise ValueError(f"message {message_index} tool call {call_index} must be an object")
-        call_id, name, arguments = call.get("id"), call.get("name"), call.get("arguments")
+        call_id, name, arguments = call.get("id", "call"), call.get("name"), call.get("arguments")
         if not isinstance(call_id, str) or not call_id.strip():
-            raise ValueError(f"message {message_index} tool call {call_index} needs a non-empty id")
+            raise ValueError(f"message {message_index} tool call {call_index} id must be non-empty text")
         if not isinstance(name, str) or not name.strip():
             raise ValueError(f"message {message_index} tool call {call_index} needs a non-empty name")
         if not isinstance(arguments, dict):
@@ -54,36 +55,37 @@ def encode_messages(
         if role not in _ALLOWED_ROLES:
             raise ValueError(f"message {index} has unsupported role: {role!r}")
 
-        if role == "assistant" and "tool_calls" in message:
-            calls = _validate_tool_calls(message["tool_calls"], index)
-            if content is not None and (not isinstance(content, str) or not content.strip()):
-                raise ValueError(f"message {index} content must be non-empty text when provided")
-            prefix = tokenizer.encode("\n<assistant_tool_call>\n")
-            body = tokenizer.encode(json.dumps(
-                {"tool_calls": calls}, ensure_ascii=False, sort_keys=True, separators=(",", ":")
-            ))
-            token_ids.extend(prefix)
-            supervised.extend([True] * len(prefix))
+        if role == "assistant":
+            # "\n<assistant" is given; what follows (">\n" for an answer or
+            # "_tool_call>\n" for a tool call) is trained on, so the model
+            # learns to choose. See chat_format.
+            opening = tokenizer.encode(ASSISTANT_OPEN)
+            token_ids.extend(opening)
+            supervised.extend([False] * len(opening))
+            if "tool_calls" in message:
+                calls = _validate_tool_calls(message["tool_calls"], index)
+                if content is not None and (not isinstance(content, str) or not content.strip()):
+                    raise ValueError(f"message {index} content must be non-empty text when provided")
+                text = CALL_TAIL + call_body(calls) + (content if isinstance(content, str) else "")
+            else:
+                if not isinstance(content, str) or not content.strip():
+                    raise ValueError(f"message {index} content must be a non-empty string")
+                text = TEXT_TAIL + content
+            body = tokenizer.encode(text)
             token_ids.extend(body)
             supervised.extend([True] * len(body))
-            if isinstance(content, str):
-                content_ids = tokenizer.encode(content)
-                token_ids.extend(content_ids)
-                supervised.extend([True] * len(content_ids))
             assistant_turns += 1
         else:
             if not isinstance(content, str) or not content.strip():
                 raise ValueError(f"message {index} content must be a non-empty string")
             if "tool_calls" in message:
                 raise ValueError(f"message {index} tool_calls are only valid on assistant messages")
-            prefix = tokenizer.encode(f"\n<{role}>\n")
+            prefix = tokenizer.encode(role_header(role))
             body = tokenizer.encode(content)
             token_ids.extend(prefix)
             supervised.extend([False] * len(prefix))
             token_ids.extend(body)
-            supervised.extend([role == "assistant"] * len(body))
-            if role == "assistant":
-                assistant_turns += 1
+            supervised.extend([False] * len(body))
 
         token_ids.append(tokenizer.eos_id)
         supervised.append(role == "assistant")
