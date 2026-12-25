@@ -213,3 +213,42 @@ def test_frozen_text_checkpoint_mode(tmp_path):
     torch.save({"model": StratagemLM(config).state_dict(), "extra": 1}, lm_dir / "model.pt")
     with pytest.raises(ValueError, match="text model changed"):
         load_vlm(out, torch.device("cpu"))
+
+
+def test_loops_are_cut_off():
+    from stratagem_model.vision import trim_repeat
+
+    phrase = list(b"a beard with a black beard... ")
+    looped = list(b"A person in a coat with ") + phrase * 3
+    trimmed, found = trim_repeat(looped)
+    assert found and len(trimmed) == len(looped) - 40
+    plain = list(b"a small red triangle at the top left and a large red triangle at the top.")
+    assert trim_repeat(plain) == (plain, False)
+
+
+def test_resume_loads_state_on_the_cpu(tmp_path, monkeypatch):
+    # Loading the random-number state onto the GPU broke resuming on the PC.
+    out = tmp_path / "v"
+    args = ["--tiny-lm", "--data", "synthetic", "--synthetic-count", "16", "--image-size", "32", "--patch-size", "8",
+            "--vision-width", "16", "--vision-heads", "2", "--vision-layers", "1", "--batch-size", "4",
+            "--warmup-steps", "0", "--checkpoint-every", "0", "--eval-samples", "1", "--device", "cpu",
+            "--out", str(out), "--steps", "1"]
+    vision_train.run(vision_train.build_parser().parse_args(args))
+    seen = []
+    real_load = torch.load
+
+    def spy(path, *a, **kw):
+        seen.append(str(kw.get("map_location")))
+        return real_load(path, *a, **kw)
+
+    monkeypatch.setattr(vision_train.torch, "load", spy)
+    assert vision_train.run(vision_train.build_parser().parse_args(args + ["--resume"]))["step"] == 2
+    assert seen[0] == "cpu"
+
+
+def test_printing_odd_characters_never_ends_a_session(monkeypatch):
+    stream = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+    monkeypatch.setattr("sys.stdout", stream)
+    vision_train.safe_console()
+    print("caption with \ufffd and \u2603")
+    stream.flush()

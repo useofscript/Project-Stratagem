@@ -17,6 +17,7 @@ MAX_REQUEST_BYTES = 24 * 1024 * 1024
 MAX_FILES_PER_REQUEST = 16
 
 MAX_IMAGES_PER_REQUEST = 6
+REPEAT_WINDOW = 40
 NO_VISION = "this Stratagem checkpoint can't see images yet"
 
 def _data_url(part: dict, index: int) -> str:
@@ -201,7 +202,7 @@ def _token_bytes(tokenizer: Any, token_id: int) -> bytes:
 def generate_with_images(vlm: Any, tokenizer: Any, messages: list[dict[str, Any]], *, max_tokens: int = 128,
                          temperature: float = 0.8, on_token=None) -> tuple[str, int, int]:
     """Answer a conversation that contains pictures, using a trained vision checkpoint."""
-    from .vision import pixels_from_uint8
+    from .vision import pixels_from_uint8, trim_repeat
     from .vision_data import load_image
 
     context = vlm.language_model.config.context_length
@@ -223,6 +224,14 @@ def generate_with_images(vlm: Any, tokenizer: Any, messages: list[dict[str, Any]
     prompt_tokens = len(ids)
     generated: list[int] = []
     utf8_decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    streamed = 0
+
+    def emit(token_id: int) -> None:
+        if on_token is not None:
+            delta = utf8_decoder.decode(_token_bytes(tokenizer, token_id), final=False)
+            if delta:
+                on_token(delta)
+
     vlm.eval()
     try:
         for _ in range(max_tokens):
@@ -236,13 +245,18 @@ def generate_with_images(vlm: Any, tokenizer: Any, messages: list[dict[str, Any]
             if token_id == tokenizer.eos_id:
                 break
             generated.append(token_id)
-            if on_token is not None:
-                delta = utf8_decoder.decode(_token_bytes(tokenizer, token_id), final=False)
-                if delta:
-                    on_token(delta)
+            generated, looped = trim_repeat(generated, REPEAT_WINDOW)
+            if looped:
+                break
+            # Stream with a short delay so a loop that gets cut is never shown.
+            while streamed < len(generated) - REPEAT_WINDOW:
+                emit(generated[streamed])
+                streamed += 1
             tokens = torch.cat((tokens, next_id), dim=1)
             image_mask = torch.cat((image_mask, torch.zeros_like(next_id, dtype=torch.bool)), dim=1)
     finally:
+        for token_id in generated[streamed:]:
+            emit(token_id)
         if on_token is not None:
             tail = utf8_decoder.decode(b"", final=True)
             if tail:

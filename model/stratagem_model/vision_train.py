@@ -19,6 +19,7 @@ import json
 import math
 import os
 import random
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -123,7 +124,10 @@ def save_checkpoint(out: Path, vlm: StratagemVLM, optimizer, step: int, meta: di
 
 
 def load_checkpoint(out: Path, vlm: StratagemVLM, optimizer, meta: dict, device: torch.device) -> int:
-    state = torch.load(out / STATE_FILE, map_location=device, weights_only=True)
+    # Load on the CPU: the random-number states must stay CPU byte tensors
+    # (loading them onto the GPU made resuming fail), and load_state_dict
+    # moves weights and optimizer state to the model's device anyway.
+    state = torch.load(out / STATE_FILE, map_location="cpu", weights_only=True)
     saved = state.get("meta", {})
     for key in ("lm_sha256", "data", "vision_config", "train_lm"):
         if saved.get(key) != meta.get(key):
@@ -133,9 +137,10 @@ def load_checkpoint(out: Path, vlm: StratagemVLM, optimizer, meta: dict, device:
     if "language_model" in state:
         vlm.language_model.load_state_dict(state["language_model"])
     optimizer.load_state_dict(state["optimizer"])
-    torch.set_rng_state(state["cpu_rng"])
-    if torch.cuda.is_available() and state.get("cuda_rng"):
-        torch.cuda.set_rng_state_all(state["cuda_rng"])
+    torch.set_rng_state(state["cpu_rng"].cpu())
+    cuda_states = state.get("cuda_rng") or []
+    if torch.cuda.is_available() and len(cuda_states) == torch.cuda.device_count():
+        torch.cuda.set_rng_state_all([s.cpu() for s in cuda_states])
     return int(state["step"])
 
 
@@ -265,7 +270,19 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def safe_console() -> None:
+    """Never crash on printing: a Windows console can't show every character a
+    half-trained model writes, and that error used to end a finished session."""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(errors="replace")
+            except (ValueError, OSError):
+                pass
+
+
 def main(argv: list[str] | None = None) -> None:
+    safe_console()
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.steps < 1 or args.batch_size < 1:

@@ -138,6 +138,20 @@ def pixels_from_uint8(images: torch.Tensor) -> torch.Tensor:
     return images.float().div_(127.5).sub_(1.0)
 
 
+def trim_repeat(ids: list[int], window: int = 40) -> tuple[list[int], bool]:
+    """If the last ``window`` tokens already appeared earlier, cut them off.
+
+    Small models often loop ("a beard with a black beard... a beard with a
+    black beard..."). Returns (ids, whether a repeat was found).
+    """
+    if window < 1 or len(ids) < 2 * window:
+        return ids, False
+    text = "".join(map(chr, ids))
+    if text.find(text[-window:], 0, len(text) - 1) >= 0:
+        return ids[:-window], True
+    return ids, False
+
+
 class StratagemVLM(nn.Module):
     """A StratagemLM that can also read images.
 
@@ -241,6 +255,9 @@ class StratagemVLM(nn.Module):
                 if eos_id is not None and token == eos_id:
                     break
                 generated.append(token)
+                generated, looped = trim_repeat(generated)
+                if looped:
+                    break
                 ids = torch.cat((ids, next_id), dim=1)
                 mask = torch.cat((mask, torch.zeros_like(next_id, dtype=torch.bool)), dim=1)
             return generated
