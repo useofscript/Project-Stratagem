@@ -55,10 +55,16 @@ pub(crate) struct ChatState {
     pub stream: Option<ActiveStream>,
     pub notice: String,
     pub server_online: Arc<AtomicBool>,
+    /// The model's context in tokens, as the server reports it.
+    pub context_length: Arc<std::sync::atomic::AtomicUsize>,
+    /// Where auto compact started the last request, per chat.
+    pub compacted_from: std::collections::HashMap<String, usize>,
     pub probe_in_flight: Arc<AtomicBool>,
     pub last_probe: Instant,
     pub confirm_delete: Option<String>,
     pub tool_run: Option<ToolRun>,
+    pub show_notes: bool,
+    pub note_draft: String,
     /// Tool steps since the user's last message.
     pub tool_rounds: u32,
     /// Debug builds only: text sent once at start, for automated screenshots.
@@ -78,10 +84,14 @@ impl ChatState {
             stream: None,
             notice: String::new(),
             server_online: Arc::new(AtomicBool::new(false)),
+            context_length: Arc::new(std::sync::atomic::AtomicUsize::new(crate::chat::DEFAULT_CONTEXT)),
+            compacted_from: std::collections::HashMap::new(),
             probe_in_flight: Arc::new(AtomicBool::new(false)),
             last_probe: Instant::now() - Duration::from_secs(10),
             confirm_delete: None,
             tool_run: None,
+            show_notes: false,
+            note_draft: String::new(),
             tool_rounds: 0,
             demo_send: if cfg!(debug_assertions) { std::env::var("STRATAGEM_DEMO_SEND").ok() } else { None },
         }
@@ -151,13 +161,22 @@ impl StratagemApp {
         let url = format!("{}/health", self.chat_server_base());
         let online = Arc::clone(&self.chat.server_online);
         let in_flight = Arc::clone(&self.chat.probe_in_flight);
+        let context = Arc::clone(&self.chat.context_length);
         thread::spawn(move || {
-            let ready = reqwest::blocking::Client::builder()
+            let response = reqwest::blocking::Client::builder()
                 .timeout(Duration::from_millis(1500))
                 .build()
                 .ok()
                 .and_then(|client| client.get(url).send().ok())
-                .is_some_and(|response| response.status().is_success());
+                .filter(|response| response.status().is_success());
+            let ready = response.is_some();
+            if let Some(length) = response
+                .and_then(|response| response.json::<serde_json::Value>().ok())
+                .and_then(|health| health.get("context_length").and_then(serde_json::Value::as_u64))
+                .filter(|length| (64..=1_000_000).contains(length))
+            {
+                context.store(length as usize, Ordering::Release);
+            }
             online.store(ready, Ordering::Release);
             in_flight.store(false, Ordering::Release);
         });
@@ -253,8 +272,17 @@ impl StratagemApp {
             system_prompt: self.settings.chat_system_prompt.clone(),
             memory: chat.memory.clone(),
             tools: if offer_tools { tools::offered_tools() } else { Vec::new() },
+            summary: Vec::new(),
         };
-        let body = request_body(&chat.messages, &options);
+        let context = self.chat.context_length.load(Ordering::Acquire);
+        let (start, summary) = crate::chat::compact(&chat.messages, &options, context);
+        let options = GenerationOptions { summary, ..options };
+        let body = request_body(&chat.messages[start..], &options);
+        if start > 0 {
+            self.chat.compacted_from.insert(chat_id.to_owned(), start);
+        } else {
+            self.chat.compacted_from.remove(chat_id);
+        }
         chat.messages.push(ChatMessage::assistant(""));
         let cancel = Arc::new(AtomicBool::new(false));
         let wake_ctx = ctx.clone();
@@ -631,6 +659,13 @@ impl StratagemApp {
                     let title = current.map(|index| self.chat.chats[index].title.clone()).unwrap_or_else(|| "New chat".to_owned());
                     ui.label(RichText::new(title).size(17.0).strong().color(TEXT));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if let Some(index) = current {
+                            let count = self.chat.chats[index].memory.len();
+                            let label = if count == 0 { "Notes".to_owned() } else { format!("Notes ({count})") };
+                            if ui.button(label).on_hover_text("What Stratagem remembers in this chat").clicked() {
+                                self.chat.show_notes = !self.chat.show_notes;
+                            }
+                        }
                         if online {
                             ui.label(RichText::new("Stratagem · running on this PC").size(12.0).color(GREEN));
                         } else {
@@ -653,6 +688,12 @@ impl StratagemApp {
             .show_separator_line(false)
             .show(ui, |ui| self.composer(ui));
 
+        if let Some(index) = current.filter(|_| self.chat.show_notes) {
+            egui::Panel::top("chat-notes")
+                .frame(egui::Frame::NONE.fill(CARD).inner_margin(egui::Margin::symmetric(22, 10)))
+                .show(ui, |ui| self.notes_panel(ui, index));
+        }
+
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(BG).inner_margin(egui::Margin::symmetric(22, 10)))
             .show(ui, |ui| {
@@ -671,7 +712,15 @@ impl StratagemApp {
                         let pad = ((full - width) / 2.0).max(0.0);
                         let messages = &self.chat.chats[index].messages;
                         let count = messages.len();
+                        let compacted = self.chat.compacted_from.get(&self.chat.chats[index].id).copied();
                         for (position, message) in messages.iter().enumerate() {
+                            if compacted == Some(position) {
+                                ui.horizontal(|ui| {
+                                    ui.add_space(pad);
+                                    ui.label(RichText::new("Auto compact: Stratagem now sees a short summary of the messages above, plus its notes for this chat.").size(11.0).italics().color(MUTED));
+                                });
+                                ui.add_space(10.0);
+                            }
                             ui.horizontal(|ui| {
                                 ui.add_space(pad);
                                 ui.vertical(|ui| {
@@ -689,6 +738,48 @@ impl StratagemApp {
                     ui.ctx().copy_text(text);
                 }
             });
+    }
+
+    /// The chat's notes: what Stratagem saved with `remember`, or the user added.
+    fn notes_panel(&mut self, ui: &mut egui::Ui, index: usize) {
+        ui.label(RichText::new("Notes for this chat").strong().color(TEXT));
+        ui.label(RichText::new("Stratagem reads these with every message, so it keeps them even after older messages are summarized. It can add notes itself when you ask it to remember something.").size(11.0).color(MUTED));
+        let mut remove = None;
+        for (position, note) in self.chat.chats[index].memory.iter().enumerate() {
+            ui.horizontal(|ui| {
+                if ui.small_button("x").on_hover_text("Forget this note").clicked() {
+                    remove = Some(position);
+                }
+                ui.label(RichText::new(note).size(13.0).color(TEXT));
+            });
+        }
+        let mut add = false;
+        ui.horizontal(|ui| {
+            let response = ui.add(egui::TextEdit::singleline(&mut self.chat.note_draft).hint_text("Add a note, like: My game is called Ball Bearing Bash").desired_width(420.0));
+            add = ui.button("Add").clicked() || (response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)));
+        });
+        let id = self.chat.chats[index].id.clone();
+        let mut changed = false;
+        if let Some(position) = remove {
+            self.chat.chats[index].memory.remove(position);
+            changed = true;
+        }
+        if add {
+            if let Some(note) = tools::clean_note(&self.chat.note_draft) {
+                let memory = &mut self.chat.chats[index].memory;
+                if !memory.contains(&note) {
+                    memory.push(note);
+                    while memory.len() > tools::MAX_NOTES {
+                        memory.remove(0);
+                    }
+                }
+                changed = true;
+            }
+            self.chat.note_draft.clear();
+        }
+        if changed {
+            self.save_chat(&id);
+        }
     }
 
     fn welcome(ui: &mut egui::Ui, online: bool) {

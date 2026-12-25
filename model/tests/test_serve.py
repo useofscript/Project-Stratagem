@@ -46,7 +46,8 @@ def test_http_server_health_models_auth_and_completion():
             request = urllib.request.Request(base+path,headers={"Authorization":"Bearer test-secret"})
             with urllib.request.urlopen(request) as response:
                 return json.load(response)
-        assert get("/health")["status"] == "ok"
+        health = get("/health")
+        assert health["status"] == "ok" and health["context_length"] == 64
         assert get("/v1/models")["data"][0]["id"] == "stratagem-native"
         assert get("/api/version")["version"] == "0.1.0"
         assert get("/api/tags")["models"][0]["name"] == "stratagem-native"
