@@ -65,7 +65,9 @@ app always offers (`builtin_tools.json`: `find_tools`, `remember`,
 `calculator`, `get_time`) and a few made-up tools of the kind an MCP server
 offers (weather, read a file, list a folder, search notes, convert units):
 
-- call a listed tool with the right argument and answer from its result;
+- call a listed tool with the right argument and answer from its result
+  (the desktop app lists only `find_tools` and `remember` up front, so even
+  sums and the time are usually found with `find_tools` first);
 - when the needed tool isn't listed, search with `find_tools` and then call
   what it found, so a long tool list never has to fit in the context
   ("loading" a tool);

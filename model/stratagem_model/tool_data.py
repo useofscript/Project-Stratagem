@@ -184,6 +184,20 @@ def found_tool(rng: random.Random) -> tuple[list[dict], list[dict]]:
     return messages, [TOOLS["find_tools"]] + ([TOOLS["remember"]] if rng.random() < 0.3 else [])
 
 
+def found_builtin(rng: random.Random) -> tuple[list[dict], list[dict]]:
+    """The desktop app offers only find_tools and remember up front; sums and
+    the time are found the same way as any other tool."""
+    if rng.random() < 0.6:
+        messages, _ = calculator(rng)
+        name, query = "calculator", rng.choice(("calculator", "maths", "sum"))
+    else:
+        messages, _ = clock(rng)
+        name, query = "get_time", rng.choice(("time", "date", "clock"))
+    found = _call("find_tools", query=query)
+    listing = _tool(tool_line(TOOLS[name]))
+    return [messages[0], found, listing, *messages[1:]], [TOOLS["find_tools"], TOOLS["remember"]]
+
+
 def nothing_found(rng: random.Random) -> tuple[list[dict], list[dict]]:
     """find_tools finds nothing useful: say so instead of guessing."""
     task, query = rng.choice((("Order me a pizza.", "order food"), ("Book a taxi to the station.", "book taxi"),
@@ -240,7 +254,7 @@ def chained_sum(rng: random.Random) -> tuple[list[dict], list[dict]]:
 
 
 MAKERS: tuple[tuple[Callable[[random.Random], tuple[list[dict], list[dict]]], int], ...] = (
-    (calculator, 3), (clock, 2), (listed_tool, 4), (found_tool, 6), (nothing_found, 1),
+    (calculator, 2), (clock, 1), (found_builtin, 3), (listed_tool, 3), (found_tool, 6), (nothing_found, 1),
     (tool_error, 1), (save_memory, 2), (use_memory, 2), (chained_sum, 1),
 )
 
