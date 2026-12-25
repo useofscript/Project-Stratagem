@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import os
+import time
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -215,7 +216,13 @@ def main() -> None:
     )
     parser.add_argument("--context", type=int, default=256)
     parser.add_argument("--seed", type=int, default=1337)
+    parser.add_argument(
+        "--max-minutes", type=float,
+        help="stop after this many minutes of training, then validate and save as at the last step",
+    )
     args = parser.parse_args()
+    if args.max_minutes is not None and args.max_minutes <= 0:
+        parser.error("--max-minutes must be positive")
     if args.checkpoint_every < 1:
         parser.error("--checkpoint-every must be positive")
     if args.early_stop_patience is not None and not args.validation_data:
@@ -323,6 +330,7 @@ def main() -> None:
     if stopper.should_stop:
         print(f"This fine-tune already stopped early at step {start_step}; nothing left to train")
     else:
+        deadline = time.monotonic() + args.max_minutes * 60 if args.max_minutes else None
         for step in range(start_step + 1, args.steps + 1):
             lr = schedule.lr_at(step)
             loss_value, grad_norm = train_step(
@@ -334,10 +342,14 @@ def main() -> None:
                     f"step {step}/{args.steps} | assistant-token loss {loss_value:.4f} "
                     f"| lr {lr:.2e} | grad-norm {grad_norm:.3f}"
                 )
-            if step % args.eval_every == 0 or step == args.steps:
+            out_of_time = deadline is not None and time.monotonic() >= deadline
+            if step % args.eval_every == 0 or step == args.steps or out_of_time:
                 report_validation(step)
-            if step % args.checkpoint_every == 0 or step == args.steps or stopper.should_stop:
+            if step % args.checkpoint_every == 0 or step == args.steps or stopper.should_stop or out_of_time:
                 save_sft_state(output, step, model, optimizer, stopper, history, fingerprint)
+            if out_of_time:
+                print(f"Time limit of {args.max_minutes:g} minutes reached at step {step}.")
+                break
             if stopper.should_stop:
                 print(
                     f"Stopping early at step {step}: no validation improvement in "

@@ -5,6 +5,7 @@ on:
     paths:
       - "model/**"
       - "scripts/train-session.ps1"
+      - "scripts/chat-session.ps1"
       - "scripts/session-report.ps1"
       - ".github/workflows/stratagem-model-smoke.yml"
   push:
@@ -12,6 +13,7 @@ on:
     paths:
       - "model/**"
       - "scripts/train-session.ps1"
+      - "scripts/chat-session.ps1"
       - "scripts/session-report.ps1"
       - ".github/workflows/stratagem-model-smoke.yml"
 
@@ -25,21 +27,23 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-      - name: Parse training wrapper with Windows PowerShell
+      - name: Parse training wrappers with Windows PowerShell
         shell: powershell
         run: |
-          $tokens = $null
-          $parseErrors = $null
-          [System.Management.Automation.Language.Parser]::ParseFile(
-            (Join-Path $env:GITHUB_WORKSPACE "scripts/train-session.ps1"),
-            [ref]$tokens,
-            [ref]$parseErrors
-          ) | Out-Null
-          if ($parseErrors.Count -gt 0) {
-            $parseErrors | Format-List * | Out-String | Write-Error
-            exit 1
+          foreach ($script in @("train-session.ps1", "chat-session.ps1")) {
+            $tokens = $null
+            $parseErrors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile(
+              (Join-Path $env:GITHUB_WORKSPACE "scripts/$script"),
+              [ref]$tokens,
+              [ref]$parseErrors
+            ) | Out-Null
+            if ($parseErrors.Count -gt 0) {
+              $parseErrors | Format-List * | Out-String | Write-Error
+              exit 1
+            }
+            Write-Host "$script parses successfully in Windows PowerShell."
           }
-          Write-Host "Training wrapper parses successfully in Windows PowerShell."
 
   powershell-wrapper-run:
     # Runs scripts/train-session.ps1 for real on Windows PowerShell 5.1, with
@@ -83,6 +87,26 @@ jobs:
           $page = Get-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Raw
           if ($page -notmatch "Stratagem text session: worked" -or $page -notmatch "Last 2 sessions" -or $page -notmatch "What it writes now") { throw "The session report is missing from the run's page." }
           Write-Host "Session report written for both sessions."
+      - name: Chat session
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"
+        run: |
+          # A small local stand-in for the OASST trees file, so the check needs no download.
+          $trees = Join-Path $env:RUNNER_TEMP "trees.jsonl"
+          $lines = foreach ($i in 1..60) {
+            $tree = [ordered]@{ message_tree_id = "t$i"; prompt = [ordered]@{ role = "prompter"; text = "Say $i."; lang = "en"; replies = @(
+              [ordered]@{ role = "assistant"; text = "I say $i. Done."; lang = "en"; rank = 0; replies = @() }) } }
+            $tree | ConvertTo-Json -Depth 6 -Compress
+          }
+          [IO.File]::WriteAllLines($trees, [string[]]$lines)
+          $env:STRATAGEM_CHAT_TREES = $trees
+          $env:STRATAGEM_CHAT_MINUTES = "8"
+          ./scripts/chat-session.ps1
+          $summary = Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE "training-session-summary.json") -Raw | ConvertFrom-Json
+          if ($summary.status -ne "success" -or $summary.kind -ne "chat" -or [int]$summary.steps_completed -lt 1) { throw "The chat session did not train." }
+          if (-not (Test-Path -LiteralPath (Join-Path $env:STRATAGEM_TRAINING_DIR "checkpoints\stratagem-chat\model.pt"))) { throw "No chat model was kept." }
+          $page = Get-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Raw
+          if ($page -notmatch "Stratagem chat session: worked" -or $page -notmatch "Its answers now") { throw "The chat session report is missing from the run's page." }
+          Write-Host "Chat session trained, kept a chat model and wrote its report."
   cpu-training-smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 15

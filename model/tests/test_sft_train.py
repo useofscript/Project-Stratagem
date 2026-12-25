@@ -215,3 +215,35 @@ def test_resume_refuses_changed_data_and_accidental_overwrite(tmp_path, monkeypa
     with pytest.raises(SystemExit):
         _run(monkeypatch, *_resume_args(base, train, tmp_path / "empty", 2, "--resume"))
     assert "no fine-tuning state" in capsys.readouterr().err
+
+
+def test_cli_stops_at_time_limit_and_still_validates_and_saves(tmp_path, monkeypatch, capsys):
+    base = tmp_path / "base"
+    _base_checkpoint(base)
+    train = tmp_path / "train.jsonl"
+    validation = tmp_path / "validation.jsonl"
+    _write_jsonl(train, [("Name a colour.", "Blue."), ("Say hi.", "Hi!")])
+    _write_jsonl(validation, [("Name a fruit.", "Apple.")])
+    clock = iter([0.0] + [1000.0] * 100)
+    monkeypatch.setattr("stratagem_model.sft_train.time.monotonic", lambda: next(clock))
+    out = tmp_path / "sft"
+    _run(
+        monkeypatch, "--checkpoint", base, "--data", train, "--validation-data", validation,
+        "--out", out, "--steps", 50, "--batch-size", 1, "--context", 32, "--eval-every", 25,
+        "--precision", "fp32", "--max-minutes", 1,
+    )
+    printed = capsys.readouterr().out
+    assert "Time limit of 1 minutes reached at step 1." in printed
+    assert "validation | step 1 |" in printed
+    report = json.loads((out / "sft_report.json").read_text(encoding="utf-8"))
+    assert report["last_step"] == 1
+    assert (out / "last" / "model.pt").is_file()
+
+
+def test_cli_rejects_non_positive_time_limit(tmp_path, monkeypatch):
+    base = tmp_path / "base"
+    _base_checkpoint(base)
+    train = tmp_path / "train.jsonl"
+    _write_jsonl(train, [("Say hi.", "Hi!")])
+    with pytest.raises(SystemExit):
+        _run(monkeypatch, "--checkpoint", base, "--data", train, "--out", tmp_path / "o", "--max-minutes", 0)

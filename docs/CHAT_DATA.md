@@ -79,3 +79,30 @@ At sea level, 100 degrees Celsius.<end>
 
 Only the assistant's text (and its end token) is trained on. When the model
 writes the end token, the server stops, so answers end on their own.
+
+## Chat training sessions
+
+Chat sessions run on the training PC in the same chain as book-and-code
+sessions (**Actions > Stratagem local training sessions**):
+
+- Every 4th session (by run number) is a chat session; the other three
+  continue book-and-code training. Picture sessions still run after every
+  3 sessions of that workflow, chat ones included. Over a full cycle that is
+  roughly 56% book-and-code, 19% chat and 25% pictures.
+- A chat session takes a fresh copy of the newest book-and-code model
+  (`checkpoints\stratagem-60m`, which it never changes) and fine-tunes it on
+  `train.jsonl` for up to about 15 minutes: 2,000 steps of 32 conversations,
+  learning rate 1e-4 with warm-up and cosine decay. It checks the held-out
+  questions every 250 steps and stops early if they stop improving.
+- The result goes to `checkpoints\stratagem-chat` only if it answers the
+  held-out questions better than the chat model already there. The one
+  before it is kept in `checkpoints\stratagem-chat-previous`.
+- The session report on the run's page shows the held-out score and sample
+  answers: four fixed questions and two held-out ones next to the answer a
+  person wrote.
+- To run one now: **Run workflow** with kind `chat`. To skip chat sessions,
+  set the repository variable `STRATAGEM_CHAT_TRAINING` to `false`.
+
+Because each chat session starts from the newest book-and-code model, the
+chat model also picks up what the book sessions taught since the last one.
+The desktop app should point at `checkpoints\stratagem-chat` to chat.

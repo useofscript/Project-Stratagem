@@ -112,8 +112,9 @@ print(json.dumps({
     )
     if ($env:STRATAGEM_TINY_MODEL -eq "1") {
         # Only for the CI check of this script on a CPU-only Windows machine.
-        $trainArgs += @("--context", "32", "--width", "32", "--heads", "2", "--layers", "1", "--batch-size", "2", "--grad-accum", "1", "--warmup-steps", "2")
-        $bytesPerStep = 32 * 2 * 1
+        # Context 128 so the chat session check can fine-tune this tiny model on short chats.
+        $trainArgs += @("--context", "128", "--width", "32", "--heads", "2", "--layers", "1", "--batch-size", "2", "--grad-accum", "1", "--warmup-steps", "2")
+        $bytesPerStep = 128 * 2 * 1
     } else {
         $trainArgs += @("--context", "512", "--width", "640", "--heads", "10", "--layers", "12", "--batch-size", "16", "--grad-accum", "2", "--warmup-steps", "1000")
         $bytesPerStep = 512 * 16 * 2

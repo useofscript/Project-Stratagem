@@ -23,7 +23,8 @@ from typing import Callable
 
 HISTORY_ROWS = 20
 SAMPLE_PROMPTS = ("Once upon a time", "local function ")
-KIND_NAMES = {"text": "Text", "pictures": "Pictures", "picture-download": "Picture download"}
+KIND_NAMES = {"text": "Text", "pictures": "Pictures", "picture-download": "Picture download", "chat": "Chat",
+              "chat-data": "Chat data"}
 STATUS_NAMES = {"success": "worked", "trained": "worked", "downloading": "downloaded pictures", "failed": "failed"}
 
 
@@ -100,7 +101,7 @@ def read_history(path: Path) -> list[dict]:
 def record(path: Path, entry: dict) -> None:
     """Append one session (without its long samples) to the history file."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    short = {key: value for key, value in entry.items() if key not in ("samples", "examples")}
+    short = {key: value for key, value in entry.items() if key not in ("samples", "examples", "chat_samples")}
     with path.open("a", encoding="utf-8", newline="\n") as stream:
         stream.write(json.dumps(short, ensure_ascii=False) + "\n")
 
@@ -114,6 +115,8 @@ def render(entry: dict, history: list[dict], rows: int = HISTORY_ROWS) -> str:
                   "The full log is in the run's artifacts.", ""]
     elif entry.get("kind") == "picture-download":
         lines += [f"This session downloaded pictures instead of training. {entry.get('note') or ''}".rstrip(), ""]
+    elif entry.get("kind") == "chat-data":
+        lines += [f"This session built the chat training data instead of training. {entry.get('note') or ''}".rstrip(), ""]
     else:
         unit = entry.get("seen_unit") or "bytes of text"
         lines += [
@@ -126,7 +129,8 @@ def render(entry: dict, history: list[dict], rows: int = HISTORY_ROWS) -> str:
             f"- **Read:** {_count(entry.get('seen'))} {unit}",
         ]
         if entry.get("heldout_loss") is not None:
-            lines.append(f"- **Error score on pictures it never trained on:** {_score(entry.get('heldout_loss'))}")
+            what = entry.get("heldout_what") or "pictures it never trained on"
+            lines.append(f"- **Error score on {what}:** {_score(entry.get('heldout_loss'))}")
         if entry.get("word_match") is not None:
             match = _number(entry.get("word_match"))
             lines.append(f"- **Words it got right in its captions:** {'-' if match is None else f'{match:.0%}'}")
@@ -141,6 +145,17 @@ def render(entry: dict, history: list[dict], rows: int = HISTORY_ROWS) -> str:
                           _clean(sample.get("text", "")), "```", ""]
         elif entry.get("kind") == "text":
             lines += [f"(No writing sample this time: {entry.get('sample_error') or 'not available'}.)", ""]
+        answers = entry.get("chat_samples") or []
+        if answers:
+            lines += ["### Its answers now", ""]
+            for answer in answers:
+                lines += [f"**Question:** {_clean(str(answer.get('question', '')), 200).replace(chr(10), ' ')}", "",
+                          "```", _clean(str(answer.get("answer", ""))) or "(nothing)", "```", ""]
+                if answer.get("expected"):
+                    lines += ["A held-out question. The answer a person wrote:", "", "```",
+                              _clean(str(answer["expected"]), 300), "```", ""]
+        elif entry.get("kind") == "chat" and entry.get("status") == "success":
+            lines += [f"(No sample answers this time: {entry.get('sample_error') or 'not available'}.)", ""]
         examples = entry.get("examples") or []
         if examples:
             lines += ["### Its captions now", "", "| Real caption | Stratagem wrote |", "|---|---|"]

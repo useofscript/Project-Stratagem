@@ -1,0 +1,67 @@
+import gzip
+import json
+
+import torch
+
+from stratagem_model import ModelConfig, StratagemLM, chat_session
+from stratagem_model.tokenizer import ByteTokenizer
+
+
+def _base(root):
+    torch.manual_seed(0)
+    model = StratagemLM(ModelConfig(vocab_size=259, context_length=128, d_model=16, n_heads=2, n_layers=1))
+    base = root / "checkpoints" / chat_session.BASE_NAME
+    base.mkdir(parents=True)
+    torch.save({"model": model.state_dict(), "config": model.config.__dict__}, base / "model.pt")
+    model.config.save(base / "config.json")
+    ByteTokenizer().save(base / "tokenizer.json")
+
+
+def _trees(path, count=60):
+    with gzip.open(path, "wt", encoding="utf-8") as stream:
+        for i in range(count):
+            stream.write(json.dumps({"message_tree_id": f"t{i}", "prompt": {
+                "role": "prompter", "text": f"Say {i}.", "lang": "en", "replies": [
+                    {"role": "assistant", "text": f"I say {i}. Done.", "lang": "en", "rank": 0, "replies": []}]}}) + "\n")
+
+
+def _session(root, trees):
+    return chat_session.run_session(root, minutes=5, steps=4, context=128, batch_size=2, grad_accum=1,
+                                    learning_rate=1e-3, warmup=1, eval_every=2, trees=trees,
+                                    log_path=root / "logs" / "chat.log")
+
+
+def test_session_builds_data_trains_keeps_model_and_samples(tmp_path):
+    _base(tmp_path)
+    trees = tmp_path / "trees.jsonl.gz"
+    _trees(trees)
+    result = _session(tmp_path, trees)
+    assert result["status"] == "success" and result["steps_completed"] == 4
+    assert result["kept_new_model"] is True and result["data"]["built_now"] is True
+    chat = tmp_path / "checkpoints" / chat_session.CHAT_NAME
+    assert (chat / "model.pt").is_file() and (chat / "chat_session.json").is_file()
+    assert len(result["samples"]) == len(chat_session.SAMPLE_QUESTIONS) + 2
+    assert all("expected" in s for s in result["samples"][-2:])
+    assert result["heldout_start"] is not None and result["train_loss_end"] is not None
+
+    again = _session(tmp_path, trees)
+    assert again["data"]["built_now"] is False
+    previous = tmp_path / "checkpoints" / chat_session.PREVIOUS_NAME
+    assert again["kept_new_model"] == previous.exists()
+
+
+def test_should_keep_compares_held_out_scores(tmp_path):
+    current = tmp_path / "chat"
+    assert chat_session.should_keep({"best_validation_loss": 1.0}, current, "v1")[0]
+    current.mkdir()
+    (current / "sft_report.json").write_text(json.dumps({"best_validation_loss": 1.0}))
+    (current / "chat_session.json").write_text(json.dumps({"validation_sha256": "v1"}))
+    assert chat_session.should_keep({"best_validation_loss": 0.9}, current, "v1")[0]
+    assert not chat_session.should_keep({"best_validation_loss": 1.1}, current, "v1")[0]
+    assert chat_session.should_keep({"best_validation_loss": 1.1}, current, "v2")[0]
+
+
+def test_train_losses_reads_first_and_last():
+    log = "step 1/4 | assistant-token loss 5.0 | lr 1e-3\nother\nstep 4/4 | assistant-token loss 2.5 | lr 1e-4\n"
+    assert chat_session.train_losses(log) == (5.0, 2.5)
+    assert chat_session.train_losses("") == (None, None)

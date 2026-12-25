@@ -8,6 +8,12 @@ on:
         required: false
         default: "1000000"
         type: string
+      kind:
+        description: "auto = every 4th session is chat training, the rest book-and-code training"
+        required: false
+        default: auto
+        type: choice
+        options: [auto, text, chat]
   schedule:
     - cron: "*/30 * * * *"
 
@@ -42,10 +48,24 @@ jobs:
     steps:
       - name: Checkout trusted training code
         uses: actions/checkout@v4
-      - name: Run resumable training session
+      - name: Run training session
         # Windows blocks scripts by default; allow them for this process only.
+        # Every 4th session (by run number) is a chat session that fine-tunes
+        # a copy of the newest model on chat data (docs/CHAT_DATA.md); the
+        # others continue book-and-code training. Set the repository variable
+        # STRATAGEM_CHAT_TRAINING to "false" to skip chat sessions.
         shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"
-        run: ./scripts/train-session.ps1
+        env:
+          SESSION_KIND: ${{ inputs.kind || 'auto' }}
+          RUN_NUMBER: ${{ github.run_number }}
+          CHAT_TRAINING: ${{ vars.STRATAGEM_CHAT_TRAINING }}
+        run: |
+          $kind = $env:SESSION_KIND
+          if ($kind -eq "auto") {
+            $kind = if ($env:CHAT_TRAINING -ne "false" -and ([int]$env:RUN_NUMBER % 4) -eq 0) { "chat" } else { "text" }
+          }
+          Write-Host "Session kind: $kind (run number $env:RUN_NUMBER)"
+          if ($kind -eq "chat") { ./scripts/chat-session.ps1 } else { ./scripts/train-session.ps1 }
       - name: Upload training diagnostics
         if: always()
         continue-on-error: true
@@ -70,7 +90,8 @@ jobs:
           $summaryPath = Join-Path $env:GITHUB_WORKSPACE "training-session-summary.json"
           if (-not (Test-Path -LiteralPath $summaryPath)) { Write-Host "No session summary; not starting another session."; exit 0 }
           $summary = Get-Content -LiteralPath $summaryPath -Raw | ConvertFrom-Json
-          if ($summary.status -ne "success" -or [int]$summary.steps_completed -lt 1) { Write-Host "The session did not train; not starting another session."; exit 0 }
+          $prepared = $summary.kind -eq "chat-data"
+          if ($summary.status -ne "success" -or ([int]$summary.steps_completed -lt 1 -and -not $prepared)) { Write-Host "The session did not train; not starting another session."; exit 0 }
           $body = @{ ref = $env:DISPATCH_REF } | ConvertTo-Json
           $headers = @{ Authorization = "Bearer $env:GITHUB_TOKEN"; Accept = "application/vnd.github+json" }
           Invoke-RestMethod -Method Post -Uri $env:DISPATCH_URL -Headers $headers -Body $body -ContentType "application/json"
