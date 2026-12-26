@@ -85,6 +85,7 @@ def test_repair_loop_retries_with_feedback_and_stops_on_success(monkeypatch):
     assert report["attempts"][0]["source"] == "def add(a, b): return a - b"
     assert report["attempts"][1]["source"] == "def add(a, b): return a + b"
     assert len(prompts) == 2
+    assert "Implement this task in python." in prompts[0][-1]["content"]
     assert prompts[1][-1]["role"] == "user"
     assert "AssertionError" in prompts[1][-1]["content"]
     assert "def add(a, b): return a - b" in prompts[1][-1]["content"]
