@@ -111,8 +111,12 @@ def score_response(task: dict[str, Any], response: str) -> dict[str, Any]:
         try:
             parsed = json.loads(response.strip())
             json_valid = True
-            json_match = parsed == task["expected_json"]
-        except (json.JSONDecodeError, TypeError):
+            actual_json = json.dumps(parsed, sort_keys=True, separators=(",", ":"), allow_nan=False)
+            expected_json = json.dumps(
+                task["expected_json"], sort_keys=True, separators=(",", ":"), allow_nan=False
+            )
+            json_match = actual_json == expected_json
+        except (json.JSONDecodeError, TypeError, ValueError):
             json_valid = False
             json_match = False
     checks = (
