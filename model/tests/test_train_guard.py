@@ -111,6 +111,21 @@ def test_before_stops_going_back_once_three_broken_runs_are_kept(tmp_path):
 
 
 def test_long_broken_stretch_still_counts_as_broken():
-    # Most of the last 30 sessions broken: a longer window keeps the healthy baseline.
-    usual = train_guard.usual_loss([0.85] * 40 + [3.1] * 25)
+    # Even after 150 bad sessions, the historical healthy baseline must not drift.
+    usual = train_guard.usual_loss([0.85] * 12 + [3.1] * 150)
+    assert usual < 1.0
     assert train_guard.diverged(3.2, usual)
+
+
+def test_after_does_not_replace_good_checkpoint_after_long_divergence(tmp_path):
+    checkpoint = tmp_path / "stratagem-60m"
+    make_run(checkpoint, tag="new-broken")
+    good = tmp_path / "stratagem-60m-good"
+    make_run(good, tag="known-good")
+    history = tmp_path / "sessions.jsonl"
+    write_history(history, [0.85] * 12 + [3.2] * 150)
+
+    result = train_guard.after(checkpoint, history, 3.2)
+
+    assert not result["healthy"]
+    assert (good / "model.pt").read_text() == "known-good"
