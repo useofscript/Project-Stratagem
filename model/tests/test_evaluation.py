@@ -149,6 +149,22 @@ def test_score_response_checks_complete_json_structure():
     assert wrong["json_match"] is False
 
 
+
+def test_score_response_does_not_treat_json_boolean_as_number():
+    task = {
+        "ignore_case": True,
+        "expected_contains": [],
+        "expected_exact": None,
+        "expected_json": {"enabled": True},
+        "has_expected_json": True,
+    }
+
+    result = score_response(task, '{"enabled": 1}')
+
+    assert result["passed"] is False
+    assert result["json_valid"] is True
+    assert result["json_match"] is False
+
 def test_score_response_rejects_invalid_or_extra_text_around_json():
     task = {
         "ignore_case": True,
