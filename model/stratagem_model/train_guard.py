@@ -5,9 +5,10 @@ On Dec 25 2026 the book-and-code model's training loss climbed from about
 thousands) and it then wrote gibberish. The sessions after that kept
 training the broken weights. This module stops that from going unnoticed:
 
-``after``: once a text session has saved, compare its final loss with the
-usual loss of recent sessions. If it looks normal, keep a copy of the
-checkpoint in ``<checkpoint>-good``.
+``after``: once a text session has saved, compare its final loss with a
+stable baseline from the best 20 historical sessions. If it looks normal,
+keep a copy of the checkpoint in ``<checkpoint>-good``. The baseline does
+not drift upward when a long stretch of broken sessions accumulates.
 
 ``before``: at the start of a text session, if the latest session's loss is
 far above the usual (training has diverged), move the broken run aside to
