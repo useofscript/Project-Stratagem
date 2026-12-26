@@ -462,15 +462,18 @@ produce representative RTX 5070 performance numbers.
 Use a versioned JSONL task set to measure mechanically checkable behavior across
 coding, reasoning, writing, instruction following, or structured-output tasks.
 Each record requires a unique `id`, a `category`, a `prompt`, and at least one
-scoring criterion: `expected_contains` (all listed phrases must appear) or
-`expected_exact` (the trimmed response must match exactly). Optional
-`messages` supplies a multi-message chat context; optional `ignore_case`
-defaults to true.
+scoring criterion: `expected_contains` (all listed phrases must appear),
+`expected_exact` (the trimmed response must match exactly), or `expected_json`
+(the entire response must parse as JSON and equal the expected JSON value).
+`expected_json` supports nested objects and arrays, making it useful for testing
+structured-output and tool-call formatting. It does not grant tool permissions,
+validate a live tool schema, or execute a tool. Optional `messages` supplies a
+multi-message chat context; optional `ignore_case` defaults to true.
 
 Example task:
 
 ```json
-{"id":"code-001","category":"coding","prompt":"Write a Python function named add that returns the sum of a and b.","expected_contains":["def add","return a + b"]}
+{"id":"tool-001","category":"tool_format","prompt":"Return a JSON tool call for looking up the weather in Tokyo.","expected_json":{"name":"weather_lookup","arguments":{"location":"Tokyo"}}}
 ```
 
 Run the evaluator against a saved checkpoint:
