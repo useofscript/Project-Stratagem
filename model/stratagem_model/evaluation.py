@@ -72,8 +72,9 @@ def load_tasks(path: Path) -> tuple[list[dict[str, Any]], str]:
             exact = task.get("expected_exact")
             if exact is not None and (not isinstance(exact, str) or not exact.strip()):
                 raise ValueError(f"line {line_number}: expected_exact must be a non-empty string")
-            if not required and exact is None:
-                raise ValueError(f"line {line_number}: each task needs expected_contains or expected_exact")
+            has_expected_json = "expected_json" in task
+            if not required and exact is None and not has_expected_json:
+                raise ValueError(f"line {line_number}: each task needs expected_contains, expected_exact, or expected_json")
             flags = task.get("ignore_case", True)
             if not isinstance(flags, bool):
                 raise ValueError(f"line {line_number}: ignore_case must be a boolean")
@@ -83,6 +84,8 @@ def load_tasks(path: Path) -> tuple[list[dict[str, Any]], str]:
                 "messages": messages,
                 "expected_contains": required,
                 "expected_exact": exact,
+                "expected_json": task.get("expected_json"),
+                "has_expected_json": has_expected_json,
                 "ignore_case": flags,
             })
     if not tasks:
@@ -102,14 +105,34 @@ def score_response(task: dict[str, Any], response: str) -> dict[str, Any]:
         left = response.strip().casefold() if task["ignore_case"] else response.strip()
         right = exact.strip().casefold() if task["ignore_case"] else exact.strip()
         exact_match = left == right
-    checks = len(task["expected_contains"]) + (1 if exact is not None else 0)
-    passed = not missing and exact_match is not False
+    json_valid = None
+    json_match = None
+    if task.get("has_expected_json", "expected_json" in task):
+        try:
+            parsed = json.loads(response.strip())
+            json_valid = True
+            actual_json = json.dumps(parsed, sort_keys=True, separators=(",", ":"), allow_nan=False)
+            expected_json = json.dumps(
+                task["expected_json"], sort_keys=True, separators=(",", ":"), allow_nan=False
+            )
+            json_match = actual_json == expected_json
+        except (json.JSONDecodeError, TypeError, ValueError):
+            json_valid = False
+            json_match = False
+    checks = (
+        len(task["expected_contains"])
+        + (1 if exact is not None else 0)
+        + (1 if task.get("has_expected_json", "expected_json" in task) else 0)
+    )
+    failed_checks = len(missing) + (1 if exact_match is False else 0) + (1 if json_match is False else 0)
     return {
-        "passed": passed,
-        "checks_passed": checks - len(missing) - (1 if exact_match is False else 0),
+        "passed": failed_checks == 0,
+        "checks_passed": checks - failed_checks,
         "checks_total": checks,
         "missing_required_phrases": missing,
         "exact_match": exact_match,
+        "json_valid": json_valid,
+        "json_match": json_match,
     }
 
 
@@ -169,9 +192,10 @@ def evaluate_checkpoint(
             "dataset": str(dataset),
             "dataset_sha256": dataset_hash,
             "task_count": total,
-            "scoring": "all expected_contains phrases and optional expected_exact must match",
+            "scoring": "all expected_contains phrases, optional expected_exact, and optional parsed expected_json must match",
             "limitations": [
                 "Mechanical checks do not assess semantic correctness unless the dataset encodes it.",
+                "expected_json requires the entire response to be valid JSON; it does not validate tool permissions or execute tools.",
                 "A passing result is not evidence of general intelligence or production readiness.",
                 "Compare only runs using the same dataset hash and compatible decoding settings.",
             ],
