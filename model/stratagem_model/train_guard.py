@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any
 
 MIN_HISTORY = 5
-WINDOW = 100
+BASELINE_BEST = 20
 MAX_BROKEN_COPIES = 3
 RATIO = 1.5
 MARGIN = 0.5
@@ -56,12 +56,17 @@ def text_losses(history_path: Path) -> list[float]:
 
 
 def usual_loss(losses: list[float]) -> float | None:
-    """A loss most recent sessions reached: the lower quartile of the last ones,
-    so a few broken sessions don't drag the baseline up with them."""
-    recent = losses[-WINDOW:]
-    if len(recent) < MIN_HISTORY:
+    """Stable baseline from the best observed sessions.
+
+    A rolling window can become entirely contaminated after a long divergence:
+    once enough bad sessions arrive, the broken loss becomes the new "usual"
+    loss and the guard starts saving broken checkpoints as good. Keeping the
+    lower quartile of the best 20 historical sessions prevents that drift.
+    """
+    if len(losses) < MIN_HISTORY:
         return None
-    return statistics.quantiles(recent, n=4)[0] if len(recent) >= 4 else min(recent)
+    best = sorted(losses)[:BASELINE_BEST]
+    return statistics.quantiles(best, n=4)[0] if len(best) >= 4 else min(best)
 
 
 def diverged(latest: float, usual: float | None) -> bool:
