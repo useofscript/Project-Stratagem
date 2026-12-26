@@ -142,7 +142,8 @@ def run_repair_task(
         raise ValueError("id must be a non-empty string")
 
     context_length = getattr(getattr(model, "config", None), "context_length", 512)
-    messages = _messages_with_feedback(task["prompt"], "", tokenizer, context_length)
+    task_prompt = f"Implement this task in {task['language']}.\n\n{task['prompt']}"
+    messages = _messages_with_feedback(task_prompt, "", tokenizer, context_length)
     attempts: list[dict[str, Any]] = []
     started = time.perf_counter()
     for number in range(1, max_attempts + 1):
@@ -179,7 +180,7 @@ def run_repair_task(
             break
         if number < max_attempts:
             messages = _messages_with_feedback(
-                task["prompt"], _feedback(result, source), tokenizer, context_length
+                task_prompt, _feedback(result, source), tokenizer, context_length
             )
     return {
         "id": task["id"],
