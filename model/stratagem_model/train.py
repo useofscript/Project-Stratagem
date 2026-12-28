@@ -353,7 +353,8 @@ def main() -> None:
     parser.add_argument("--checkpoint-every", type=int, default=100)
     parser.add_argument(
         "--max-minutes", type=float,
-        help="end the session after this many minutes of training, saving a checkpoint first",
+        help="end the session this many minutes after it started (including any corpus encoding), "
+             "saving a checkpoint first",
     )
     parser.add_argument("--resume", action="store_true", help="resume optimizer, RNG, and model state")
     parser.add_argument(
@@ -361,6 +362,9 @@ def main() -> None:
         help="start a new run from the weights of an earlier checkpoint folder or model.pt (ignored with --resume)",
     )
     args = parser.parse_args()
+    # The time limit counts from here, so encoding a new corpus (minutes, once)
+    # comes out of the session's time instead of running past it.
+    process_started = time.monotonic()
     if min(args.steps, args.batch_size, args.checkpoint_every, args.eval_batches) < 1:
         parser.error("--steps, --batch-size, --checkpoint-every, and --eval-batches must be positive")
     if args.grad_accum < 1:
@@ -475,7 +479,7 @@ def main() -> None:
     )
 
     model.train()
-    deadline = time.monotonic() + args.max_minutes * 60 if args.max_minutes else None
+    deadline = process_started + args.max_minutes * 60 if args.max_minutes else None
     global_step = start_step
     spikes = SpikeGuard(args.skip_spike_factor)
     for local_step in range(1, args.steps + 1):

@@ -120,6 +120,9 @@ print(json.dumps({
         if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $tokenizerPath -PathType Leaf)) { throw "Could not learn the word splitter (exit code $LASTEXITCODE)." }
     }
     Write-Host "Word splitter: $tokenizerPath"
+    # Learning the splitter happens once; take its time out of this session's
+    # training so the job stays inside its time limit.
+    $trainMinutes = [math]::Max(3, $minutes - ([DateTime]::UtcNow - $sessionStarted).TotalMinutes + 1)
 
     $trainArgs = @(
         "-m", "stratagem_model.train",
@@ -129,7 +132,7 @@ print(json.dumps({
         "--out", $checkpoint,
         "--steps", "$steps",
         "--checkpoint-every", "500",
-        "--max-minutes", "$minutes"
+        "--max-minutes", ([string][math]::Round($trainMinutes, 2))
     )
     if ($env:STRATAGEM_TINY_MODEL -eq "1") {
         # Only for the CI check of this script on a CPU-only Windows machine.
