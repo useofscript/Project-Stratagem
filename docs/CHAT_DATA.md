@@ -186,6 +186,12 @@ messages the app and the chat server send:
   call again properly or find the right tool first (the notes come from
   `chat_format.call_problem`, so they're word for word what the server says);
 - after a "Don't allow" on an MCP tool, answer without it.
+- when Docker is ready, `run_shell`: short commands (sort, wc, grep, uniq,
+  tr, ls, cat) in the locked container, a program that isn't installed
+  ("I won't install anything without you"), a missing file, and writing a
+  file only when asked. The training PC has no Linux shell, so these
+  outputs are worked out in Python; a test runs every command in a real `sh`
+  (dash and GNU coreutils, like the container) and checks they match.
 
 Questions that work out the report card's held-out sums are left out, and
 `drop_leaks` checks for report-card questions as for all chat data. Most of

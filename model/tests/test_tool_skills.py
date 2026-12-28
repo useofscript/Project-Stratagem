@@ -1,4 +1,7 @@
 import json
+import os
+import shutil
+import subprocess
 import random
 import re
 from pathlib import Path
@@ -122,7 +125,7 @@ def test_tool_descriptions_match_the_desktop_app():
     sandbox, recall, tools = (REPO / "src" / "sandbox.rs", REPO / "src" / "recall.rs", REPO / "src" / "tools.rs")
     if not sandbox.exists():
         pytest.skip("the app's source isn't next to the model")
-    for path, tool in ((sandbox, tool_skills.RUN_PYTHON), (recall, tool_skills.SEARCH_MEMORY)):
+    for path, tool in ((sandbox, tool_skills.RUN_PYTHON), (sandbox, tool_skills.RUN_SHELL), (recall, tool_skills.SEARCH_MEMORY)):
         text = path.read_text(encoding="utf-8")
         assert f'"{tool["name"]}"' in text and f'"{tool["description"]}"' in text
         assert f'"{tool_skills.KEYWORDS[tool["name"]]}"' in text
@@ -158,3 +161,37 @@ def test_no_after_a_no_and_no_report_card_questions(records):
     assert not any(is_held_out(tool_skills.texts(record["messages"])) for record in records)
     flagged = tool_skills.generate(20, context=4096, seed=7, is_held_out=lambda texts: True)
     assert flagged == []
+
+
+@pytest.mark.skipif(shutil.which("sh") is None or os.name == "nt", reason="needs a POSIX shell")
+def test_shell_outputs_match_a_real_shell(tmp_path):
+    # The container runs dash with GNU coreutils and LANG=C.UTF-8; so does a Debian or Ubuntu sh.
+    env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": str(tmp_path)}
+    rng = random.Random(11)
+    checked = 0
+    for make in tool_skills.SHELL_JOBS:
+        for attempt in range(12):
+            try:
+                job = make(rng)
+            except ValueError:
+                continue
+            if make is tool_skills.s_not_installed and shutil.which(job["command"].split()[0]):
+                continue  # installed on this machine, unlike in the container
+            folder = tmp_path / f"{make.__name__}-{attempt}"
+            folder.mkdir()
+            for name, text in (job.get("files") or {}).items():
+                (folder / name).write_text(text, encoding="utf-8")
+            done = subprocess.run(["sh", "-c", job["command"]], cwd=folder, env=env, capture_output=True, text=True)
+            real = tool_skills.shell_result(done.stdout + done.stderr, done.returncode)
+            assert real == tool_skills.shell_result(job["output"], job.get("code", 0)), (job["command"], real)
+            checked += 1
+    assert checked > 80
+
+
+def test_shell_writes_only_when_asked(records):
+    for record in records:
+        for message in record["messages"]:
+            for call in message.get("tool_calls") or []:
+                if call["name"] == "run_shell" and ">" in call["arguments"]["command"]:
+                    question = next(m["content"] for m in record["messages"] if m["role"] == "user")
+                    assert "Save" in question or "write" in question, question

@@ -52,7 +52,8 @@ DEFAULT_CONTEXT = 512
 # 2: tool-use practice and tool lists added.
 # 3: worked maths, calculator practice and GSM8K added (math_data.py).
 # 4: practice for run_python, search_memory and second tries added (tool_skills.py).
-DATA_FORMAT = 4
+# 5: run_shell practice added (tool_skills.py).
+DATA_FORMAT = 5
 TOOL_PRACTICE_SHARE = 0.25  # generated tool conversations, per human-written one
 TOOL_SKILLS_SHARE = 0.15  # generated run_python / search_memory / second-try chats, per human-written one
 TOOL_LIST_SHARE = 0.2  # human-written conversations also shown with a tool list
