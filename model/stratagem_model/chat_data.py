@@ -278,8 +278,13 @@ def fetch_oasst(cache_dir: Path, getter: Callable[..., bytes] = _get) -> tuple[P
 
 def prepare_chat_data(out_dir: Path, trees_path: Path, source: dict[str, Any], *,
                       context: int = DEFAULT_CONTEXT, validation_fraction: float = 0.05,
-                      seed: int = 1337, gsm8k_path: Path | None = None) -> dict[str, Any]:
-    """Build, split and record the chat data. Writes COMPLETE.json last."""
+                      seed: int = 1337, gsm8k_path: Path | None = None,
+                      gnb_dir: Path | None = None) -> dict[str, Any]:
+    """Build, split and record the chat data. Writes COMPLETE.json last.
+
+    ``gnb_dir`` is the Guts & Bolts pack (``gnb_knowledge``); when it has
+    been built, its practice conversations are added (never its held-out ones).
+    """
     out_dir.mkdir(parents=True, exist_ok=True)
     records, counts = build_records(read_trees(trees_path), context=context, seed=seed)
     if not records:
@@ -303,6 +308,11 @@ def prepare_chat_data(out_dir: Path, trees_path: Path, source: dict[str, Any], *
         max(1, int(human * MATHS_PRACTICE_SHARE)), context=context, seed=seed, gsm8k=gsm8k,
         gsm8k_count=int(human * GSM8K_SHARE))
     records += practice + maths
+    from . import gnb_knowledge
+
+    gnb = gnb_knowledge.pack_records(gnb_dir, context) if gnb_dir is not None else None
+    if gnb is not None:
+        records += gnb["records"]
     # The report card's test questions must never be trained on (docs/REPORT_CARD.md).
     from .report_card import drop_leaks
 
@@ -310,6 +320,9 @@ def prepare_chat_data(out_dir: Path, trees_path: Path, source: dict[str, Any], *
     counts["chat_shown_with_tools"] = shown_with_tools
     counts["tool_practice"] = len(practice)
     counts.update(maths_counts)
+    if gnb is not None:
+        counts["gnb_practice"] = len(gnb["records"])
+        counts["gnb_left_out_too_long"] = gnb["dropped"]
     raw = out_dir / "conversations.jsonl"
     raw.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records), encoding="utf-8")
     manifest = prepare_sft_dataset([raw], out_dir, validation_fraction=validation_fraction, seed=seed)
@@ -326,6 +339,11 @@ def prepare_chat_data(out_dir: Path, trees_path: Path, source: dict[str, Any], *
                                    "file": math_data.GSM8K_TRAIN_URL, "license": math_data.GSM8K_LICENSE,
                                    "sha256": math_data.GSM8K_TRAIN_SHA256, "count": maths_counts["maths_gsm8k"],
                                    "written_by": "people (grade-school maths problems and worked answers)"})
+    if gnb is not None:
+        sources["sources"].append({"name": gnb_knowledge.SOURCE, "license": gnb_knowledge.LICENSE,
+                                   "count": len(gnb["records"]), "pack_chat_sha256": gnb["chat_sha256"],
+                                   "written_by": "the Guts & Bolts repository's own text; moderation posts "
+                                                 "from templates in gnb_knowledge.py"})
     (out_dir / "SOURCES.json").write_text(json.dumps(sources, indent=2) + "\n", encoding="utf-8")
     summary = {
         "format": DATA_FORMAT,
@@ -334,6 +352,7 @@ def prepare_chat_data(out_dir: Path, trees_path: Path, source: dict[str, Any], *
         "validation_records": manifest["validation_records"],
         "train_sha256": manifest["train_sha256"],
         "validation_sha256": manifest["validation_sha256"],
+        "gnb_chat_sha256": gnb["chat_sha256"] if gnb is not None else None,
         **counts,
     }
     (out_dir / "COMPLETE.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
