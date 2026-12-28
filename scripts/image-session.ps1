@@ -8,6 +8,10 @@
 #   2. Otherwise it trains the vision encoder for up to the session length,
 #      against a frozen copy of the text model. The live text checkpoint is
 #      only read once, to make that copy, and never written.
+#      Which text model: the old letter model until the word-piece model has
+#      trained 20,000 steps, then a fixed copy of the word-piece model
+#      (model/stratagem_model/vision_plan.py). The old picture run is kept.
+#      After training it takes the picture report card (picture_card.py).
 #
 # STRATAGEM_IMAGE_SMOKE=1 runs a tiny CPU session on drawn shapes instead
 # (used by CI on a GitHub-hosted Windows machine).
@@ -22,10 +26,13 @@ $python = if ($env:STRATAGEM_PYTHON) { $env:STRATAGEM_PYTHON } else { "python" }
 $minutes = if ($env:STRATAGEM_IMAGE_SESSION_MINUTES) { [double]$env:STRATAGEM_IMAGE_SESSION_MINUTES } else { 18 }
 $smoke = $env:STRATAGEM_IMAGE_SMOKE -eq "1"
 
-$textCheckpoint = Join-Path $trainingRoot "checkpoints\stratagem-60m"
-$snapshot = Join-Path $trainingRoot "checkpoints\vision-lm-snapshot"
+$checkpointsDir = Join-Path $trainingRoot "checkpoints"
 $imagesDir = Join-Path $trainingRoot "images\coco128"
 $visionOut = if ($smoke) { Join-Path $trainingRoot "checkpoints\vision-smoke" } else { Join-Path $trainingRoot "checkpoints\vision-v1" }
+$cardModel = $null
+$planNote = $null
+# Only for the CI check: extra vision_train arguments (a tiny model on small pictures).
+$extraTrainArgs = if ($env:STRATAGEM_IMAGE_TRAIN_EXTRA_ARGS) { @($env:STRATAGEM_IMAGE_TRAIN_EXTRA_ARGS -split "\s+" | Where-Object { $_ }) } else { @() }
 
 if ($minutes -le 0) { throw "STRATAGEM_IMAGE_SESSION_MINUTES must be positive." }
 $null = New-Item -ItemType Directory -Force -Path $trainingRoot
@@ -144,28 +151,29 @@ print(json.dumps({"cuda_available": available,
 
         # Train against a fixed copy of the text model. The text checkpoint
         # changes every text session, and the vision checkpoint records the
-        # exact model it was trained with.
-        if (-not (Test-Path -LiteralPath (Join-Path $snapshot "model.pt") -PathType Leaf)) {
-            foreach ($name in @("config.json", "tokenizer.json", "model.pt")) {
-                if (-not (Test-Path -LiteralPath (Join-Path $textCheckpoint $name) -PathType Leaf)) {
-                    throw "The text model is missing $name in '$textCheckpoint'; picture training needs a trained text model."
-                }
-            }
-            $partial = "$snapshot.partial"
-            if (Test-Path -LiteralPath $partial) { Remove-Item -LiteralPath $partial -Recurse -Force }
-            $null = New-Item -ItemType Directory -Force -Path $partial
-            foreach ($name in @("config.json", "tokenizer.json", "model.pt")) {
-                Copy-Item -LiteralPath (Join-Path $textCheckpoint $name) -Destination (Join-Path $partial $name) -ErrorAction Stop
-            }
-            Move-Item -LiteralPath $partial -Destination $snapshot -ErrorAction Stop
-            Write-Host "Made a fixed copy of the text model for picture training: $snapshot"
-        }
+        # exact model it was trained with. vision_plan picks the letter or the
+        # word-piece model and makes that copy once.
+        $history = Join-Path $logsDir "sessions.jsonl"
+        $planJson = & $python -m stratagem_model.vision_plan session --checkpoints $checkpointsDir --history $history
+        if ($LASTEXITCODE -ne 0 -or -not $planJson) { throw "Could not decide which text model the picture reader learns with." }
+        $plan = ($planJson | Select-Object -Last 1) | ConvertFrom-Json
+        $snapshot = $plan.snapshot
+        $visionOut = $plan.out
+        $cardModel = $plan.card_model
+        $planNote = $plan.note
+        Write-Host $plan.note
+        if ($plan.made_snapshot) { Write-Host "Made a fixed copy of the text model for picture training: $snapshot (from $($plan.copied_from))" }
 
         $trainArgs = @(
             "-m", "stratagem_model.vision_train", "--lm-checkpoint", $snapshot, "--data", $imagesDir,
             "--out", $visionOut, "--resume", "--steps", "1000000", "--max-minutes", "$minutes",
             "--batch-size", "64", "--warmup-steps", "500", "--checkpoint-every", "1000", "--log-every", "100"
         )
+        if ($plan.init_vision) {
+            Write-Host "Starting the new picture reader from what the old one learned: $($plan.init_vision)"
+            $trainArgs += @("--init-vision", $plan.init_vision)
+        }
+        $trainArgs += $extraTrainArgs
     }
 
     $reportPath = Join-Path $visionOut "vision_report.json"
@@ -190,9 +198,30 @@ print(json.dumps({"cuda_available": available,
         train_loss = $report.train_loss
         heldout_loss = $report.heldout_loss
         word_match = $report.word_match
+        reads = $report.reads
         examples = $report.examples
     })
     Write-Host "Picture training reached step $($report.step); held-out caption loss $($report.heldout_loss)."
+
+    # The picture report card: questions about pictures it never trained on.
+    # A card that can't be taken never fails a finished session.
+    $pictureCard = $null
+    $pictureCardError = $null
+    if ($cardModel -and $env:STRATAGEM_REPORT_CARD -ne "false") {
+        $cardFile = Join-Path ([IO.Path]::GetTempPath()) "stratagem-picture-card-$stamp.md"
+        $cardArgs = @("-m", "stratagem_model.picture_card", "--root", $trainingRoot, "--checkpoint", $visionOut,
+            "--model", $cardModel, "--images", $imagesDir, "--step", "$([int]$report.step)", "--markdown", $cardFile)
+        if ($env:GITHUB_WORKSPACE) { $cardArgs += @("--workspace", $env:GITHUB_WORKSPACE) }
+        $env:PYTHONIOENCODING = "utf-8"
+        & $python @cardArgs *>> $sessionLog
+        if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $cardFile -PathType Leaf)) {
+            $pictureCard = Get-Content -LiteralPath $cardFile -Raw -Encoding UTF8
+            Remove-Item -LiteralPath $cardFile -Force -ErrorAction SilentlyContinue
+        } else {
+            $pictureCardError = "the picture report card could not be taken (exit code $LASTEXITCODE; see the log)"
+            Write-Host "Could not take the picture report card (exit code $LASTEXITCODE)."
+        }
+    }
     $batchSize = if ($smoke) { 8 } else { 64 }
     Write-SessionReport -Python $python -TrainingRoot $trainingRoot -Entry ([ordered]@{
         kind = "pictures"
@@ -207,8 +236,11 @@ print(json.dumps({"cuda_available": available,
         word_match = $report.word_match
         seen = ([int]$report.step - $previousStep) * $batchSize
         seen_unit = "pictures"
-        note = "Error score here is on pictures it never trained on."
+        note = $(if ($planNote) { "$planNote Error score here is on pictures it never trained on." } else { "Error score here is on pictures it never trained on." })
+        model = $(Split-Path -Leaf $visionOut)
         examples = $report.examples
+        report_card = $pictureCard
+        report_card_error = $pictureCardError
         run = $env:GITHUB_RUN_ID
     })
 } catch {

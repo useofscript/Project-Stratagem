@@ -18,8 +18,8 @@ lowering its training error score.
 | Reading files | Answers from a text or code file attached to the question, sent the way the desktop app sends files |
 | Guts & Bolts | A small set about Guts & Bolts, for Fyxa |
 
-Pictures are not on it yet: picture sessions already score their captions on
-photos they never trained on.
+Pictures have their own card (`picture_card.py`, see `docs/MULTIMODAL.md`):
+32 photos the picture reader never trained on, saved in the same history file.
 
 Each question has a mechanical check (a word, a number standing on its own,
 words in order, the right tool and argument) and a reference answer.
@@ -41,7 +41,7 @@ At the end of each training session on the PC (`session_report.py` calls
 
 - text sessions score the book-and-code model they just trained;
 - chat sessions score the chat model the app uses (`checkpoints\stratagem-chat`);
-- picture sessions don't take it.
+- picture sessions take the picture card instead.
 
 The card shows on the run's page in the Actions tab (**Actions > Stratagem
 local training sessions > a run**), under the session's own report: the score

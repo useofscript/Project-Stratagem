@@ -52,5 +52,6 @@ letter (about 0.85).
 Chat sessions fine-tune `stratagem-bpe` once it exists (before that,
 `stratagem-60m`), with a window of up to 2048 pieces and chats up to twice
 that many letters. The first chat model made with the new splitter replaces
-the old one, since their scores can't be compared. Picture sessions keep their
-own frozen copy of the old letter model for now.
+the old one, since their scores can't be compared. Picture sessions move to a
+frozen copy of the word-piece model after the same 20,000 steps (see
+`docs/MULTIMODAL.md`, "Moving to the word-piece text model").
