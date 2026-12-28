@@ -213,14 +213,31 @@ print(json.dumps({"cuda_available": available,
             "--model", $cardModel, "--images", $imagesDir, "--step", "$([int]$report.step)", "--markdown", $cardFile)
         if ($env:GITHUB_WORKSPACE) { $cardArgs += @("--workspace", $env:GITHUB_WORKSPACE) }
         $env:PYTHONIOENCODING = "utf-8"
-        & $python @cardArgs *>> $sessionLog
+        $cardLimit = if ($env:STRATAGEM_PICTURE_CARD_SECONDS) { [int]$env:STRATAGEM_PICTURE_CARD_SECONDS } else { 600 }
+        $cardOut = Join-Path $logsDir "picture-card-$stamp.log"
+        $cardErr = Join-Path $logsDir "picture-card-$stamp.err.log"
+        $quoted = @($cardArgs | ForEach-Object { '"' + $_ + '"' })
+        Write-Host "Taking the picture report card (up to $cardLimit seconds)..."
+        $cardProcess = Start-Process -FilePath $python -ArgumentList $quoted -NoNewWindow -PassThru `
+            -RedirectStandardOutput $cardOut -RedirectStandardError $cardErr
+        $null = $cardProcess.Handle  # keeps ExitCode readable in Windows PowerShell 5.1
+        # A stuck card must never hold up the training PC.
+        if (-not $cardProcess.WaitForExit(($cardLimit + 60) * 1000)) {
+            try { $cardProcess.Kill() } catch { }
+            $global:LASTEXITCODE = -1
+        } else {
+            $cardProcess.WaitForExit()
+            $global:LASTEXITCODE = $cardProcess.ExitCode
+        }
         if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $cardFile -PathType Leaf)) {
             $pictureCard = Get-Content -LiteralPath $cardFile -Raw -Encoding UTF8
             Remove-Item -LiteralPath $cardFile -Force -ErrorAction SilentlyContinue
         } else {
-            $pictureCardError = "the picture report card could not be taken (exit code $LASTEXITCODE; see the log)"
-            Write-Host "Could not take the picture report card (exit code $LASTEXITCODE). Last lines of the log:"
-            Get-Content -LiteralPath $sessionLog -Tail 40 | ForEach-Object { Write-Host "  $_" }
+            $pictureCardError = $(if ($LASTEXITCODE -eq -1) { "the picture report card took longer than $cardLimit seconds and was stopped" } else { "the picture report card could not be taken (exit code $LASTEXITCODE; see $cardErr)" })
+            Write-Host "Could not take the picture report card: $pictureCardError. Last lines it wrote:"
+            foreach ($part in @($cardOut, $cardErr)) {
+                if (Test-Path -LiteralPath $part -PathType Leaf) { Get-Content -LiteralPath $part -Tail 30 | ForEach-Object { Write-Host "  $_" } }
+            }
         }
     }
     $batchSize = if ($smoke) { 8 } else { 64 }
