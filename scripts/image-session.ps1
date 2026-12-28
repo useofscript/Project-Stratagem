@@ -17,6 +17,7 @@
 # (used by CI on a GitHub-hosted Windows machine).
 
 $ErrorActionPreference = "Continue"
+if ($env:STRATAGEM_TRACE -eq "1") { Set-PSDebug -Trace 1 }  # CI: show each line as it runs
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $modelDir = Join-Path $repoRoot "model"
