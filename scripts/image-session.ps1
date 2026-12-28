@@ -231,7 +231,10 @@ print(json.dumps({"cuda_available": available,
             $global:LASTEXITCODE = $cardProcess.ExitCode
         }
         if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $cardFile -PathType Leaf)) {
-            $pictureCard = Get-Content -LiteralPath $cardFile -Raw -Encoding UTF8
+            # A plain string: Get-Content adds file properties to its text, and
+            # Windows PowerShell's ConvertTo-Json then walks the whole drive
+            # object graph (that stalled the session report).
+            $pictureCard = [IO.File]::ReadAllText($cardFile, [Text.Encoding]::UTF8)
             Remove-Item -LiteralPath $cardFile -Force -ErrorAction SilentlyContinue
         } else {
             $pictureCardError = $(if ($LASTEXITCODE -eq -1) { "the picture report card took longer than $cardLimit seconds and was stopped" } else { "the picture report card could not be taken (exit code $LASTEXITCODE; see $cardErr)" })

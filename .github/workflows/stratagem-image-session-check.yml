@@ -64,7 +64,6 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 20
     env:
-      STRATAGEM_TRACE: "1"
       STRATAGEM_ALLOW_CPU: "1"
       STRATAGEM_IMAGE_SESSION_MINUTES: "3"
       STRATAGEM_PICTURE_CARD_SECONDS: "180"
@@ -95,6 +94,7 @@ jobs:
           $cards = @(Get-Content (Join-Path $root "logs\report-card.jsonl") | ForEach-Object { ($_ | ConvertFrom-Json).model })
           if ($cards -notcontains "pictures-letters") { throw "No picture report card for the letter reader." }
       - name: Word-piece model reaches 20,000 steps; the next session moves
+        timeout-minutes: 6
         shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"
         run: |
           $root = $env:STRATAGEM_TRAINING_DIR
