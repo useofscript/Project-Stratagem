@@ -611,7 +611,6 @@ pub fn base64_encode(bytes: &[u8]) -> String {
     out
 }
 
-#[cfg(test)]
 pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(text.len() / 4 * 3);
     let mut acc = 0u32;
