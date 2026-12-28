@@ -122,3 +122,80 @@ def test_http_returns_openai_tool_calls(monkeypatch):
         assert not any(d["delta"].get("content") for d in deltas)
     finally:
         server.shutdown()
+
+
+def _sequence_sampler(outputs, seen):
+    """Answers with each output in turn and records each prompt and temperature."""
+    queue = list(outputs)
+
+    def sample(model, tokenizer, input_ids, *, max_tokens, temperature, on_token=None):
+        output = queue.pop(0) if len(queue) > 1 else queue[0]
+        seen.append((tokenizer.decode(input_ids), temperature))
+        for char in output:
+            if on_token:
+                on_token(char)
+        return output, len(input_ids), len(output)
+    return sample
+
+
+GOOD_CALL = chat_format.CALL_TAIL + '{"tool_calls":[{"arguments":{"expression":"2+3"},"name":"calculator"}]}'
+BROKEN_CALL = chat_format.CALL_TAIL + '{"tool_calls":[{"name":"calculator","arguments":{"expression":'
+
+
+def test_call_problem_names_what_is_wrong():
+    assert chat_format.call_problem(">\nHello", [CALC]) is None
+    assert chat_format.call_problem(GOOD_CALL, [CALC]) is None
+    problem, fatal = chat_format.call_problem(BROKEN_CALL, [CALC])
+    assert fatal and problem.startswith("it isn't valid JSON")
+    assert chat_format.call_problem(chat_format.CALL_TAIL, [CALC]) == ("the call was empty", True)
+    assert chat_format.call_problem(chat_format.CALL_TAIL + '{"tool_calls":[]}', [CALC])[1]
+    problem, fatal = chat_format.call_problem(chat_format.CALL_TAIL + '{"tool_calls":[{"arguments":{},"name":"weather"}]}',
+                                              [CALC, CLOCK])
+    assert fatal and problem == 'there is no tool called "weather" (the tools are: calculator, get_time)'
+    problem, fatal = chat_format.call_problem(chat_format.CALL_TAIL + '{"tool_calls":[{"arguments":{},"name":"calculator"}]}',
+                                              chat_format.builtin_tools())
+    assert (problem, fatal) == ("calculator needs expression", False)
+
+
+def test_broken_call_is_retried_with_a_note_and_never_shown(monkeypatch):
+    seen, shown = [], []
+    monkeypatch.setattr(serve, "_sample", _sequence_sampler([BROKEN_CALL, GOOD_CALL], seen))
+    reply = serve.generate_reply(_model(), ByteTokenizer(), [{"role": "user", "content": "2+3?"}], [CALC],
+                                 temperature=0.8, on_token=shown.append)
+    assert reply["tool_calls"] == [{"name": "calculator", "arguments": {"expression": "2+3"}}]
+    assert reply["call_retries"] == 1 and shown == []
+    assert "couldn't be used: it isn't valid JSON" not in seen[0][0]
+    assert "That tool call couldn't be used: it isn't valid JSON" in seen[1][0]
+    assert seen[1][1] < seen[0][1], "the second try is less random"
+    assert reply["completion_tokens"] == len(BROKEN_CALL) + len(GOOD_CALL)
+
+
+def test_call_that_stays_broken_ends_with_a_short_note(monkeypatch):
+    seen, shown = [], []
+    monkeypatch.setattr(serve, "_sample", _sequence_sampler([BROKEN_CALL], seen))
+    reply = serve.generate_reply(_model(), ByteTokenizer(), [{"role": "user", "content": "2+3?"}], [CALC],
+                                 on_token=shown.append)
+    assert len(seen) == 1 + serve.MAX_CALL_RETRIES, "a hard limit on tries"
+    assert reply["tool_calls"] is None and reply["call_retries"] == serve.MAX_CALL_RETRIES
+    assert reply["content"].startswith("(Stratagem tried to use a tool, but wrote the call wrong: it isn't valid JSON")
+    assert "".join(shown) == reply["content"], "only the note is streamed, not the broken JSON"
+
+
+def test_no_retries_keeps_the_first_answer_for_the_report_card(monkeypatch):
+    seen = []
+    monkeypatch.setattr(serve, "_sample", _sequence_sampler([BROKEN_CALL, GOOD_CALL], seen))
+    reply = serve.generate_reply(_model(), ByteTokenizer(), [{"role": "user", "content": "2+3?"}], [CALC],
+                                 temperature=0, call_retries=0)
+    assert len(seen) == 1 and reply["tool_calls"] is None
+    assert reply["content"] == BROKEN_CALL[len(chat_format.CALL_TAIL):]
+
+
+def test_missing_argument_gets_retries_then_goes_to_the_tool(monkeypatch):
+    seen = []
+    missing = chat_format.CALL_TAIL + '{"tool_calls":[{"arguments":{},"name":"calculator"}]}'
+    monkeypatch.setattr(serve, "_sample", _sequence_sampler([missing], seen))
+    calc = {**CALC, "function": {**CALC["function"], "parameters": {**CALC["function"]["parameters"],
+                                                                    "required": ["expression"]}}}
+    reply = serve.generate_reply(_model(), ByteTokenizer(), [{"role": "user", "content": "sum?"}], [calc], temperature=0)
+    assert "calculator needs expression" in seen[1][0] and seen[1][1] == 0, "greedy stays greedy"
+    assert reply["tool_calls"] == [{"name": "calculator", "arguments": {}}], "the tool can say what's missing"

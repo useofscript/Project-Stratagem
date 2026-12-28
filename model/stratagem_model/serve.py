@@ -11,7 +11,8 @@ from .model import StratagemLM
 from .inference import forward_with_cache
 from .tokenizer_loader import load_tokenizer
 from .file_input import FileInputError, decode_data_url, image_format, read_file_bytes
-from .chat_format import (ASSISTANT_OPEN, CALL_TAIL, TEXT_TAIL, ReplyRouter, add_tools, call_body, role_header,
+from .chat_format import (ASSISTANT_OPEN, CALL_TAIL, TEXT_TAIL, ReplyRouter, add_tools, call_body, call_problem,
+                          retry_messages, role_header,
                           tool_names)
 
 MODEL_ID = "stratagem-native"
@@ -322,38 +323,63 @@ def _check_sampling(max_tokens: Any, temperature: Any) -> None:
         raise ValueError("temperature must be between 0 and 2")
 
 
+# Extra tries when the model writes a tool call that can't be used.
+MAX_CALL_RETRIES = 2
+
+
 @torch.inference_mode()
 def generate_reply(model: StratagemLM, tokenizer: Any, messages: list[dict[str, Any]], tools: list[Any],
-                   *, max_tokens: int = 128, temperature: float = 0.8, on_token=None) -> dict[str, Any]:
+                   *, max_tokens: int = 128, temperature: float = 0.8, on_token=None,
+                   call_retries: int = MAX_CALL_RETRIES) -> dict[str, Any]:
     """One assistant turn when tools are offered: an answer or tool calls.
 
-    Returns ``{"content": str | None, "tool_calls": list | None, "prompt_tokens", "completion_tokens"}``.
-    Answer text is streamed through ``on_token``; a tool call is never
-    streamed. A call to a tool that wasn't offered comes back as text and
-    runs nothing.
+    Returns ``{"content": str | None, "tool_calls": list | None, "prompt_tokens", "completion_tokens",
+    "call_retries"}``. Answer text is streamed through ``on_token``; a tool call is never streamed.
+
+    A broken call (not valid JSON, a tool that wasn't offered, a missing
+    required argument) is never run. The model is told what was wrong and
+    gets up to ``call_retries`` more tries, a little less randomly each
+    time (greedy decoding stays greedy); nothing from a failed try is streamed. If it still can't write a
+    usable call, the user sees a short note instead of the broken JSON.
     """
     _check_sampling(max_tokens, temperature)
     if messages_have_images(messages):
         raise ValueError("tools can't be used together with pictures yet")
     offered = tool_names(tools)
-    input_ids = fit_files(lambda chars, query: encode_chat_prompt(messages, tokenizer, file_chars=chars, query=query,
-                                                                   tools=tools),
-                          messages, model.config.context_length)[-model.config.context_length:]
-    router = ReplyRouter(on_token)
-    _, prompt_tokens, completion_tokens = _sample(model, tokenizer, input_ids, max_tokens=max_tokens,
-                                                  temperature=temperature, on_token=router.feed)
-    kind, value = router.finish()
-    if kind == "tool_calls":
-        unknown = [call["name"] for call in value if call["name"] not in offered]
-        if not unknown:
-            return {"content": None, "tool_calls": value, "prompt_tokens": prompt_tokens,
-                    "completion_tokens": completion_tokens}
-        text = f"(Stratagem tried to use a tool that isn't available: {', '.join(unknown)})"
+    history, retries, prompt_total, completion_total = messages, 0, 0, 0
+    while True:
+        input_ids = fit_files(lambda chars, query: encode_chat_prompt(history, tokenizer, file_chars=chars,
+                                                                       query=query, tools=tools),
+                              history, model.config.context_length)[-model.config.context_length:]
+        router = ReplyRouter(on_token)
+        _, prompt_tokens, completion_tokens = _sample(model, tokenizer, input_ids, max_tokens=max_tokens,
+                                                      temperature=temperature, on_token=router.feed)
+        prompt_total += prompt_tokens
+        completion_total += completion_tokens
+        problem = call_problem(router.text, tools)
+        if problem is not None and retries < call_retries:
+            retries += 1
+            history = retry_messages(history, problem[0])
+            temperature = max(0.1, round(temperature * 0.7, 3)) if temperature > 0 else temperature
+            continue
+        break
+    result = {"prompt_tokens": prompt_total, "completion_tokens": completion_total, "call_retries": retries}
+    if problem is not None and problem[1]:
+        kind, value = router.finish(emit=False)
+        unknown = [call["name"] for call in value if call["name"] not in offered] if kind == "tool_calls" else []
+        if unknown:
+            text = f"(Stratagem tried to use a tool that isn't available: {', '.join(unknown)})"
+        elif call_retries == 0:
+            text = value  # no second tries asked for: the broken call is shown as written, as before
+        else:
+            text = f"(Stratagem tried to use a tool, but wrote the call wrong: {problem[0]})"
         if on_token is not None:
             on_token(text)
-        value = text
-    return {"content": value, "tool_calls": None, "prompt_tokens": prompt_tokens,
-            "completion_tokens": completion_tokens}
+        return {"content": text, "tool_calls": None, **result}
+    kind, value = router.finish()
+    if kind == "tool_calls":
+        return {"content": None, "tool_calls": value, **result}
+    return {"content": value, "tool_calls": None, **result}
 
 
 def _sample(model: StratagemLM, tokenizer: Any, input_ids: list[int], *, max_tokens: int, temperature: float,
