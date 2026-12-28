@@ -28,7 +28,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import chat_data
+from . import chat_data, math_data
 
 BASE_NAME = "stratagem-60m"
 CHAT_NAME = "stratagem-chat"
@@ -40,6 +40,9 @@ SAMPLE_QUESTIONS: tuple[tuple[str | None, str], ...] = (
     (None, "What is the capital of France?"),
     (None, "Give me three tips for staying focused."),
     (None, "Write a short Luau function that adds two numbers."),
+    # Kept out of the training data (math_data.HELD_OUT), so these show real maths skill.
+    (None, "I have 3 bags with 8 apples in each. I eat 5 apples. How many are left?"),
+    (None, "Solve 4x + 6 = 30."),
 )
 TOOL_QUESTIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("What is 12 times 7?", ("calculator", "get_time")),
@@ -56,11 +59,13 @@ def ensure_chat_data(data_dir: Path, context: int, trees: Path | None = None) ->
         if (summary.get("context_bytes") == context and summary.get("format") == chat_data.DATA_FORMAT
                 and (data_dir / "train.jsonl").exists()):
             return {**summary, "built_now": False}
+    gsm8k = None
     if trees is not None:
         source = {"name": chat_data.OASST_DATASET, "license": chat_data.OASST_LICENSE, "file": str(trees)}
     else:
         trees, source = chat_data.fetch_oasst(data_dir / "download")
-    summary = chat_data.prepare_chat_data(data_dir, trees, source, context=context)
+        gsm8k = math_data.try_fetch_gsm8k(data_dir / "download")
+    summary = chat_data.prepare_chat_data(data_dir, trees, source, context=context, gsm8k_path=gsm8k)
     return {**summary, "built_now": True}
 
 

@@ -50,9 +50,14 @@ OASST_TREES_PATTERN = re.compile(r"(^|/)[^/]*ready\.trees\.jsonl\.gz$")
 DEFAULT_CONTEXT = 512
 # Bump when the records change, so the training PC rebuilds its chat data.
 # 2: tool-use practice and tool lists added.
-DATA_FORMAT = 2
+# 3: worked maths, calculator practice and GSM8K added (math_data.py).
+DATA_FORMAT = 3
 TOOL_PRACTICE_SHARE = 0.25  # generated tool conversations, per human-written one
 TOOL_LIST_SHARE = 0.2  # human-written conversations also shown with a tool list
+# Maths, per human-written conversation: generated worked examples and
+# calculator calls, and GSM8K's human-written word problems (training split).
+MATHS_PRACTICE_SHARE = 0.15
+GSM8K_SHARE = 0.1
 MIN_ANSWER_BYTES = 120
 SYSTEM_PROMPT_SHARE = 0.25
 # Short, plain setup lines, so the model also learns to answer when the app
@@ -215,6 +220,14 @@ def build_records(trees: Iterable[dict[str, Any]], context: int = DEFAULT_CONTEX
     return records, counts
 
 
+def _record_texts(record: dict[str, Any]) -> list[str]:
+    texts = []
+    for message in record["messages"]:
+        texts.append(message.get("content") or "")
+        texts += [json.dumps(call.get("arguments"), ensure_ascii=False) for call in message.get("tool_calls") or []]
+    return texts
+
+
 def read_trees(path: Path) -> Iterator[dict[str, Any]]:
     opener = gzip.open if path.suffix == ".gz" else open
     with opener(path, "rt", encoding="utf-8") as stream:
@@ -265,13 +278,13 @@ def fetch_oasst(cache_dir: Path, getter: Callable[..., bytes] = _get) -> tuple[P
 
 def prepare_chat_data(out_dir: Path, trees_path: Path, source: dict[str, Any], *,
                       context: int = DEFAULT_CONTEXT, validation_fraction: float = 0.05,
-                      seed: int = 1337) -> dict[str, Any]:
+                      seed: int = 1337, gsm8k_path: Path | None = None) -> dict[str, Any]:
     """Build, split and record the chat data. Writes COMPLETE.json last."""
     out_dir.mkdir(parents=True, exist_ok=True)
     records, counts = build_records(read_trees(trees_path), context=context, seed=seed)
     if not records:
         raise ChatDataError("no chat conversations fit the model's context")
-    from . import tool_data  # needs the package (torch-free parts only)
+    from . import math_data, tool_data  # needs the package (torch-free parts only)
 
     rng = random.Random(seed + 1)
     shown_with_tools = 0
@@ -281,14 +294,22 @@ def prepare_chat_data(out_dir: Path, trees_path: Path, source: dict[str, Any], *
             if changed is not None:
                 records[index] = changed
                 shown_with_tools += 1
-    practice = tool_data.generate(max(1, int(len(records) * TOOL_PRACTICE_SHARE)), context=context, seed=seed)
-    records += practice
+    human = len(records)
+    practice = tool_data.generate(max(1, int(human * TOOL_PRACTICE_SHARE)), context=context, seed=seed)
+    # Generated sums must not give away the report card's maths questions.
+    practice = [r for r in practice if not math_data.is_held_out(_record_texts(r))]
+    gsm8k = math_data.read_gsm8k(gsm8k_path) if gsm8k_path else []
+    maths, maths_counts = math_data.chat_records(
+        max(1, int(human * MATHS_PRACTICE_SHARE)), context=context, seed=seed, gsm8k=gsm8k,
+        gsm8k_count=int(human * GSM8K_SHARE))
+    records += practice + maths
     # The report card's test questions must never be trained on (docs/REPORT_CARD.md).
     from .report_card import drop_leaks
 
     records, counts["report_card_dropped"] = drop_leaks(records)
     counts["chat_shown_with_tools"] = shown_with_tools
     counts["tool_practice"] = len(practice)
+    counts.update(maths_counts)
     raw = out_dir / "conversations.jsonl"
     raw.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records), encoding="utf-8")
     manifest = prepare_sft_dataset([raw], out_dir, validation_fraction=validation_fraction, seed=seed)
@@ -297,6 +318,14 @@ def prepare_chat_data(out_dir: Path, trees_path: Path, source: dict[str, Any], *
     tool_source = {"name": tool_data.SOURCE, "license": tool_data.LICENSE, "count": len(practice),
                    "written_by": "templates and word lists in tool_data.py"}
     sources["sources"].append(tool_source)
+    sources["sources"].append({"name": math_data.SOURCE, "license": math_data.LICENSE,
+                               "count": maths_counts["maths_worked"] + maths_counts["maths_calculator"],
+                               "written_by": "templates and word lists in math_data.py; answers worked out by code"})
+    if maths_counts["maths_gsm8k"]:
+        sources["sources"].append({"name": math_data.GSM8K_NAME, "url": math_data.GSM8K_URL,
+                                   "file": math_data.GSM8K_TRAIN_URL, "license": math_data.GSM8K_LICENSE,
+                                   "sha256": math_data.GSM8K_TRAIN_SHA256, "count": maths_counts["maths_gsm8k"],
+                                   "written_by": "people (grade-school maths problems and worked answers)"})
     (out_dir / "SOURCES.json").write_text(json.dumps(sources, indent=2) + "\n", encoding="utf-8")
     summary = {
         "format": DATA_FORMAT,
@@ -319,6 +348,8 @@ def main(argv: Iterable[str] | None = None) -> None:
     parser.add_argument("--context", type=int, default=DEFAULT_CONTEXT, help="model context in tokens (bytes)")
     parser.add_argument("--validation-fraction", type=float, default=0.05)
     parser.add_argument("--seed", type=int, default=1337)
+    parser.add_argument("--gsm8k", help="GSM8K training file to use instead of downloading it")
+    parser.add_argument("--no-gsm8k", action="store_true", help="leave GSM8K out")
     args = parser.parse_args(list(argv) if argv is not None else None)
     out_dir = Path(args.out_dir)
     if args.trees:
@@ -327,8 +358,16 @@ def main(argv: Iterable[str] | None = None) -> None:
                   "sha256": hashlib.sha256(trees.read_bytes()).hexdigest()}
     else:
         trees, source = fetch_oasst(Path(args.cache_dir) if args.cache_dir else out_dir / "download")
+    from . import math_data
+
+    if args.no_gsm8k:
+        gsm8k = None
+    elif args.gsm8k:
+        gsm8k = Path(args.gsm8k)
+    else:
+        gsm8k = math_data.try_fetch_gsm8k(Path(args.cache_dir) if args.cache_dir else out_dir / "download")
     summary = prepare_chat_data(out_dir, trees, source, context=args.context,
-                                validation_fraction=args.validation_fraction, seed=args.seed)
+                                validation_fraction=args.validation_fraction, seed=args.seed, gsm8k_path=gsm8k)
     print(json.dumps(summary, indent=2))
 
 
