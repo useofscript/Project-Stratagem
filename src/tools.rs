@@ -26,6 +26,8 @@ pub const MAX_NOTE_CHARS: usize = 160;
 pub enum Source {
     Builtin,
     Mcp { server: String },
+    /// `run_python`, in the app's sandbox (see sandbox.rs).
+    Sandbox,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -310,6 +312,14 @@ mod tests {
         assert_eq!(find_tools("order pizza", &tools), "No matching tools.");
         let off = McpServer { enabled: false, ..server(Permission::Allow, &[("weather", "Weather now.", None)]) };
         assert!(catalog(&[off]).iter().all(|tool| tool.name != "weather"));
+    }
+
+    #[test]
+    fn search_finds_the_sandbox_when_it_is_listed() {
+        let mut tools = catalog(&[]);
+        assert_eq!(find_tools("run python code", &tools), "No matching tools.");
+        tools.push(crate::sandbox::spec(Permission::Ask));
+        assert_eq!(find_tools("run python code", &tools), "- run_python(code): Run a short Python program and see what it prints.");
     }
 
     #[test]

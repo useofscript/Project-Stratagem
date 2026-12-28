@@ -112,7 +112,26 @@ impl StratagemApp {
             .inner_margin(egui::Margin::same(14))
             .show(ui, |ui| {
                 ui.label(RichText::new("MCP servers are small programs on this PC that give Stratagem tools, like reading files or searching notes. Only add programs you trust.").color(TEXT));
-                ui.label(RichText::new("Stratagem's chat doesn't call tools yet: the model needs tool training first. Your choices here are saved for its tool system, which always asks the permission you pick before a tool runs.").size(11.5).color(AMBER));
+                ui.label(RichText::new("When Stratagem asks for a tool in the chat, the app checks the permission you pick here before it runs.").size(11.5).color(MUTED));
+            });
+        ui.add_space(12.0);
+        egui::Frame::group(ui.style())
+            .fill(CARD)
+            .stroke(Stroke::new(1.0, BORDER))
+            .inner_margin(egui::Margin::same(14))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Run Python (sandbox)").size(15.0).strong().color(TEXT));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let before = self.settings.sandbox_permission;
+                        permission_picker(ui, "sandbox-permission", &mut self.settings.sandbox_permission);
+                        if before != self.settings.sandbox_permission {
+                            self.save_settings();
+                        }
+                    });
+                });
+                ui.label(RichText::new("Stratagem can run short Python programs in a locked-down folder for each chat. They can't start other programs or read your files, and they stop after 10 seconds. Writing files in that folder or going online always asks first, even with Always allow.").size(11.5).color(MUTED));
             });
         ui.add_space(12.0);
 
