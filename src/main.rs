@@ -22,6 +22,7 @@ mod chat;
 mod chat_ui;
 mod mcp;
 mod mcp_ui;
+mod sandbox;
 mod tools;
 mod training;
 
@@ -84,6 +85,9 @@ struct Settings {
     /// MCP tool servers the user trusts, with their permission choices.
     #[serde(default)]
     mcp_servers: Vec<mcp::McpServer>,
+    /// May Stratagem run Python in its sandbox? Writing files or going online always asks.
+    #[serde(default)]
+    sandbox_permission: mcp::Permission,
 }
 
 impl Default for Settings {
@@ -110,6 +114,7 @@ impl Default for Settings {
             chat_system_prompt: String::new(),
             chat_tools: default_chat_tools(),
             mcp_servers: Vec::new(),
+            sandbox_permission: mcp::Permission::Ask,
         }
     }
 }

@@ -42,6 +42,8 @@ pub(crate) struct ToolRun {
 pub(crate) enum ToolWait {
     /// Waiting for the user to allow or refuse an MCP tool.
     Asking { call: ToolCall, server: String },
+    /// Waiting for the user to allow or refuse running Python in the sandbox.
+    AskingCode { call: ToolCall, needs: crate::sandbox::Needs },
     Running { call: ToolCall, receiver: mpsc::Receiver<Result<String, String>> },
 }
 
@@ -431,6 +433,22 @@ impl StratagemApp {
         ToolWait::Running { call, receiver }
     }
 
+    /// Runs `run_python` in the chat's sandbox folder, off the UI thread.
+    fn run_sandbox(&mut self, ctx: &egui::Context, call: ToolCall, chat_id: &str, allow: crate::sandbox::Needs) -> ToolWait {
+        let (sender, receiver) = mpsc::channel();
+        let python = self.settings.native_python_path.clone();
+        let root = data_dir().join("sandbox");
+        let chat_id = chat_id.to_owned();
+        let code = call.arguments.get("code").and_then(serde_json::Value::as_str).unwrap_or("").to_owned();
+        let wake = ctx.clone();
+        self.log(format!("Running Python in the sandbox (allowed to {})", allow.describe()));
+        thread::spawn(move || {
+            let _ = sender.send(crate::sandbox::run(&python, &root, &chat_id, &code, allow, crate::sandbox::TIMEOUT));
+            wake.request_repaint();
+        });
+        ToolWait::Running { call, receiver }
+    }
+
     /// Runs the tools Stratagem asked for, one at a time, then asks it to go on.
     pub(crate) fn process_tools(&mut self, ctx: &egui::Context) {
         loop {
@@ -439,6 +457,10 @@ impl StratagemApp {
             match run.waiting.take() {
                 Some(ToolWait::Asking { call, server }) => {
                     run.waiting = Some(ToolWait::Asking { call, server });
+                    return;
+                }
+                Some(ToolWait::AskingCode { call, needs }) => {
+                    run.waiting = Some(ToolWait::AskingCode { call, needs });
                     return;
                 }
                 Some(ToolWait::Running { call, receiver }) => match receiver.try_recv() {
@@ -477,7 +499,10 @@ impl StratagemApp {
                 self.add_tool_result(&chat_id, &call, text);
                 continue;
             }
-            let catalog = tools::catalog(&self.settings.mcp_servers);
+            let mut catalog = tools::catalog(&self.settings.mcp_servers);
+            if self.settings.sandbox_permission != Permission::Deny {
+                catalog.push(crate::sandbox::spec(self.settings.sandbox_permission));
+            }
             if let Some(text) = tools::run_builtin(&call.name, &call.arguments, &catalog) {
                 self.add_tool_result(&chat_id, &call, text);
                 continue;
@@ -487,6 +512,20 @@ impl StratagemApp {
                 self.add_tool_result(&chat_id, &call, text);
                 continue;
             };
+            if spec.source == Source::Sandbox {
+                let code = call.arguments.get("code").and_then(serde_json::Value::as_str).unwrap_or("");
+                let needs = crate::sandbox::needs(code);
+                // Writing files or going online always asks, whatever the permission.
+                let wait = if spec.permission == Permission::Allow && !needs.any() {
+                    self.run_sandbox(ctx, call, &chat_id, needs)
+                } else {
+                    ToolWait::AskingCode { call, needs }
+                };
+                if let Some(run) = self.chat.tool_run.as_mut() {
+                    run.waiting = Some(wait);
+                }
+                continue;
+            }
             let Source::Mcp { server } = spec.source.clone() else { continue };
             let wait = match spec.permission {
                 Permission::Allow => self.run_mcp_tool(ctx, call, &server),
@@ -506,7 +545,24 @@ impl StratagemApp {
     fn answer_tool_request(&mut self, ctx: &egui::Context, answer: ToolAnswer) {
         let Some(run) = self.chat.tool_run.as_mut() else { return };
         let chat_id = run.chat_id.clone();
-        let Some(ToolWait::Asking { call, server }) = run.waiting.take() else { return };
+        let waiting = run.waiting.take();
+        if let Some(ToolWait::AskingCode { call, needs }) = waiting {
+            match answer {
+                ToolAnswer::No => self.add_tool_result(&chat_id, &call, "The user said no to running this code.".to_owned()),
+                ToolAnswer::Once | ToolAnswer::Always => {
+                    if answer == ToolAnswer::Always && !needs.any() {
+                        self.settings.sandbox_permission = Permission::Allow;
+                        self.save_settings();
+                    }
+                    let wait = self.run_sandbox(ctx, call, &chat_id, needs);
+                    if let Some(run) = self.chat.tool_run.as_mut() {
+                        run.waiting = Some(wait);
+                    }
+                }
+            }
+            return;
+        }
+        let Some(ToolWait::Asking { call, server }) = waiting else { return };
         match answer {
             ToolAnswer::No => self.add_tool_result(&chat_id, &call, "The user said no to using this tool.".to_owned()),
             ToolAnswer::Once | ToolAnswer::Always => {
@@ -529,10 +585,41 @@ impl StratagemApp {
 
     /// The card that asks before an MCP tool set to "Ask me each time" runs.
     fn tool_request_card(&mut self, ui: &mut egui::Ui) {
-        let Some(ToolWait::Asking { call, server }) = self.chat.tool_run.as_ref().and_then(|run| run.waiting.as_ref()) else { return };
         if self.chat.current.as_deref() != self.chat.tool_run.as_ref().map(|run| run.chat_id.as_str()) {
             return;
         }
+        if let Some(ToolWait::AskingCode { call, needs }) = self.chat.tool_run.as_ref().and_then(|run| run.waiting.as_ref()) {
+            let (code, needs) = (call.arguments.get("code").and_then(serde_json::Value::as_str).unwrap_or("").to_owned(), *needs);
+            let mut answer = None;
+            egui::Frame::NONE
+                .fill(CARD)
+                .stroke(Stroke::new(1.0, AMBER))
+                .corner_radius(12.0)
+                .inner_margin(egui::Margin::symmetric(14, 10))
+                .show(ui, |ui| {
+                    ui.label(RichText::new("Stratagem wants to run this Python code").strong().color(TEXT));
+                    egui::ScrollArea::vertical().max_height(160.0).id_salt("sandbox-code").show(ui, |ui| {
+                        ui.label(RichText::new(&code).size(12.0).monospace().color(MUTED));
+                    });
+                    let allowed = if needs.any() { format!("If you run it, it may also {}.", needs.describe()) } else { "It can only work things out and print.".to_owned() };
+                    let line = format!("It runs in a locked-down folder for this chat, for up to {} seconds. {allowed}", crate::sandbox::TIMEOUT.as_secs());
+                    ui.label(RichText::new(line).size(12.0).color(if needs.any() { AMBER } else { MUTED }));
+                    ui.horizontal(|ui| {
+                        if ui.button("Run once").clicked() { answer = Some(ToolAnswer::Once); }
+                        if !needs.any() && ui.button("Always allow").on_hover_text("Code that only works things out runs without asking. Writing files or going online still asks.").clicked() {
+                            answer = Some(ToolAnswer::Always);
+                        }
+                        if ui.button("Don't run").clicked() { answer = Some(ToolAnswer::No); }
+                    });
+                });
+            ui.add_space(6.0);
+            if let Some(answer) = answer {
+                let ctx = ui.ctx().clone();
+                self.answer_tool_request(&ctx, answer);
+            }
+            return;
+        }
+        let Some(ToolWait::Asking { call, server }) = self.chat.tool_run.as_ref().and_then(|run| run.waiting.as_ref()) else { return };
         let arguments = crate::mcp::shorten(&call.arguments.to_string(), 300);
         let title = format!("Stratagem wants to use {} from {server}", call.name);
         let mut answer = None;
