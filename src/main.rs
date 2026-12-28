@@ -22,6 +22,7 @@ mod chat;
 mod chat_ui;
 mod mcp;
 mod mcp_ui;
+mod recall;
 mod sandbox;
 mod tools;
 mod training;
@@ -88,6 +89,9 @@ struct Settings {
     /// May Stratagem run Python in its sandbox? Writing files or going online always asks.
     #[serde(default)]
     sandbox_permission: mcp::Permission,
+    /// Let Stratagem search old chats and their files (on this PC only).
+    #[serde(default = "default_chat_tools")]
+    chat_memory_search: bool,
 }
 
 impl Default for Settings {
@@ -115,6 +119,7 @@ impl Default for Settings {
             chat_tools: default_chat_tools(),
             mcp_servers: Vec::new(),
             sandbox_permission: mcp::Permission::Ask,
+            chat_memory_search: true,
         }
     }
 }
@@ -1832,6 +1837,8 @@ foreach ($ownerPid in $owners) {
                 ui.label(RichText::new("Lower creativity gives steadier, more repetitive answers. Higher gives more varied ones.").size(11.0).color(MUTED));
                 ui.add_space(6.0);
                 ui.checkbox(&mut self.settings.chat_tools, "Let Stratagem use tools");
+                ui.checkbox(&mut self.settings.chat_memory_search, "Let Stratagem search old chats and their files");
+                ui.label(RichText::new("It looks them up on this PC with a word search and reads back a few short pieces. Nothing leaves your PC.").size(11.0).color(MUTED));
                 ui.label(RichText::new("Stratagem can look up and use the calculator, the clock, its notes for each chat, and your MCP tools in Settings > Tools (MCP). Tools set to \"Ask me each time\" ask in the chat first; \"Never allow\" tools are hidden from it.").size(11.0).color(MUTED));
                 ui.add_space(6.0);
                 ui.label("Instructions sent at the start of every chat (optional)");

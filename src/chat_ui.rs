@@ -433,6 +433,15 @@ impl StratagemApp {
         ToolWait::Running { call, receiver }
     }
 
+    /// `search_memory`: looks back at old chats, and at the part of this chat
+    /// that auto compact has cut from what Stratagem sees.
+    fn search_memory(&self, chat_id: &str, call: &ToolCall) -> String {
+        let query = call.arguments.get("query").and_then(serde_json::Value::as_str).unwrap_or("");
+        let hidden = self.chat.compacted_from.get(chat_id).copied().unwrap_or(0);
+        let passages = crate::recall::passages(&self.chat.chats, Some(chat_id), hidden);
+        crate::recall::answer(query, &passages)
+    }
+
     /// Runs `run_python` in the chat's sandbox folder, off the UI thread.
     fn run_sandbox(&mut self, ctx: &egui::Context, call: ToolCall, chat_id: &str, allow: crate::sandbox::Needs) -> ToolWait {
         let (sender, receiver) = mpsc::channel();
@@ -502,6 +511,14 @@ impl StratagemApp {
             let mut catalog = tools::catalog(&self.settings.mcp_servers);
             if self.settings.sandbox_permission != Permission::Deny {
                 catalog.push(crate::sandbox::spec(self.settings.sandbox_permission));
+            }
+            if self.settings.chat_memory_search {
+                catalog.push(crate::recall::spec());
+                if call.name == crate::recall::TOOL_NAME {
+                    let text = self.search_memory(&chat_id, &call);
+                    self.add_tool_result(&chat_id, &call, text);
+                    continue;
+                }
             }
             if let Some(text) = tools::run_builtin(&call.name, &call.arguments, &catalog) {
                 self.add_tool_result(&chat_id, &call, text);
