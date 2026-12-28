@@ -122,7 +122,7 @@ impl StratagemApp {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Run Python (sandbox)").size(15.0).strong().color(TEXT));
+                    ui.label(RichText::new("Run code (sandbox)").size(15.0).strong().color(TEXT));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let before = self.settings.sandbox_permission;
                         permission_picker(ui, "sandbox-permission", &mut self.settings.sandbox_permission);
@@ -131,7 +131,26 @@ impl StratagemApp {
                         }
                     });
                 });
-                ui.label(RichText::new("Stratagem can run short Python programs in a locked-down folder for each chat. They can't start other programs or read your files, and they stop after 10 seconds. Writing files in that folder or going online always asks first, even with Always allow.").size(11.5).color(MUTED));
+                ui.label(RichText::new("Stratagem can run short Python programs, and shell commands when Docker is set up, in a locked-down folder for each chat. They can't read your other files, and they stop after 10 seconds. Writing files in that folder or going online always asks first, even with Always allow.").size(11.5).color(MUTED));
+                ui.add_space(4.0);
+                let status = self.chat.docker.lock().ok().and_then(|slot| slot.clone());
+                ui.horizontal_wrapped(|ui| {
+                    match &status {
+                        None => {
+                            ui.label(RichText::new("Checking for Docker...").size(11.5).color(MUTED));
+                        }
+                        Some(found) => {
+                            status_dot(ui, if found.ready() { GREEN } else { AMBER });
+                            ui.label(RichText::new(found.describe()).size(11.5).color(if found.ready() { TEXT } else { AMBER }));
+                        }
+                    }
+                    if ui.small_button("Check again").clicked() {
+                        self.chat.check_docker();
+                    }
+                });
+                if status.as_ref().is_some_and(|found| !found.ready()) {
+                    ui.label(RichText::new("How to set up Docker: see docs/SANDBOX.md in the Stratagem repository.").size(11.0).color(MUTED));
+                }
             });
         ui.add_space(12.0);
 

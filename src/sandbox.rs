@@ -26,7 +26,7 @@ use std::{
     fs,
     io::Read,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
     sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant},
@@ -251,18 +251,30 @@ pub fn run(python: &str, root: &Path, chat_id: &str, code: &str, allow: Needs, t
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000);
     }
+    let child = command.spawn().map_err(|error| format!("couldn't start Python ({}): {error}", python.trim()))?;
+    let (status, text) = wait_for(child, timeout, || {});
+    let _ = fs::remove_file(&script);
+    Ok(result_text(status, text, timeout))
+}
+
+/// Reads a started program's output (keeping the first part) until it ends
+/// or `timeout` passes; then `on_timeout` runs and the program is killed.
+fn wait_for(mut child: Child, timeout: Duration, on_timeout: impl FnOnce()) -> (Option<ExitStatus>, String) {
     let started = Instant::now();
-    let mut child = command.spawn().map_err(|error| format!("couldn't start Python ({}): {error}", python.trim()))?;
     let output = Arc::new(Mutex::new(Vec::new()));
-    let readers = [
-        drain(child.stdout.take().expect("piped stdout"), Arc::clone(&output)),
-        drain(child.stderr.take().expect("piped stderr"), Arc::clone(&output)),
-    ];
+    let mut readers = Vec::new();
+    if let Some(stdout) = child.stdout.take() {
+        readers.push(drain(stdout, Arc::clone(&output)));
+    }
+    if let Some(stderr) = child.stderr.take() {
+        readers.push(drain(stderr, Arc::clone(&output)));
+    }
     let status = loop {
         if let Ok(Some(status)) = child.try_wait() {
             break Some(status);
         }
         if started.elapsed() >= timeout {
+            on_timeout();
             let _ = child.kill();
             let _ = child.wait();
             break None;
@@ -272,14 +284,233 @@ pub fn run(python: &str, root: &Path, chat_id: &str, code: &str, allow: Needs, t
     for reader in readers {
         let _ = reader.join();
     }
-    let _ = fs::remove_file(&script);
     let text = output.lock().map(|bytes| shown(&bytes)).unwrap_or_default();
+    (status, text)
+}
+
+fn result_text(status: Option<ExitStatus>, text: String, timeout: Duration) -> String {
     let text = if text.is_empty() { "(it printed nothing)".to_owned() } else { text };
-    Ok(match status {
+    match status {
         None => format!("Stopped after {} seconds.\n{text}", timeout.as_secs()),
         Some(status) if status.success() => text,
         Some(status) => format!("It stopped with an error (exit code {}).\n{text}", status.code().unwrap_or(-1)),
-    })
+    }
+}
+
+// ---------------------------------------------------------------- Docker
+
+/// The container image programs run in. Getting it is a setup step for the
+/// user (`docker pull python:3.12-slim`); the app never downloads it.
+pub const IMAGE: &str = "python:3.12-slim";
+pub const SHELL_TOOL_NAME: &str = "run_shell";
+const CONTAINER_MEMORY: &str = "512m";
+const CONTAINER_CPUS: &str = "1";
+const CONTAINER_PIDS: &str = "64";
+
+/// The shell-command tool, offered only when Docker is ready.
+pub fn shell_spec(permission: Permission) -> ToolSpec {
+    ToolSpec {
+        name: SHELL_TOOL_NAME.to_owned(),
+        description: "Run a shell command in a locked container and see its output.".to_owned(),
+        arguments: vec!["command".to_owned()],
+        source: Source::Sandbox,
+        keywords: "shell command terminal bash sh linux run execute ls grep".to_owned(),
+        permission,
+    }
+}
+
+/// What a shell command seems to want beyond reading and printing.
+pub fn shell_needs(command: &str) -> Needs {
+    let flat = format!(" {} ", command.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase());
+    let writes = [">", " touch ", " mkdir ", " rm ", " rmdir ", " mv ", " cp ", " tee ", "sed -i", " dd ", " truncate ",
+                  " chmod ", " ln ", " unzip ", " tar x", " tar -x", " python", " pip "];
+    let network = [" curl ", " wget ", " pip ", " apt", " git clone", " git pull", " git fetch", " nc ", " ping ",
+                   " ssh ", " scp ", " npm ", " nslookup ", " dig "];
+    Needs {
+        write: writes.iter().any(|word| flat.contains(word)),
+        network: network.iter().any(|word| flat.contains(word)),
+    }
+}
+
+/// What to run in the container.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Job {
+    Python(String),
+    Shell(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum DockerStatus {
+    /// No `docker` program found.
+    NotInstalled,
+    /// Docker is installed but Docker Desktop (its engine) isn't running.
+    NotRunning,
+    /// Docker runs, but the Python image hasn't been downloaded yet.
+    NoImage,
+    Ready { version: String },
+}
+
+impl DockerStatus {
+    pub fn ready(&self) -> bool {
+        matches!(self, DockerStatus::Ready { .. })
+    }
+
+    /// One plain line for Settings.
+    pub fn describe(&self) -> String {
+        match self {
+            DockerStatus::NotInstalled => "Docker isn't installed, so code runs in the Python sandbox and shell commands are off.".to_owned(),
+            DockerStatus::NotRunning => "Docker is installed but not running. Start Docker Desktop. Until then, code runs in the Python sandbox and shell commands are off.".to_owned(),
+            DockerStatus::NoImage => format!("Docker is running, but the Python image is missing. Run: docker pull {IMAGE}. Until then, code runs in the Python sandbox and shell commands are off."),
+            DockerStatus::Ready { version } => format!("Docker {version} is ready: code and shell commands run in a locked container."),
+        }
+    }
+}
+
+/// The `docker` program: on PATH, or where Docker Desktop puts it on Windows.
+pub fn docker_program() -> String {
+    #[cfg(windows)]
+    {
+        for base in [std::env::var_os("ProgramFiles"), Some("C:\\Program Files".into())].into_iter().flatten() {
+            let path = PathBuf::from(base).join("Docker").join("Docker").join("resources").join("bin").join("docker.exe");
+            if path.is_file() {
+                return path.to_string_lossy().into_owned();
+            }
+        }
+    }
+    "docker".to_owned()
+}
+
+fn quiet(program: &str) -> Command {
+    let mut command = Command::new(program);
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    command
+}
+
+/// Runs a short docker command; `None` when `docker` can't be started at all.
+fn docker_says(docker: &str, args: &[&str], timeout: Duration) -> Option<(bool, String)> {
+    let child = quiet(docker).args(args).spawn().ok()?;
+    let (status, text) = wait_for(child, timeout, || {});
+    Some((status.is_some_and(|status| status.success()), text))
+}
+
+/// Is Docker installed, running, and does it have the image? Takes a few seconds at most.
+pub fn docker_status(docker: &str) -> DockerStatus {
+    let Some((running, version)) = docker_says(docker, &["version", "--format", "{{.Server.Version}}"], Duration::from_secs(15)) else {
+        return DockerStatus::NotInstalled;
+    };
+    if !running || version.trim().is_empty() {
+        return DockerStatus::NotRunning;
+    }
+    match docker_says(docker, &["image", "inspect", "--format", "{{.Id}}", IMAGE], Duration::from_secs(15)) {
+        Some((true, _)) => DockerStatus::Ready { version: version.lines().next().unwrap_or("").trim().to_owned() },
+        _ => DockerStatus::NoImage,
+    }
+}
+
+/// The `docker run` arguments: no network unless allowed, memory, CPU and
+/// process limits, a read-only system, no Linux capabilities, an unprivileged
+/// user, and only the chat's folder mounted (read-only unless writes are allowed).
+pub fn docker_args(name: &str, folder: &Path, script: &Path, allow: Needs, job: &Job) -> Vec<String> {
+    let mut args: Vec<String> = [
+        "run", "--rm", "--name", name, "--pull", "never",
+        "--network", if allow.network { "bridge" } else { "none" },
+        "--memory", CONTAINER_MEMORY, "--memory-swap", CONTAINER_MEMORY, "--cpus", CONTAINER_CPUS,
+        "--pids-limit", CONTAINER_PIDS, "--read-only", "--tmpfs", "/tmp:rw,size=64m",
+        "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", "65534:65534",
+        "--env", "HOME=/tmp", "--env", "PYTHONIOENCODING=utf-8", "--workdir", "/work",
+    ]
+    .iter()
+    .map(|arg| (*arg).to_owned())
+    .collect();
+    let mount = |source: &Path, target: &str, read_only: bool| {
+        format!("type=bind,source={},target={target}{}", source.to_string_lossy(), if read_only { ",readonly" } else { "" })
+    };
+    args.push("--mount".to_owned());
+    args.push(mount(folder, "/work", !allow.write));
+    args.push("--mount".to_owned());
+    args.push(mount(script, "/stratagem/program.py", true));
+    args.push(IMAGE.to_owned());
+    match job {
+        Job::Python(_) => args.extend(["python", "-I", "-B", "-X", "utf8", "/stratagem/program.py"].map(str::to_owned)),
+        Job::Shell(command) => args.extend(["sh".to_owned(), "-c".to_owned(), command.clone()]),
+    }
+    args
+}
+
+/// Runs a job in a fresh container that is removed afterwards.
+pub fn run_in_docker(docker: &str, root: &Path, chat_id: &str, job: &Job, allow: Needs, timeout: Duration) -> Result<String, String> {
+    let body = match job {
+        Job::Python(code) | Job::Shell(code) => code,
+    };
+    if body.trim().is_empty() {
+        return Err("there was nothing to run".to_owned());
+    }
+    if body.len() > MAX_CODE {
+        return Err(format!("it is too long (more than {MAX_CODE} characters)"));
+    }
+    let folder = folder_for(root, chat_id);
+    fs::create_dir_all(&folder).map_err(|error| format!("couldn't make the sandbox folder: {error}"))?;
+    let folder = fs::canonicalize(&folder).unwrap_or(folder);
+    #[cfg(unix)]
+    if allow.write {
+        // The container's user isn't this PC's user, so the folder must be open to it.
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&folder, fs::Permissions::from_mode(0o777));
+    }
+    let runs = root.join(".runs");
+    fs::create_dir_all(&runs).map_err(|error| format!("couldn't make the sandbox folder: {error}"))?;
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let script = runs.join(format!("{id}.py"));
+    let program = match job {
+        Job::Python(code) => runner_source(Path::new("/work"), code, allow),
+        Job::Shell(_) => String::new(),
+    };
+    fs::write(&script, program).map_err(|error| format!("couldn't write the program: {error}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&script, fs::Permissions::from_mode(0o644));
+    }
+    let name = format!("stratagem-sandbox-{id}");
+    let child = quiet(docker)
+        .args(docker_args(&name, &folder, &script, allow, job))
+        .spawn()
+        .map_err(|error| format!("couldn't start Docker: {error}"))?;
+    let (status, text) = wait_for(child, timeout, || {
+        let _ = quiet(docker).args(["kill", &name]).status();
+    });
+    let _ = fs::remove_file(&script);
+    Ok(result_text(status, text, timeout))
+}
+
+/// The job a `run_python` or `run_shell` call asks for, and what it seems to need.
+pub fn job_for(tool: &str, arguments: &serde_json::Value) -> (Job, Needs) {
+    if tool == SHELL_TOOL_NAME {
+        let command = arguments.get("command").and_then(serde_json::Value::as_str).unwrap_or("").to_owned();
+        let found = shell_needs(&command);
+        (Job::Shell(command), found)
+    } else {
+        let code = arguments.get("code").and_then(serde_json::Value::as_str).unwrap_or("").to_owned();
+        let found = needs(&code);
+        (Job::Python(code), found)
+    }
+}
+
+/// Runs a job the best way this PC allows: in Docker when it's ready,
+/// otherwise Python in the Python sandbox (shell commands need Docker).
+pub fn run_job(docker_ready: bool, python: &str, root: &Path, chat_id: &str, job: &Job, allow: Needs) -> Result<String, String> {
+    if docker_ready {
+        return run_in_docker(&docker_program(), root, chat_id, job, allow, TIMEOUT);
+    }
+    match job {
+        Job::Python(code) => run(python, root, chat_id, code, allow, TIMEOUT),
+        Job::Shell(_) => Err("shell commands need Docker, which isn't ready on this PC".to_owned()),
+    }
 }
 
 #[cfg(test)]
@@ -359,6 +590,76 @@ mod tests {
         let error = run("raise ValueError('nope')", Needs::default());
         assert!(error.starts_with("It stopped with an error") && error.contains("ValueError: nope"), "{error}");
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn shell_needs_spots_writes_and_network() {
+        assert_eq!(shell_needs("ls -la && cat notes.txt"), Needs::default());
+        assert!(shell_needs("echo hi > out.txt").write);
+        assert!(shell_needs("mkdir build").write);
+        assert!(shell_needs("curl https://example.com").network);
+        let both = shell_needs("pip install requests");
+        assert!(both.write && both.network);
+    }
+
+    #[test]
+    fn container_is_locked_down_unless_allowed() {
+        let folder = Path::new("/data/sandbox/chat-1");
+        let script = Path::new("/data/sandbox/.runs/abc.py");
+        let args = docker_args("box", folder, script, Needs::default(), &Job::Python("print(1)".into()));
+        let joined = args.join(" ");
+        for part in ["--network none", "--memory 512m", "--memory-swap 512m", "--cpus 1", "--pids-limit 64", "--read-only",
+                     "--cap-drop ALL", "no-new-privileges", "--user 65534:65534", "--pull never", "--rm"] {
+            assert!(joined.contains(part), "missing {part} in {joined}");
+        }
+        assert!(joined.contains("type=bind,source=/data/sandbox/chat-1,target=/work,readonly"));
+        assert!(joined.contains("target=/stratagem/program.py,readonly"));
+        assert!(joined.ends_with(&format!("{IMAGE} python -I -B -X utf8 /stratagem/program.py")));
+        let open = docker_args("box", folder, script, Needs { write: true, network: true }, &Job::Shell("ls; echo 'a b'".into()));
+        let joined = open.join(" ");
+        assert!(joined.contains("--network bridge") && joined.contains("target=/work --mount"));
+        assert_eq!(open[open.len() - 3..], ["sh".to_owned(), "-c".to_owned(), "ls; echo 'a b'".to_owned()], "the command stays one argument");
+    }
+
+    #[test]
+    fn docker_status_reads_plainly_and_a_missing_docker_is_not_installed() {
+        assert_eq!(docker_status("/no/such/docker-program"), DockerStatus::NotInstalled);
+        assert!(DockerStatus::NoImage.describe().contains("docker pull python:3.12-slim"));
+        assert!(DockerStatus::Ready { version: "29.1".into() }.ready());
+        assert!(!DockerStatus::NotRunning.ready());
+        let (job, found) = job_for(SHELL_TOOL_NAME, &serde_json::json!({"command": "touch a"}));
+        assert_eq!((job, found.write), (Job::Shell("touch a".into()), true));
+        assert_eq!(job_for(TOOL_NAME, &serde_json::json!({"code": "print(2)"})).0, Job::Python("print(2)".into()));
+        let root = temp_root();
+        let refused = run_job(false, "python3", &root, "c", &Job::Shell("ls".into()), Needs::default()).unwrap_err();
+        assert!(refused.contains("need Docker"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Runs only where Docker is running and has the image (not on the Windows build machine).
+    #[test]
+    fn jobs_run_in_a_real_container_when_docker_is_ready() {
+        let docker = docker_program();
+        if !docker_status(&docker).ready() {
+            eprintln!("Docker isn't ready on this machine: the container tests are left out");
+            return;
+        }
+        let root = temp_root();
+        let run = |job: Job, allow: Needs| run_in_docker(&docker, &root, "chat-1", &job, allow, Duration::from_secs(30)).unwrap();
+        assert_eq!(run(Job::Python("print(6 * 7)".into()), Needs::default()), "42");
+        assert_eq!(run(Job::Shell("echo hello && whoami 2>/dev/null || id -u".into()), Needs::default()).lines().next(), Some("hello"));
+        let blocked = run(Job::Shell("echo hi > out.txt".into()), Needs::default());
+        assert!(blocked.contains("Read-only file system"), "{blocked}");
+        let written = run(Job::Shell("echo hi > out.txt && cat out.txt".into()), Needs { write: true, network: false });
+        assert_eq!(written, "hi");
+        assert!(root.join("chat-1").join("out.txt").is_file());
+        let outside = run(Job::Shell("ls /data /home/* 2>&1; cat /etc/hostname > /dev/null; echo done".into()), Needs::default());
+        assert!(outside.ends_with("done"));
+        let offline = run(Job::Shell("python -c \"import socket; socket.create_connection(('1.1.1.1', 80), timeout=3)\"".into()), Needs::default());
+        assert!(offline.starts_with("It stopped with an error"), "{offline}");
+        let slow = run_in_docker(&docker, &root, "chat-1", &Job::Shell("sleep 30".into()), Needs::default(), Duration::from_secs(3)).unwrap();
+        assert!(slow.starts_with("Stopped after 3 seconds."), "{slow}");
+        fs::remove_dir_all(&root).unwrap_or_default();
     }
 
     #[test]
