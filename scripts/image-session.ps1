@@ -219,7 +219,8 @@ print(json.dumps({"cuda_available": available,
             Remove-Item -LiteralPath $cardFile -Force -ErrorAction SilentlyContinue
         } else {
             $pictureCardError = "the picture report card could not be taken (exit code $LASTEXITCODE; see the log)"
-            Write-Host "Could not take the picture report card (exit code $LASTEXITCODE)."
+            Write-Host "Could not take the picture report card (exit code $LASTEXITCODE). Last lines of the log:"
+            Get-Content -LiteralPath $sessionLog -Tail 40 | ForEach-Object { Write-Host "  $_" }
         }
     }
     $batchSize = if ($smoke) { 8 } else { 64 }

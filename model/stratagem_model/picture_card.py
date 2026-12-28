@@ -17,7 +17,9 @@ letter-by-letter reader and the word-piece one, so the two can be compared.
 from __future__ import annotations
 
 import argparse
+import faulthandler
 import hashlib
+import os
 import json
 import re
 import sys
@@ -167,7 +169,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--device", default="auto")
     parser.add_argument("--workspace", type=Path)
     parser.add_argument("--markdown", type=Path, help="also write the summary section here")
+    parser.add_argument("--time-limit", type=float,
+                        default=float(os.environ.get("STRATAGEM_PICTURE_CARD_SECONDS", "600")),
+                        help="stop (and show where it was) after this many seconds, so a stuck card "
+                             "can never hold up the training PC")
     args = parser.parse_args(argv)
+    if args.time_limit > 0:
+        faulthandler.dump_traceback_later(args.time_limit, exit=True)
     model = args.model or CARD_MODELS.get(args.checkpoint.name, args.checkpoint.name)
     try:
         markdown = session_cards(args.root, args.checkpoint, model, args.images, device=args.device,
@@ -175,6 +183,8 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError) as exc:
         print(f"Picture report card failed: {exc}", file=sys.stderr)
         return 1
+    finally:
+        faulthandler.cancel_dump_traceback_later()
     if args.markdown:
         args.markdown.write_text(markdown, encoding="utf-8")
     print(markdown)

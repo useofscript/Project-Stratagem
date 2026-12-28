@@ -66,6 +66,7 @@ jobs:
     env:
       STRATAGEM_ALLOW_CPU: "1"
       STRATAGEM_IMAGE_SESSION_MINUTES: "3"
+      STRATAGEM_PICTURE_CARD_SECONDS: "180"
       STRATAGEM_IMAGE_TRAIN_EXTRA_ARGS: "--image-size 32 --patch-size 8 --vision-width 16 --vision-heads 2 --vision-layers 1 --batch-size 4 --warmup-steps 0 --eval-samples 1 --steps 3 --device cpu"
     steps:
       - uses: actions/checkout@v4
