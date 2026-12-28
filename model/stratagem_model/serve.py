@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 import torch
 from .config import ModelConfig
 from .model import StratagemLM
-from .inference import forward_with_cache
+from .inference import KVCache, forward_into, slide_keep
 from .tokenizer_loader import load_tokenizer
 from .file_input import FileInputError, decode_data_url, image_format, read_file_bytes
 from .chat_format import (ASSISTANT_OPEN, CALL_TAIL, TEXT_TAIL, ReplyRouter, add_tools, call_body, call_problem,
@@ -311,8 +311,9 @@ def generate_completion(model: StratagemLM, tokenizer: Any, messages: list[dict[
         vlm, vision_tokenizer = vision
         return generate_with_images(vlm, vision_tokenizer, messages, max_tokens=max_tokens,
                                     temperature=temperature, on_token=on_token)
-    input_ids = fit_files(lambda chars, query: encode_chat_prompt(messages, tokenizer, file_chars=chars, query=query),
-                          messages, model.config.context_length)[-model.config.context_length:]
+    input_ids = fit_conversation(
+        lambda kept, chars, query: encode_chat_prompt(kept, tokenizer, file_chars=chars, query=query),
+        messages, model.config.context_length, max_tokens)
     return _sample(model, tokenizer, input_ids, max_tokens=max_tokens, temperature=temperature, on_token=on_token)
 
 
@@ -352,9 +353,9 @@ def generate_reply(model: StratagemLM, tokenizer: Any, messages: list[dict[str, 
     offered = tool_names(usable)
     history, retries, prompt_total, completion_total = messages, 0, 0, 0
     while True:
-        input_ids = fit_files(lambda chars, query: encode_chat_prompt(history, tokenizer, file_chars=chars,
-                                                                       query=query, tools=tools),
-                              history, model.config.context_length)[-model.config.context_length:]
+        input_ids = fit_conversation(
+            lambda kept, chars, query: encode_chat_prompt(kept, tokenizer, file_chars=chars, query=query, tools=tools),
+            history, model.config.context_length, max_tokens)
         router = ReplyRouter(on_token)
         _, prompt_tokens, completion_tokens = _sample(model, tokenizer, input_ids, max_tokens=max_tokens,
                                                       temperature=temperature, on_token=router.feed)
@@ -388,36 +389,39 @@ def generate_reply(model: StratagemLM, tokenizer: Any, messages: list[dict[str, 
 
 def _sample(model: StratagemLM, tokenizer: Any, input_ids: list[int], *, max_tokens: int, temperature: float,
             on_token=None) -> tuple[str, int, int]:
-    prompt_tokens = len(input_ids)
-    tokens = torch.tensor([input_ids], dtype=torch.long, device=next(model.parameters()).device)
+    context = model.config.context_length
+    history = list(input_ids)[-context:]
+    prompt_tokens = len(history)
+    device = next(model.parameters()).device
     generated: list[int] = []
     utf8_decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
     was_training = model.training
     model.eval()
+    cache = KVCache(model)
     try:
-        logits, cache = forward_with_cache(model, tokens)
+        logits, _ = forward_into(model, torch.tensor([history], dtype=torch.long, device=device), cache)
         for step in range(max_tokens):
-            next_logits = logits[:, -1, :]
+            next_logits = logits[:, -1, :].float()
             next_id = (torch.argmax(next_logits, dim=-1, keepdim=True) if temperature == 0
                        else torch.multinomial(torch.softmax(next_logits / float(temperature), dim=-1), 1))
             token_id = int(next_id.item())
             if token_id == tokenizer.eos_id:
                 break
             generated.append(token_id)
+            history.append(token_id)
             if on_token is not None:
                 delta = utf8_decoder.decode(_token_bytes(tokenizer, token_id), final=False)
                 if delta:
                     on_token(delta)
-            tokens = torch.cat((tokens, next_id), dim=1)
             if step + 1 < max_tokens:
-                cache_length = cache[0][0].size(-2) if cache is not None else model.config.context_length
-                if cache is not None and cache_length < model.config.context_length:
-                    logits, cache = forward_with_cache(model, next_id, cache)
+                if cache.free:
+                    logits, _ = forward_into(model, next_id, cache)
                 else:
-                    # Once the absolute-position context is full, preserve the
-                    # model's existing sliding-window behavior via full prefill.
-                    logits, _ = model(tokens[:, -model.config.context_length:])
-                    cache = None
+                    # The window is full: keep the newest three quarters and read them again
+                    # once, then go back to one cheap step per token.
+                    cache.reset()
+                    recent = torch.tensor([history[-slide_keep(context):]], dtype=torch.long, device=device)
+                    logits, _ = forward_into(model, recent, cache)
     finally:
         try:
             if on_token is not None:
@@ -427,6 +431,74 @@ def _sample(model: StratagemLM, tokenizer: Any, input_ids: list[int], *, max_tok
         finally:
             model.train(was_training)
     return tokenizer.decode(generated), prompt_tokens, len(generated)
+
+
+def answer_room(context_length: int, max_tokens: int) -> int:
+    """Tokens kept free for the answer when a long chat is cut down to fit."""
+    return max(1, min(max_tokens, context_length // 4))
+
+
+def _keeps(message: Any) -> bool:
+    return isinstance(message, dict) and message.get("role") == "system"
+
+
+def _newest_user(messages: list[Any]) -> int:
+    for index in range(len(messages) - 1, -1, -1):
+        if isinstance(messages[index], dict) and messages[index].get("role") == "user":
+            return index
+    return len(messages) - 1
+
+
+def trim_history(messages: list[Any], drop: int) -> list[Any]:
+    """``messages`` without its ``drop`` oldest turns.
+
+    System messages, the newest user message and everything after it always
+    stay. After the cut the history starts again at a user message, so a tool
+    result is never left without the call that asked for it.
+    """
+    if drop <= 0 or not isinstance(messages, list):
+        return messages
+    removable = [index for index, message in enumerate(messages[:_newest_user(messages)]) if not _keeps(message)]
+    removed = set(removable[:drop])
+    for index in removable[drop:]:
+        if isinstance(messages[index], dict) and messages[index].get("role") == "user":
+            break
+        removed.add(index)
+    return [message for index, message in enumerate(messages) if index not in removed]
+
+
+def fit_conversation(encode, messages: list[Any], context_length: int, max_tokens: int) -> list[int]:
+    """Prompt tokens for ``messages`` that leave room for the answer.
+
+    ``encode(messages, file_chars, query)`` returns the token list. A chat
+    that is too long first gets shorter file excerpts, then loses its oldest
+    turns (system notes and the newest question stay) until a little room is
+    left for the answer. If even the newest question doesn't leave that room,
+    the prompt may fill the whole window, and only as a last resort is the
+    start of what is left cut off.
+    """
+    budget = max(1, context_length - answer_room(context_length, max_tokens))
+
+    def attempt(drop: int, limit: int) -> list[int]:
+        kept = trim_history(messages, drop)
+        return fit_files(lambda chars, query: encode(kept, chars, query), kept, limit)
+
+    ids = attempt(0, budget)
+    if len(ids) <= budget or not isinstance(messages, list):
+        return ids
+    removable = sum(1 for message in messages[:_newest_user(messages)] if not _keeps(message))
+    for limit in (budget, context_length):
+        low, high, best = 0 if limit != budget else 1, removable, None
+        while low <= high:  # fewest dropped turns that fit
+            middle = (low + high) // 2
+            candidate = attempt(middle, limit)
+            if len(candidate) <= limit:
+                best, high = candidate, middle - 1
+            else:
+                low = middle + 1
+        if best is not None:
+            return best
+    return attempt(removable, context_length)[-context_length:]
 
 def load_model(checkpoint: str | Path, device_name: str = "auto"):
     directory = Path(checkpoint)
