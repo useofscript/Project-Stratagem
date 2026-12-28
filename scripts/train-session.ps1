@@ -11,7 +11,14 @@ $corpus = if ($env:STRATAGEM_CORPUS_PATH) { $env:STRATAGEM_CORPUS_PATH } else { 
 $corpus = [IO.Path]::GetFullPath($corpus)
 $validationCorpus = $env:STRATAGEM_VALIDATION_CORPUS_PATH
 if ($validationCorpus) { $validationCorpus = [IO.Path]::GetFullPath($validationCorpus) }
-$checkpoint = Join-Path $trainingRoot "checkpoints\stratagem-60m"
+# Since Dec 2026 the text model reads word pieces from its own word splitter
+# (model/stratagem_model/stratagem_bpe.py). The older letter-by-letter run in
+# checkpoints\stratagem-60m is left as it was.
+$modelName = "stratagem-bpe"
+$checkpoint = Join-Path $trainingRoot "checkpoints\$modelName"
+$tokenizerPath = if ($env:STRATAGEM_TOKENIZER_PATH) { $env:STRATAGEM_TOKENIZER_PATH } else { Join-Path $trainingRoot "tokenizer\stratagem-words-16k.json" }
+$tokenizerPath = [IO.Path]::GetFullPath($tokenizerPath)
+$tokenCacheDir = Join-Path $trainingRoot "token-cache"
 $python = if ($env:STRATAGEM_PYTHON) { $env:STRATAGEM_PYTHON } else { "python" }
 $steps = if ($env:STRATAGEM_SESSION_STEPS) { [int]$env:STRATAGEM_SESSION_STEPS } else { 1000000 }
 $minutes = if ($env:STRATAGEM_SESSION_MINUTES) { [double]$env:STRATAGEM_SESSION_MINUTES } else { 18 }
@@ -102,23 +109,46 @@ print(json.dumps({
     }
     if (-not $deviceInfo.cuda_available) { Write-Warning "CPU training explicitly enabled; this will be substantially slower." }
 
+    # The word splitter is learned once from the training text and then kept,
+    # because a different splitter would mean starting training over.
+    if (-not (Test-Path -LiteralPath $tokenizerPath -PathType Leaf)) {
+        $vocab = if ($env:STRATAGEM_TINY_MODEL -eq "1") { "600" } else { "16384" }
+        $sampleMb = if ($env:STRATAGEM_TINY_MODEL -eq "1") { "2" } else { "400" }
+        Write-Host "Learning Stratagem's word splitter ($vocab word pieces) from $sampleMb MB of the training text..."
+        $null = New-Item -ItemType Directory -Force -Path (Split-Path -Parent $tokenizerPath)
+        & $python -m stratagem_model.tokenizer_train --input $corpus --out $tokenizerPath --vocab-size $vocab --sample-mb $sampleMb
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $tokenizerPath -PathType Leaf)) { throw "Could not learn the word splitter (exit code $LASTEXITCODE)." }
+    }
+    Write-Host "Word splitter: $tokenizerPath"
+    # Learning the splitter happens once; take its time out of this session's
+    # training so the job stays inside its time limit.
+    $trainMinutes = [math]::Max(3, $minutes - ([DateTime]::UtcNow - $sessionStarted).TotalMinutes + 1)
+
     $trainArgs = @(
         "-m", "stratagem_model.train",
         "--data", $corpus,
+        "--tokenizer", $tokenizerPath,
+        "--token-cache-dir", $tokenCacheDir,
         "--out", $checkpoint,
         "--steps", "$steps",
         "--checkpoint-every", "500",
-        "--max-minutes", "$minutes"
+        "--max-minutes", ([string][math]::Round($trainMinutes, 2))
     )
     if ($env:STRATAGEM_TINY_MODEL -eq "1") {
         # Only for the CI check of this script on a CPU-only Windows machine.
         # Context 128 so the chat session check can fine-tune this tiny model on short chats.
         $trainArgs += @("--context", "128", "--width", "32", "--heads", "2", "--layers", "1", "--batch-size", "2", "--grad-accum", "1", "--warmup-steps", "2")
-        $bytesPerStep = 128 * 2 * 1
+        $tokensPerStep = 128 * 2 * 1
     } else {
-        # 1.5e-4 since Dec 25 2026: at 3e-4 the run diverged after ~230k steps.
-        $trainArgs += @("--context", "512", "--width", "640", "--heads", "10", "--layers", "12", "--batch-size", "16", "--grad-accum", "2", "--warmup-steps", "1000", "--learning-rate", "1.5e-4")
-        $bytesPerStep = 512 * 16 * 2
+        # Word-piece model (Dec 2026): a 2048-piece reading window (about 8,000
+        # letters, 16x the old 512 letters). The learning rate warms up, then
+        # slowly falls to a tenth over 100,000 steps and stays there: the old
+        # letter model trained at a constant rate and fell apart twice.
+        # --fit-memory halves the micro-batch if the graphics card runs short.
+        $trainArgs += @("--context", "2048", "--width", "640", "--heads", "10", "--layers", "12", "--batch-size", "8", "--grad-accum", "2",
+            "--warmup-steps", "1000", "--learning-rate", "3e-4", "--total-steps", "100000", "--min-lr-ratio", "0.1",
+            "--weight-decay", "0.1", "--fit-memory")
+        $tokensPerStep = 2048 * 8 * 2
     }
     if ($validationCorpus) { $trainArgs += @("--validation-data", $validationCorpus) }
 
@@ -310,8 +340,9 @@ print(json.dumps({
         end_step = $finalStep
         start_loss = $firstLoss
         end_loss = $lastMetric.loss
-        seen = ($finalStep - $initialStep) * $bytesPerStep
-        seen_unit = "letters and symbols of text"
+        seen = ($finalStep - $initialStep) * $tokensPerStep
+        seen_unit = "word pieces of text"
+        model = $modelName
         note = $archivedNote
         run = $env:GITHUB_RUN_ID
     })
@@ -333,6 +364,7 @@ print(json.dumps({
     }
     Write-SessionReport -Python $python -TrainingRoot $trainingRoot -Entry ([ordered]@{
         kind = "text"
+        model = $modelName
         status = "failed"
         started = $sessionStarted.ToString("o")
         finished = [DateTime]::UtcNow.ToString("o")

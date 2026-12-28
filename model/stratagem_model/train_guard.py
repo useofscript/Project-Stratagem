@@ -37,8 +37,17 @@ MARGIN = 0.5
 GOOD_FILES = ("model.pt", "config.json", "tokenizer.json", "training_state.pt")
 
 
-def text_losses(history_path: Path) -> list[float]:
-    """Final losses of successful text sessions, oldest first."""
+LEGACY_MODEL = "stratagem-60m"
+
+
+def text_losses(history_path: Path, model: str | None = None) -> list[float]:
+    """Final losses of successful text sessions, oldest first.
+
+    With ``model``, only that run's sessions count: a run with another word
+    splitter measures its error score per word piece instead of per letter, so
+    the two runs' numbers can't be compared. Sessions saved before runs were
+    named belong to ``stratagem-60m``.
+    """
     if not history_path.exists():
         return []
     losses = []
@@ -48,6 +57,8 @@ def text_losses(history_path: Path) -> list[float]:
         except json.JSONDecodeError:
             continue
         if isinstance(row, dict) and row.get("kind") == "text" and row.get("status") == "success":
+            if model is not None and row.get("model", LEGACY_MODEL) != model:
+                continue
             try:
                 losses.append(float(row["end_loss"]))
             except (KeyError, TypeError, ValueError):
@@ -92,7 +103,7 @@ def _config(directory: Path) -> Any:
 
 def before(checkpoint: Path, history: Path, snapshot: Path | None = None) -> dict[str, Any]:
     """Decide how this session starts. Moves a broken run aside if needed."""
-    losses = text_losses(history)
+    losses = text_losses(history, checkpoint.name)
     usual = usual_loss(losses[:-1]) if losses else None
     latest = losses[-1] if losses else None
     if latest is None or not diverged(latest, usual) or not (checkpoint / "model.pt").exists():
@@ -127,7 +138,7 @@ def before(checkpoint: Path, history: Path, snapshot: Path | None = None) -> dic
 
 def after(checkpoint: Path, history: Path, loss: float) -> dict[str, Any]:
     """After a saved session: keep a good copy if the loss looks normal."""
-    usual = usual_loss(text_losses(history))
+    usual = usual_loss(text_losses(history, checkpoint.name))
     if diverged(loss, usual):
         return {"healthy": False, "loss": loss, "usual_loss": usual}
     _copy_dir(checkpoint, checkpoint.with_name(checkpoint.name + "-good"), GOOD_FILES)
