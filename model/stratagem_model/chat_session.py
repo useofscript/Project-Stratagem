@@ -97,10 +97,36 @@ def _report(directory: Path) -> dict[str, Any] | None:
         return None
 
 
-def pick_base(checkpoints: Path) -> Path:
-    """The book-and-code model to fine-tune: the word-piece model once it exists."""
+MIN_BASE_STEPS = 20_000  # about a day of book sessions before chat moves to the word-piece model
+
+
+def base_steps(history: Path, name: str) -> int:
+    """Training steps the named book-and-code run has reached, from the session history."""
+    steps = 0
+    try:
+        lines = history.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return 0
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(row, dict) and row.get("kind") == "text" and row.get("model") == name:
+            try:
+                steps = max(steps, int(row.get("end_step") or 0))
+            except (TypeError, ValueError):
+                continue
+    return steps
+
+
+def pick_base(checkpoints: Path, history: Path | None = None, min_steps: int = MIN_BASE_STEPS) -> Path:
+    """The book-and-code model to fine-tune: the word-piece model once it has
+    trained long enough to be worth chatting with, otherwise the older one."""
     base = checkpoints / BASE_NAME
-    return base if (base / "model.pt").is_file() else checkpoints / LEGACY_BASE_NAME
+    ready = (base / "model.pt").is_file() and (
+        history is None or base_steps(history, BASE_NAME) >= min_steps)
+    return base if ready else checkpoints / LEGACY_BASE_NAME
 
 
 def base_shape(base: Path) -> tuple[int | None, bool]:
@@ -132,6 +158,14 @@ def should_keep(new: dict[str, Any], current_dir: Path, validation_sha256: str,
     return False, "the earlier chat model still answers the held-out questions better, so it was kept"
 
 
+def _tokenizer_changed(current: Path, meta: dict[str, Any]) -> bool:
+    try:
+        old = json.loads((current / "chat_session.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    return meta.get("tokenizer_sha256") is not None and old.get("tokenizer_sha256") != meta.get("tokenizer_sha256")
+
+
 def promote(work: Path, checkpoints: Path, meta: dict[str, Any]) -> Path:
     """Copy the best weights from ``work`` into ``stratagem-chat``, keeping one earlier copy."""
     staging = checkpoints / f"{CHAT_NAME}.new"
@@ -142,7 +176,12 @@ def promote(work: Path, checkpoints: Path, meta: dict[str, Any]) -> Path:
         shutil.copy2(work / name, staging / name)
     (staging / "chat_session.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
     current, previous = checkpoints / CHAT_NAME, checkpoints / PREVIOUS_NAME
-    if current.exists():
+    if current.exists() and _tokenizer_changed(current, meta):
+        # The last chat model of the older word splitter is kept for good,
+        # not in the one "previous" slot that the next session replaces.
+        keep = checkpoints / f"{CHAT_NAME}-before-{time.strftime('%Y%m%d-%H%M%S')}"
+        current.rename(keep)
+    elif current.exists():
         if previous.exists():
             shutil.rmtree(previous)
         current.rename(previous)
@@ -205,10 +244,17 @@ def sample_answers(checkpoint: Path, validation: Path, *, max_tokens: int = 200,
 
 def run_session(root: Path, *, minutes: float, steps: int, context: int | None, batch_size: int, grad_accum: int,
                 learning_rate: float, warmup: int, eval_every: int, trees: Path | None = None,
-                log_path: Path | None = None, python: str = sys.executable) -> dict[str, Any]:
+                log_path: Path | None = None, python: str = sys.executable,
+                min_base_steps: int = MIN_BASE_STEPS) -> dict[str, Any]:
     started = time.monotonic()
     checkpoints = root / "checkpoints"
-    base = pick_base(checkpoints)
+    history = root / "logs" / "sessions.jsonl"
+    base = pick_base(checkpoints, history, min_base_steps)
+    if base.name == LEGACY_BASE_NAME and (checkpoints / BASE_NAME / "model.pt").is_file():
+        return {"status": "skipped", "steps_completed": 0,
+                "note": (f"The new word-piece book model has {base_steps(history, BASE_NAME):,} of the "
+                         f"{min_base_steps:,} training steps it needs before chat training moves to it, so "
+                         "this session waited and the app keeps its current chat model.")}
     if not (base / "model.pt").is_file():
         raise FileNotFoundError(f"no book-and-code model to start from at {base}")
     base_context, word_pieces = base_shape(base)
@@ -308,6 +354,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--learning-rate", type=float, default=1e-4)
     parser.add_argument("--warmup-steps", type=int, default=100)
     parser.add_argument("--eval-every", type=int, default=250)
+    parser.add_argument("--min-base-steps", type=int, default=MIN_BASE_STEPS,
+                        help="steps the word-piece book model needs before chat training moves to it")
     parser.add_argument("--trees", help="local OASST trees file (tests); otherwise downloaded once")
     args = parser.parse_args(argv)
     result = run_session(
@@ -315,6 +363,7 @@ def main(argv: list[str] | None = None) -> None:
         batch_size=args.batch_size, grad_accum=args.grad_accum, learning_rate=args.learning_rate,
         warmup=args.warmup_steps, eval_every=args.eval_every,
         trees=Path(args.trees) if args.trees else None, log_path=Path(args.log) if args.log else None,
+        min_base_steps=args.min_base_steps,
     )
     Path(args.result).write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(json.dumps({k: v for k, v in result.items() if k != "samples"}, indent=2))

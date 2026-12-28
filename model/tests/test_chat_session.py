@@ -28,7 +28,7 @@ def _trees(path, count=60):
 def _session(root, trees):
     return chat_session.run_session(root, minutes=5, steps=4, context=128, batch_size=2, grad_accum=1,
                                     learning_rate=1e-3, warmup=1, eval_every=2, trees=trees,
-                                    log_path=root / "logs" / "chat.log")
+                                    log_path=root / "logs" / "chat.log", min_base_steps=0)
 
 
 def test_session_builds_data_trains_keeps_model_and_samples(tmp_path):
@@ -83,3 +83,36 @@ def test_new_word_splitter_replaces_the_old_chat_model_and_picks_the_new_base(tm
     (checkpoints / chat_session.BASE_NAME).mkdir()
     (checkpoints / chat_session.BASE_NAME / "model.pt").write_text("x")
     assert chat_session.pick_base(checkpoints).name == chat_session.BASE_NAME
+
+
+def test_chat_waits_for_the_word_piece_model_and_keeps_the_old_chat_model(tmp_path):
+    checkpoints = tmp_path / "checkpoints"
+    for name in (chat_session.LEGACY_BASE_NAME, chat_session.BASE_NAME):
+        (checkpoints / name).mkdir(parents=True)
+        (checkpoints / name / "model.pt").write_text("x")
+    history = tmp_path / "logs" / "sessions.jsonl"
+    history.parent.mkdir()
+    history.write_text(json.dumps({"kind": "text", "status": "success", "model": chat_session.BASE_NAME,
+                                   "end_step": 929}) + "\n")
+    assert chat_session.pick_base(checkpoints, history).name == chat_session.LEGACY_BASE_NAME
+    result = chat_session.run_session(tmp_path, minutes=5, steps=1, context=None, batch_size=2, grad_accum=1,
+                                      learning_rate=1e-3, warmup=1, eval_every=1)
+    assert result["status"] == "skipped" and "929" in result["note"]
+    with history.open("a") as stream:
+        stream.write(json.dumps({"kind": "text", "status": "success", "model": chat_session.BASE_NAME,
+                                 "end_step": 25000}) + "\n")
+    assert chat_session.pick_base(checkpoints, history).name == chat_session.BASE_NAME
+
+    # The old splitter's last chat model is set aside for good, not into the
+    # "previous" slot that later sessions replace.
+    current = checkpoints / chat_session.CHAT_NAME
+    current.mkdir()
+    (current / "chat_session.json").write_text(json.dumps({"tokenizer_sha256": "letters"}))
+    work = tmp_path / "work"
+    work.mkdir()
+    for name in chat_session.KEPT_FILES:
+        (work / name).write_text("new")
+    chat_session.promote(work, checkpoints, {"tokenizer_sha256": "pieces"})
+    kept = list(checkpoints.glob(chat_session.CHAT_NAME + "-before-*"))
+    assert len(kept) == 1 and json.loads((kept[0] / "chat_session.json").read_text())["tokenizer_sha256"] == "letters"
+    assert not (checkpoints / chat_session.PREVIOUS_NAME).exists()
