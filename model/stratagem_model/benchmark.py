@@ -138,6 +138,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", required=True)
     parser.add_argument("--device", default="auto", help="auto, cpu, or cuda")
+    parser.add_argument("--precision", default="auto", help="auto, float32, bfloat16 or float16")
     parser.add_argument("--prompt-tokens", type=int, default=128)
     parser.add_argument("--generated-tokens", type=int, default=64)
     parser.add_argument("--batch-size", type=int, default=1)
@@ -147,7 +148,7 @@ def main() -> None:
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
 
-    model, _tokenizer, _device = load_model(args.checkpoint, args.device)
+    model, _tokenizer, _device = load_model(args.checkpoint, args.device, args.precision)
     report = benchmark_model(
         model,
         prompt_tokens=args.prompt_tokens,

@@ -500,20 +500,84 @@ def fit_conversation(encode, messages: list[Any], context_length: int, max_token
             return best
     return attempt(removable, context_length)[-context_length:]
 
-def load_model(checkpoint: str | Path, device_name: str = "auto"):
+PRECISIONS = {"float32": torch.float32, "bfloat16": torch.bfloat16, "float16": torch.float16}
+
+
+def pick_precision(precision: str, device: torch.device, *, bf16_supported: bool | None = None) -> torch.dtype:
+    """The number format to run in. ``auto`` is half precision on a GPU and full precision on the CPU.
+
+    bfloat16 is picked on GPUs that support it (RTX 30xx and newer, including
+    the 5070) because it keeps float32's range; older GPUs get float16.
+    """
+    if precision in PRECISIONS:
+        return PRECISIONS[precision]
+    if precision != "auto":
+        raise ValueError("precision must be auto, float32, bfloat16 or float16")
+    if device.type != "cuda":
+        return torch.float32
+    if bf16_supported is None:
+        bf16_supported = torch.cuda.is_bf16_supported()
+    return torch.bfloat16 if bf16_supported else torch.float16
+
+
+def load_model(checkpoint: str | Path, device_name: str = "auto", precision: str = "float32"):
+    """Load a checkpoint. With ``device_name="auto"`` a GPU is used when one works, otherwise the CPU.
+
+    ``precision`` defaults to float32 so evaluation numbers stay comparable;
+    the chat server asks for ``auto``.
+    """
     directory = Path(checkpoint)
-    device = torch.device("cuda" if device_name == "auto" and torch.cuda.is_available() else "cpu") if device_name == "auto" else torch.device(device_name)
     config = ModelConfig.load(directory / "config.json")
     tokenizer = load_tokenizer(directory / "tokenizer.json")
     if tokenizer.vocab_size != config.vocab_size:
         raise ValueError("checkpoint tokenizer vocabulary does not match model configuration")
-    state = torch.load(directory / "model.pt", map_location=device, weights_only=True)
+    # Read the weights into normal memory first so a GPU never holds two copies.
+    state = torch.load(directory / "model.pt", map_location="cpu", weights_only=True)
     if not isinstance(state, dict) or not isinstance(state.get("model"), dict):
         raise ValueError("checkpoint does not contain a valid model state")
-    model = StratagemLM(config).to(device)
+    model = StratagemLM(config)
     model.load_state_dict(state["model"])
     model.eval()
+    del state
+    if device_name == "auto":
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    else:
+        device = torch.device(device_name)
+    try:
+        model.to(device=device, dtype=pick_precision(precision, device))
+    except (RuntimeError, AssertionError) as exc:
+        if device_name != "auto" or device.type == "cpu":
+            raise
+        # The GPU is busy, full or its driver is missing: answer on the CPU instead.
+        print(f"[StratagemNative] the GPU couldn't load the model ({type(exc).__name__}); using the CPU")
+        model.to("cpu")
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        device = torch.device("cpu")
+        model.to(dtype=pick_precision(precision, device))
     return model, tokenizer, device
+
+
+@torch.inference_mode()
+def warm_up(model: StratagemLM) -> float:
+    """Run a few tokens once at start-up so the first real answer doesn't pay GPU set-up costs.
+
+    Returns the seconds it took.
+    """
+    started = time.perf_counter()
+    device = next(model.parameters()).device
+    cache = KVCache(model)
+    length = min(8, model.config.context_length - 1)
+    logits, _ = forward_into(model, torch.full((1, length), 3, dtype=torch.long, device=device), cache)
+    forward_into(model, logits[:, -1:].float().argmax(-1), cache)
+    if device.type == "cuda":
+        torch.cuda.synchronize(device)
+    return time.perf_counter() - started
+
+
+def describe_device(model: StratagemLM) -> str:
+    parameter = next(model.parameters())
+    return f"{parameter.device} ({str(parameter.dtype).removeprefix('torch.')})"
 
 def make_handler(model: StratagemLM, tokenizer: Any, model_lock: threading.Lock, api_key: str,
                  vision: tuple[Any, Any] | None = None):
@@ -539,6 +603,7 @@ def make_handler(model: StratagemLM, tokenizer: Any, model_lock: threading.Lock,
             path = urlparse(self.path).path
             if path == "/health":
                 self._json(200, {"status":"ok","model":MODEL_ID,"device":str(next(model.parameters()).device),
+                                 "precision":str(next(model.parameters()).dtype).removeprefix("torch."),
                                  "context_length":model.config.context_length})
             elif path == "/api/version":
                 self._json(200, {"version":"0.1.0"})
@@ -686,6 +751,9 @@ def main() -> None:
     parser.add_argument("--host", default=os.environ.get("STRATAGEM_HOST","127.0.0.1"))
     parser.add_argument("--port", type=int, default=int(os.environ.get("STRATAGEM_PORT","11436")))
     parser.add_argument("--device", default="auto", help="auto, cpu, or cuda")
+    parser.add_argument("--precision", default=os.environ.get("STRATAGEM_PRECISION", "auto"),
+                        choices=["auto", *PRECISIONS],
+                        help="auto (half precision on a GPU, full on the CPU), float32, bfloat16 or float16")
     parser.add_argument("--vision-checkpoint", help="Folder from stratagem-vision-train, to answer about pictures")
     parser.add_argument("--vision-lm-checkpoint", help="Text model that vision checkpoint was trained with, if it moved")
     args = parser.parse_args()
@@ -694,7 +762,8 @@ def main() -> None:
     api_key = os.environ.get("STRATAGEM_API_KEY","")
     if args.host not in {"127.0.0.1","localhost","::1"} and not api_key:
         parser.error("STRATAGEM_API_KEY is required when binding beyond loopback")
-    model, tokenizer, device = load_model(args.checkpoint,args.device)
+    model, tokenizer, device = load_model(args.checkpoint, args.device, args.precision)
+    print(f"Model ready on {describe_device(model)}; warm-up took {warm_up(model):.2f}s")
     vision = None
     if args.vision_checkpoint:
         from .describe import load_vlm
@@ -704,7 +773,7 @@ def main() -> None:
             parser.error(f"--vision-checkpoint: {exc}")
         print("Pictures: on (" + str(args.vision_checkpoint) + ")")
     server = ThreadingHTTPServer((args.host,args.port),make_handler(model,tokenizer,threading.Lock(),api_key,vision))
-    print(f"Stratagem native inference ready at http://{args.host}:{args.port} on {device}")
+    print(f"Stratagem native inference ready at http://{args.host}:{args.port} on {describe_device(model)}")
     print("API: POST /v1/chat/completions; model id: "+MODEL_ID)
     try:
         server.serve_forever()
