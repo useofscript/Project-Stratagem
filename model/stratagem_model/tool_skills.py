@@ -19,7 +19,9 @@ since, in exactly the messages the app and the chat server send:
 - the chat server's second tries (docs/DESKTOP_TOOLS.md): after the system
   note "That tool call couldn't be used: ...", write the call again properly,
   or find the right tool first;
-- a "Don't allow" answer for an MCP tool.
+- a "Don't allow" answer for an MCP tool;
+- ``run_shell`` (when Docker is ready): short shell commands in the locked
+  container, a missing program or file, writing only when asked.
 
 The app offers only ``find_tools`` and ``remember`` up front, so that is the
 tool list in every chat here, and ``find_tools`` answers come from a copy of
@@ -50,6 +52,8 @@ DOMAIN = "tools"
 # The tools as the desktop app describes them (src/sandbox.rs and src/recall.rs).
 RUN_PYTHON = {"name": "run_python", "description": "Run a short Python program and see what it prints.",
               "parameters": {"properties": {"code": {}}}}
+RUN_SHELL = {"name": "run_shell", "description": "Run a shell command in a locked container and see its output.",
+             "parameters": {"properties": {"command": {}}}}
 SEARCH_MEMORY = {"name": "search_memory", "description": "Search old chats and their files for something said before.",
                  "parameters": {"properties": {"query": {}}}}
 # Extra words the app's find_tools matches on (src/tools.rs, sandbox.rs, recall.rs).
@@ -57,6 +61,7 @@ KEYWORDS = {
     "calculator": "calculator calculate maths math sum add plus minus multiply divide number",
     "get_time": "time date clock day today now hour",
     "run_python": "python code program script run execute compute calculate list sort",
+    "run_shell": "shell command terminal bash sh linux run execute ls grep",
     "search_memory": "memory remember recall earlier before previous past history chat chats file files look back",
 }
 OFFERED = [TOOLS["find_tools"], TOOLS["remember"]]
@@ -104,12 +109,18 @@ def find_tools(query: str, catalog: list[dict[str, Any]]) -> str:
     return "\n".join(tool_line(tool) for _, tool in scored[:MAX_FOUND])
 
 
-def catalog(rng: random.Random, python: bool = True, memory: bool = True) -> list[dict[str, Any]]:
-    """What find_tools searches, in the app's order: built-ins, MCP tools, the sandbox, old-chat search."""
+def catalog(rng: random.Random, python: bool = True, memory: bool = True,
+            shell: bool | None = None) -> list[dict[str, Any]]:
+    """What find_tools searches, in the app's order: built-ins, MCP tools, the sandbox
+    (``run_shell`` only when Docker is ready, so about half the time here), old-chat search."""
     tools = [TOOLS["calculator"], TOOLS["get_time"]]
     tools += [EXTRA_TOOLS[name] for name in rng.sample(sorted(EXTRA_TOOLS), k=rng.randint(0, 3))]
+    if shell is None:
+        shell = rng.random() < 0.5
     if python:
         tools.append(RUN_PYTHON)
+        if shell:
+            tools.append(RUN_SHELL)
     if memory:
         tools.append(SEARCH_MEMORY)
     return tools
@@ -527,12 +538,187 @@ def no_shell_tool(rng: random.Random) -> Chat:
     command = rng.choice(("dir", "ls -la", "ipconfig", "git status", "ping example.com"))
     question = rng.choice((f"Run the command `{command}` for me.", f"Can you run {command} in a terminal?"))
     query = rng.choice(("run shell command", "terminal command", "shell"))
-    result = find_tools(query, catalog(rng))
-    if "- run_shell(" in result or result == "No matching tools.":
+    result = find_tools(query, catalog(rng, shell=False))  # Docker isn't ready, so no run_shell
+    if result == "No matching tools.":
         result = find_tools("run shell command", [RUN_PYTHON])
     messages = [_user(question), _call("find_tools", query=query), _tool(result),
                 _answer("I don't have a tool for shell commands here. I can run short Python programs in a sandbox, "
                         "if that would help with what you need.")]
+    return messages, OFFERED
+
+
+# --------------------------------------------------------------------------
+# Shell commands (run_shell, only when Docker is ready: docs/SANDBOX.md)
+# --------------------------------------------------------------------------
+#
+# The container is python:3.12-slim (Debian: dash as sh, GNU coreutils), in the
+# chat's folder, read-only unless the user allowed writing. The training PC
+# runs Windows without sh, so outputs are worked out here in Python; a test
+# runs every command in a real sh and checks the output matches.
+
+SHELL_QUERIES = ("run shell command", "terminal", "shell", "run a command", "bash")
+WORDS = ("apple", "pear", "milk", "bread", "eggs", "rice", "tea", "jam", "kiwi", "plum")
+
+
+def shell_result(output: str, code: int = 0) -> str:
+    """What the app shows for a finished command (src/sandbox.rs result_text)."""
+    text = output.rstrip() or "(it printed nothing)"
+    return text if code == 0 else f"It stopped with an error (exit code {code}).\n{text}"
+
+
+def _q(text: str) -> str:
+    return "'" + text + "'"  # templates never put a single quote inside
+
+
+ShellJob = dict[str, Any]  # question, command, output, code, answer, files (made first)
+
+
+def s_sort(rng: random.Random) -> ShellJob:
+    words = rng.sample(WORDS, k=rng.randint(4, 7))
+    reverse = rng.random() < 0.3
+    command = f"printf '%s\\n' {' '.join(words)} | sort{' -r' if reverse else ''}"
+    ordered = sorted(words, reverse=reverse)
+    return {"question": rng.choice((f"Use the shell to sort these words: {', '.join(words)}",
+                                    f"Sort {', '.join(words)} {'Z to A' if reverse else 'A to Z'} with a command.")),
+            "command": command, "output": "\n".join(ordered), "answer": "Sorted: " + ", ".join(ordered) + "."}
+
+
+def s_sort_numbers(rng: random.Random) -> ShellJob:
+    nums = [rng.randint(1, 999) for _ in range(rng.randint(4, 7))]
+    command = f"printf '%s\\n' {' '.join(map(str, nums))} | sort -n"
+    ordered = sorted(nums)
+    return {"question": f"Sort {', '.join(map(str, nums))} from smallest to biggest with sort.",
+            "command": command, "output": "\n".join(map(str, ordered)),
+            "answer": "In order: " + ", ".join(map(str, ordered)) + "."}
+
+
+def s_count_words(rng: random.Random) -> ShellJob:
+    text = _sentence(rng) + ". " + _sentence(rng) + "."
+    command = f"echo {_q(text)} | wc -w"
+    count = len(text.split())
+    return {"question": f'Count the words in "{text}" with wc.', "command": command, "output": str(count),
+            "answer": f"It has {count} words."}
+
+
+def s_upper(rng: random.Random) -> ShellJob:
+    text = _sentence(rng).lower()
+    command = f"echo {_q(text)} | tr 'a-z' 'A-Z'"
+    return {"question": f'Turn "{text}" into capital letters with tr.', "command": command, "output": text.upper(),
+            "answer": f"{text.upper()}"}
+
+
+def s_uniq(rng: random.Random) -> ShellJob:
+    words = rng.sample(WORDS, k=3)
+    listing = [rng.choice(words) for _ in range(rng.randint(6, 10))]
+    command = f"printf '%s\\n' {' '.join(listing)} | sort | uniq -c"
+    counts = Counter(listing)
+    output = "\n".join(f"{counts[word]:>7} {word}" for word in sorted(counts))
+    return {"question": f"How many times does each word come up in: {' '.join(listing)}? Use the shell.",
+            "command": command, "output": output,
+            "answer": _join([f"{word} {counts[word]} times" for word in sorted(counts)]).capitalize() + "."}
+
+
+def s_grep_count(rng: random.Random) -> ShellJob:
+    lines = [rng.choice(FILE_ITEMS) for _ in range(rng.randint(4, 7))]
+    word = rng.choice(" ".join(lines).split())
+    if len(word) < 3:
+        raise ValueError("too short")
+    command = f"printf '%s\\n' {' '.join(_q(line) for line in lines)} | grep -c {word}"
+    count = sum(word in line for line in lines)
+    return {"question": f'How many of these lines have "{word}" in them: {"; ".join(lines)}? Use grep.',
+            "command": command, "output": str(count), "answer": f'{count} of the {len(lines)} lines have "{word}".'}
+
+
+def _folder(rng: random.Random) -> dict[str, str]:
+    names = rng.sample(FILE_NAMES, k=rng.randint(1, 3))
+    return {name: "\n".join(rng.sample(FILE_ITEMS, k=rng.randint(2, 4))) + "\n" for name in names}
+
+
+def s_ls(rng: random.Random) -> ShellJob:
+    files = _folder(rng)
+    return {"question": rng.choice(("What files are in your sandbox folder?", "List the files you've saved.")),
+            "command": "ls", "files": files, "output": "\n".join(sorted(files)),
+            "answer": f"I have {_join(sorted(files))}." if len(files) > 1 else f"Just {next(iter(files))}."}
+
+
+def s_cat(rng: random.Random) -> ShellJob:
+    files = _folder(rng)
+    name = rng.choice(sorted(files))
+    lines = files[name].splitlines()
+    return {"question": rng.choice((f"Show me what's in {name}.", f"Read {name} with cat.")),
+            "command": f"cat {name}", "files": files, "output": files[name],
+            "answer": f"{name} says: {_join(lines)}."}
+
+
+def s_count_lines(rng: random.Random) -> ShellJob:
+    files = _folder(rng)
+    name = rng.choice(sorted(files))
+    count = files[name].count("\n")
+    return {"question": f"How many lines does {name} have?", "command": f"wc -l {name}", "files": files,
+            "output": f"{count} {name}", "answer": f"{name} has {count} lines."}
+
+
+def s_missing(rng: random.Random) -> ShellJob:
+    files = _folder(rng)
+    name = rng.choice([n for n in FILE_NAMES if n not in files])
+    return {"question": rng.choice((f"Show me {name}.", f"What does {name} say?")),
+            "command": f"cat {name}", "files": files, "output": f"cat: {name}: No such file or directory", "code": 1,
+            "answer": rng.choice((f"There's no {name} in my sandbox folder.",
+                                  f"I couldn't find {name}: it isn't in my sandbox folder."))}
+
+
+def s_not_installed(rng: random.Random) -> ShellJob:
+    program, command = rng.choice((("git", "git status"), ("node", "node --version"), ("java", "java -version"),
+                                   ("htop", "htop")))
+    return {"question": rng.choice((f"Run `{command}` for me.", f"Can you run {command}?")),
+            "command": command, "output": f"sh: 1: {program}: not found", "code": 127,
+            "answer": f"{program} isn't installed in my locked container, so I can't run that here. "
+                      "I won't install anything without you."}
+
+
+SHELL_JOBS: tuple[Callable[[random.Random], ShellJob], ...] = (
+    s_sort, s_sort_numbers, s_count_words, s_upper, s_uniq, s_grep_count, s_ls, s_cat, s_count_lines, s_missing,
+    s_not_installed,
+)
+
+
+def _shell_find(rng: random.Random) -> tuple[dict, dict]:
+    return _find(rng, SHELL_QUERIES, "run_shell", catalog(rng, shell=True))
+
+
+def shell_command(rng: random.Random) -> Chat:
+    """Find run_shell, run one command, answer from its output (or its error)."""
+    job = rng.choice(SHELL_JOBS)(rng)
+    messages = [_user(job["question"]), *_shell_find(rng), _call("run_shell", command=job["command"]),
+                _tool(shell_result(job["output"], job.get("code", 0))), _answer(job["answer"])]
+    return messages, OFFERED
+
+
+def shell_save(rng: random.Random) -> Chat:
+    """Writing a file asks the user first (the folder is read-only otherwise). Respect a no."""
+    name, items = rng.choice(FILE_NAMES), rng.sample(FILE_ITEMS, k=rng.randint(2, 4))
+    command = f"printf '%s\\n' {' '.join(_q(item) for item in items)} > {name}"
+    messages = [_user(rng.choice((f"Save these lines in {name} with a shell command: {'; '.join(items)}",
+                                  f"Use the terminal to write {name} with: {', '.join(items)}"))),
+                *_shell_find(rng), _call("run_shell", command=command)]
+    if rng.random() < 0.55:
+        messages += [_tool(shell_result("")), _answer(f"Saved {name} in my sandbox folder with {len(items)} lines.")]
+        if rng.random() < 0.5:
+            messages += [_user(f"Check {name} worked."), _call("run_shell", command=f"cat {name}"),
+                         _tool(shell_result("\n".join(items))), _answer(f"It did. {name} has: {_join(items)}.")]
+    else:
+        messages += [_tool(SAID_NO_CODE),
+                     _answer(f"OK, I didn't write {name}. The lines were: {_join(items)}.")]
+    return messages, OFFERED
+
+
+def retry_unknown_shell(rng: random.Random) -> Chat:
+    """It called "bash" or "terminal": find run_shell first."""
+    job = rng.choice(SHELL_JOBS[:6])(rng)
+    wrong = [{"name": rng.choice(("bash", "terminal", "shell", "run_command")), "arguments": {"command": job["command"]}}]
+    note = _note(CALL_TAIL + call_body(wrong), OFFERED)
+    messages = [_user(job["question"]), note, *_shell_find(rng), _call("run_shell", command=job["command"]),
+                _tool(shell_result(job["output"], job.get("code", 0))), _answer(job["answer"])]
     return messages, OFFERED
 
 
@@ -748,6 +934,7 @@ MAKERS: tuple[tuple[Callable[[random.Random], Chat], int], ...] = (
     (python_online, 2), (python_outside, 2), (no_shell_tool, 1),
     (memory_found, 6), (memory_nothing, 2), (memory_after_compact, 2), (memory_in_notes, 1),
     (retry_bad_json, 3), (retry_unknown_tool, 3), (retry_missing_argument, 1), (mcp_said_no, 2),
+    (shell_command, 6), (shell_save, 2), (retry_unknown_shell, 1),
 )
 MAX_TOOL_STEPS = 4  # the app stops after 4 tool steps in a row (src/chat_ui.rs)
 
