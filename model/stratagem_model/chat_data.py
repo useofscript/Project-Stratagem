@@ -51,8 +51,10 @@ DEFAULT_CONTEXT = 512
 # Bump when the records change, so the training PC rebuilds its chat data.
 # 2: tool-use practice and tool lists added.
 # 3: worked maths, calculator practice and GSM8K added (math_data.py).
-DATA_FORMAT = 3
+# 4: practice for run_python, search_memory and second tries added (tool_skills.py).
+DATA_FORMAT = 4
 TOOL_PRACTICE_SHARE = 0.25  # generated tool conversations, per human-written one
+TOOL_SKILLS_SHARE = 0.15  # generated run_python / search_memory / second-try chats, per human-written one
 TOOL_LIST_SHARE = 0.2  # human-written conversations also shown with a tool list
 # Maths, per human-written conversation: generated worked examples and
 # calculator calls, and GSM8K's human-written word problems (training split).
@@ -289,7 +291,7 @@ def prepare_chat_data(out_dir: Path, trees_path: Path, source: dict[str, Any], *
     records, counts = build_records(read_trees(trees_path), context=context, seed=seed)
     if not records:
         raise ChatDataError("no chat conversations fit the model's context")
-    from . import math_data, tool_data  # needs the package (torch-free parts only)
+    from . import math_data, tool_data, tool_skills  # needs the package (torch-free parts only)
 
     rng = random.Random(seed + 1)
     shown_with_tools = 0
@@ -307,7 +309,11 @@ def prepare_chat_data(out_dir: Path, trees_path: Path, source: dict[str, Any], *
     maths, maths_counts = math_data.chat_records(
         max(1, int(human * MATHS_PRACTICE_SHARE)), context=context, seed=seed, gsm8k=gsm8k,
         gsm8k_count=int(human * GSM8K_SHARE))
-    records += practice + maths
+    # The newer tools (sandbox, old-chat search, second tries). Most don't fit the
+    # old 512-letter window; they're meant for the word-piece model's longer one.
+    skills = tool_skills.generate(max(1, int(human * TOOL_SKILLS_SHARE)), context=context, seed=seed,
+                                  is_held_out=math_data.is_held_out)
+    records += practice + skills + maths
     from . import gnb_knowledge
 
     gnb = gnb_knowledge.pack_records(gnb_dir, context) if gnb_dir is not None else None
@@ -319,6 +325,7 @@ def prepare_chat_data(out_dir: Path, trees_path: Path, source: dict[str, Any], *
     records, counts["report_card_dropped"] = drop_leaks(records)
     counts["chat_shown_with_tools"] = shown_with_tools
     counts["tool_practice"] = len(practice)
+    counts["tool_skills_practice"] = len(skills)
     counts.update(maths_counts)
     if gnb is not None:
         counts["gnb_practice"] = len(gnb["records"])
@@ -334,6 +341,8 @@ def prepare_chat_data(out_dir: Path, trees_path: Path, source: dict[str, Any], *
     sources["sources"].append({"name": math_data.SOURCE, "license": math_data.LICENSE,
                                "count": maths_counts["maths_worked"] + maths_counts["maths_calculator"],
                                "written_by": "templates and word lists in math_data.py; answers worked out by code"})
+    sources["sources"].append({"name": tool_skills.SOURCE, "license": tool_skills.LICENSE, "count": len(skills),
+                               "written_by": "templates in tool_skills.py; every program's output really run by Python"})
     if maths_counts["maths_gsm8k"]:
         sources["sources"].append({"name": math_data.GSM8K_NAME, "url": math_data.GSM8K_URL,
                                    "file": math_data.GSM8K_TRAIN_URL, "license": math_data.GSM8K_LICENSE,
