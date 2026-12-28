@@ -37,3 +37,21 @@ def test_training_with_the_word_splitter_uses_the_token_cache_and_resumes(tmp_pa
     assert state["training_options"]["effective_batch"] == 8
     groups = state["optimizer"]["param_groups"]
     assert [group["weight_decay"] for group in groups] == [0.1, 0.0]
+
+
+def test_new_training_text_carries_on_the_step_count(tmp_path):
+    corpus = tmp_path / "corpus.txt"
+    corpus.write_text(TEXT, encoding="utf-8")
+    tokenizer_path = tmp_path / "tok.json"
+    StratagemBPE.train(TEXT, 320).save(tokenizer_path)
+    shape = ["--tokenizer", str(tokenizer_path), "--token-cache-dir", str(tmp_path / "cache"), "--context", "32",
+             "--width", "16", "--heads", "2", "--layers", "1", "--batch-size", "4", "--checkpoint-every", "3",
+             "--warmup-steps", "2", "--total-steps", "20"]
+    run(["--data", str(corpus), "--out", str(tmp_path / "old"), "--steps", "6", *shape])
+    corpus.write_text(TEXT + "New maths text: 12 x 7 = 84.\n" * 50, encoding="utf-8")
+    log = run(["--data", str(corpus), "--out", str(tmp_path / "new"), "--steps", "2", "--init-from",
+               str(tmp_path / "old"), "--continue-step", "6", "--rewarm-steps", "4", *shape])
+    assert "Continuing the step count from 6" in log
+    assert "step        7 |" in log
+    state = torch.load(tmp_path / "new" / "training_state.pt", weights_only=True)
+    assert state["step"] == 8

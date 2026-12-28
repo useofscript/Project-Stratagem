@@ -212,8 +212,9 @@ print(json.dumps({
             if (Test-Path -LiteralPath $archive) { $archive = "$archive-$(Get-Date -Format yyyyMMddHHmmss)" }
             Write-Host "Training or validation corpus changed. Preserving the previous run at '$archive' and initializing from its model weights."
             Move-Item -LiteralPath $checkpoint -Destination $archive -ErrorAction Stop
-            $archivedNote = "The training text changed, so the step count started again from 0. What it had learned was kept."
-            $trainArgs += @("--init-from", $archive)
+            $initialStep = [int]$checkpointInfo.step
+            $archivedNote = "The training text changed. Training carried on from step $initialStep with what it had learned; the previous copy was kept."
+            $trainArgs += @("--init-from", $archive, "--continue-step", "$initialStep")
         }
     } elseif ($restoreFrom) {
         $trainArgs += @("--init-from", $restoreFrom)
