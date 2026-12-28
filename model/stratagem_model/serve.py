@@ -12,7 +12,7 @@ from .inference import forward_with_cache
 from .tokenizer_loader import load_tokenizer
 from .file_input import FileInputError, decode_data_url, image_format, read_file_bytes
 from .chat_format import (ASSISTANT_OPEN, CALL_TAIL, TEXT_TAIL, ReplyRouter, add_tools, call_body, call_problem,
-                          retry_messages, role_header,
+                          found_tools, retry_messages, role_header,
                           tool_names)
 
 MODEL_ID = "stratagem-native"
@@ -345,7 +345,11 @@ def generate_reply(model: StratagemLM, tokenizer: Any, messages: list[dict[str, 
     _check_sampling(max_tokens, temperature)
     if messages_have_images(messages):
         raise ValueError("tools can't be used together with pictures yet")
-    offered = tool_names(tools)
+    # Tools find_tools listed earlier in the chat can be called too, though only
+    # find_tools and remember are in the request's list (the desktop app's way).
+    offered_names = tool_names(tools)
+    usable = list(tools) + [tool for tool in found_tools(messages) if tool["name"] not in offered_names]
+    offered = tool_names(usable)
     history, retries, prompt_total, completion_total = messages, 0, 0, 0
     while True:
         input_ids = fit_files(lambda chars, query: encode_chat_prompt(history, tokenizer, file_chars=chars,
@@ -356,7 +360,7 @@ def generate_reply(model: StratagemLM, tokenizer: Any, messages: list[dict[str, 
                                                       temperature=temperature, on_token=router.feed)
         prompt_total += prompt_tokens
         completion_total += completion_tokens
-        problem = call_problem(router.text, tools)
+        problem = call_problem(router.text, usable)
         if problem is not None and retries < call_retries:
             retries += 1
             history = retry_messages(history, problem[0])

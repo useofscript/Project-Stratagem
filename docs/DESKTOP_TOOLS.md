@@ -47,6 +47,13 @@ argument goes to the tool after the last try, and the tool's answer says
 what's missing. The report card turns these second tries off, so it keeps
 scoring the model's first answer.
 
+A call to a tool that `find_tools` listed earlier in the chat counts as
+offered, even though only `find_tools` and `remember` are in the list the app
+sends. Without this, every call to a found tool (the calculator, `run_python`,
+`search_memory`, MCP tools) was refused as "no tool called ...". Only lines
+from a `find_tools` result count, and the app still checks each call against
+its own tools and permissions before anything runs.
+
 ## Notes for each chat
 
 `remember` saves a short note in the chat (at most 8 notes of 160 characters;

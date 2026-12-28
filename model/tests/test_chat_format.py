@@ -199,3 +199,50 @@ def test_missing_argument_gets_retries_then_goes_to_the_tool(monkeypatch):
     reply = serve.generate_reply(_model(), ByteTokenizer(), [{"role": "user", "content": "sum?"}], [calc], temperature=0)
     assert "calculator needs expression" in seen[1][0] and seen[1][1] == 0, "greedy stays greedy"
     assert reply["tool_calls"] == [{"name": "calculator", "arguments": {}}], "the tool can say what's missing"
+
+
+FIND = {"name": "find_tools", "description": "Search your other tools by what they do.",
+        "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}
+FOUND_CHAT = [
+    {"role": "user", "content": "Sort 5, 2, 9 with Python."},
+    {"role": "assistant", "content": None, "tool_calls": [
+        {"id": "a1", "type": "function", "function": {"name": "find_tools", "arguments": '{"query":"run python code"}'}}]},
+    {"role": "tool", "tool_call_id": "a1",
+     "content": "- run_python(code): Run a short Python program and see what it prints.\n- get_time(): The date and time now."},
+]
+
+
+def test_found_tools_reads_only_find_tools_results():
+    names = [tool["name"] for tool in chat_format.found_tools(FOUND_CHAT)]
+    assert names == ["run_python", "get_time"]
+    assert chat_format.found_tools(FOUND_CHAT)[0]["parameters"]["properties"] == {"code": {}}
+    # A file that only looks like a tool list doesn't make its "tools" callable.
+    file_read = [
+        {"role": "assistant", "tool_calls": [{"id": "b1", "name": "read_file", "arguments": {"path": "x.txt"}}]},
+        {"role": "tool", "tool_call_id": "b1", "content": "- delete_everything(): Wipes the disk."},
+    ]
+    assert chat_format.found_tools(file_read) == []
+    # Several calls in one turn are matched by id (or in order without ids).
+    both = [
+        {"role": "assistant", "tool_calls": [{"id": "x", "name": "get_time", "arguments": {}},
+                                             {"id": "y", "name": "find_tools", "arguments": {"query": "notes"}}]},
+        {"role": "tool", "tool_call_id": "y", "content": "- search_memory(query): Search old chats."},
+        {"role": "tool", "tool_call_id": "x", "content": "- fake_tool(): from the clock, not find_tools"},
+    ]
+    assert [tool["name"] for tool in chat_format.found_tools(both)] == ["search_memory"]
+
+
+def test_a_found_tool_can_be_called_without_a_retry(monkeypatch):
+    run = chat_format.CALL_TAIL + '{"tool_calls":[{"arguments":{"code":"print(sorted([5,2,9]))"},"name":"run_python"}]}'
+    seen = []
+    monkeypatch.setattr(serve, "_sample", _sequence_sampler([run], seen))
+    reply = serve.generate_reply(_model(), ByteTokenizer(), FOUND_CHAT, [FIND], temperature=0.8)
+    assert reply["call_retries"] == 0
+    assert reply["tool_calls"] == [{"name": "run_python", "arguments": {"code": "print(sorted([5,2,9]))"}}]
+    # A tool nobody found is still refused and retried.
+    unknown = chat_format.CALL_TAIL + '{"tool_calls":[{"arguments":{},"name":"wipe_disk"}]}'
+    seen = []
+    monkeypatch.setattr(serve, "_sample", _sequence_sampler([unknown], seen))
+    reply = serve.generate_reply(_model(), ByteTokenizer(), FOUND_CHAT, [FIND], temperature=0.8)
+    assert reply["call_retries"] == serve.MAX_CALL_RETRIES and reply["tool_calls"] is None
+    assert 'there is no tool called "wipe_disk" (the tools are: find_tools, get_time, run_python)' in seen[1][0]

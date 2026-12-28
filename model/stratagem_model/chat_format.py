@@ -25,6 +25,7 @@ Uses only the standard library.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any, Callable
 
@@ -181,6 +182,59 @@ def call_problem(text: str, tools: list[Any]) -> tuple[str, bool] | None:
         if missing:
             return f'{call["name"]} needs {", ".join(missing)}', False
     return None
+
+
+FIND_TOOLS = "find_tools"
+_TOOL_LINE = re.compile(r"^- ([A-Za-z0-9_.\-]+)\(([^()]*)\)(?::\s*(.*))?$")
+
+
+def _call_names(message: dict[str, Any]) -> list[tuple[str | None, str]]:
+    """``(id, name)`` of each call in an assistant message, in Stratagem's or OpenAI's shape."""
+    found = []
+    for call in message.get("tool_calls") or []:
+        if not isinstance(call, dict):
+            continue
+        function = call.get("function") if isinstance(call.get("function"), dict) else call
+        name = function.get("name")
+        if isinstance(name, str):
+            found.append((call.get("id") if isinstance(call.get("id"), str) else None, name.strip()))
+    return found
+
+
+def found_tools(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Tools that ``find_tools`` listed earlier in the conversation.
+
+    The desktop app offers only ``find_tools`` and ``remember`` up front; the
+    model then calls the tool it found. Such a call is usable even though the
+    found tool isn't in the request's tool list. Only lines from a
+    ``find_tools`` result count (``- name(args): description``), so a file or
+    web page that merely looks like a tool list doesn't. The app still checks
+    every call against its own catalog and permissions before running it.
+    """
+    tools: dict[str, dict[str, Any]] = {}
+    pending: list[tuple[str | None, str]] = []
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        role = message.get("role")
+        if role == "assistant":
+            pending = _call_names(message)
+            continue
+        if role != "tool" or not pending:
+            continue
+        call_id = message.get("tool_call_id")
+        index = next((i for i, (cid, _) in enumerate(pending) if call_id and cid == call_id), 0)
+        _, name = pending.pop(index)
+        content = message.get("content")
+        if name != FIND_TOOLS or not isinstance(content, str):
+            continue
+        for line in content.splitlines():
+            match = _TOOL_LINE.match(line.strip())
+            if match:
+                arguments = [part.strip() for part in match.group(2).split(",") if part.strip()]
+                tools[match.group(1)] = {"name": match.group(1), "description": match.group(3) or "",
+                                         "parameters": {"properties": {argument: {} for argument in arguments}}}
+    return list(tools.values())
 
 
 def retry_messages(messages: list[dict[str, Any]], problem: str) -> list[dict[str, Any]]:
