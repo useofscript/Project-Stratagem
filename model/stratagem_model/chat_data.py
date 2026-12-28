@@ -283,6 +283,10 @@ def prepare_chat_data(out_dir: Path, trees_path: Path, source: dict[str, Any], *
                 shown_with_tools += 1
     practice = tool_data.generate(max(1, int(len(records) * TOOL_PRACTICE_SHARE)), context=context, seed=seed)
     records += practice
+    # The report card's test questions must never be trained on (docs/REPORT_CARD.md).
+    from .report_card import drop_leaks
+
+    records, counts["report_card_dropped"] = drop_leaks(records)
     counts["chat_shown_with_tools"] = shown_with_tools
     counts["tool_practice"] = len(practice)
     raw = out_dir / "conversations.jsonl"

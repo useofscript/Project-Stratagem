@@ -26,6 +26,7 @@ stratagem-check-contamination = "stratagem_model.contamination:main"
 stratagem-fetch-public-corpus = "stratagem_model.public_corpus:main"
 stratagem-code-corpus = "stratagem_model.code_corpus:main"
 stratagem-evaluate = "stratagem_model.evaluation:main"
+stratagem-report-card = "stratagem_model.report_card:main"
 stratagem-code-evaluate = "stratagem_model.code_sandbox:main"
 stratagem-read-file = "stratagem_model.file_input:main"
 stratagem-vision-train = "stratagem_model.vision_train:main"
@@ -38,7 +39,7 @@ where = ["."]
 include = ["stratagem_model*"]
 
 [tool.setuptools.package-data]
-stratagem_model = ["builtin_tools.json"]
+stratagem_model = ["builtin_tools.json", "eval/report_card.jsonl"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
