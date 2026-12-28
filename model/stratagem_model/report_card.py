@@ -273,7 +273,8 @@ def answer(model: Any, tokenizer: Any, item: dict[str, Any], max_tokens: int = M
     messages = question_messages(item)
     tools = question_tools(item)
     if tools:
-        reply = generate_reply(model, tokenizer, messages, tools, max_tokens=max_tokens, temperature=0)
+        # No second tries: the card scores the model's first answer, so cards stay comparable.
+        reply = generate_reply(model, tokenizer, messages, tools, max_tokens=max_tokens, temperature=0, call_retries=0)
         calls = reply["tool_calls"]
         passed = check_reply(item, reply["content"], calls)
         said = ("(uses a tool) " + "; ".join(f"{c['name']} {json.dumps(c['arguments'], ensure_ascii=False)}"

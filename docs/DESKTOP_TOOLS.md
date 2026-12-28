@@ -33,6 +33,20 @@ Built-in tools run without asking: they only do sums, read the clock or save
 a note in the chat. Each MCP call starts the server, runs one tool and stops
 it again; results are cut to 300 characters. **Stop** ends a tool run.
 
+### When Stratagem writes a tool call wrong
+
+A small model sometimes writes a tool call that can't be used: broken JSON, a
+tool it wasn't offered, or a call without a required argument. The chat
+server (`serve.generate_reply`) never runs such a call. It tells Stratagem
+what was wrong in a short system note ("That tool call couldn't be used: ...
+Write the call again as one line of JSON, or answer in words.") and lets it
+try again, up to 2 more times, each time a little less randomly. Nothing from
+a failed try shows in the chat. If the call is still broken, the chat shows a
+short note instead of the broken JSON. A call that is only missing an
+argument goes to the tool after the last try, and the tool's answer says
+what's missing. The report card turns these second tries off, so it keeps
+scoring the model's first answer.
+
 ## Notes for each chat
 
 `remember` saves a short note in the chat (at most 8 notes of 160 characters;

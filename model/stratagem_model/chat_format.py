@@ -139,6 +139,55 @@ def parse_reply(text: str) -> tuple[str, Any]:
     return "text", text
 
 
+# How the server tells the model its tool call couldn't be used, before it tries again.
+RETRY_NOTE = ("That tool call couldn't be used: {problem}. Write the call again as one line of JSON, "
+              "or answer in words.")
+
+
+def call_problem(text: str, tools: list[Any]) -> tuple[str, bool] | None:
+    """Why a generated tool call (``text`` after ``\\n<assistant``) can't be used.
+
+    Returns ``None`` for a usable call or for an answer in words, otherwise
+    ``(problem, fatal)``: a fatal problem (broken JSON, a tool that wasn't
+    offered) means the call can't run at all; a missing required argument
+    isn't fatal, because the tool itself can answer with what's missing.
+    """
+    if not text.startswith(CALL_TAIL):
+        return None
+    body = text[len(CALL_TAIL):].strip()
+    line = body.splitlines()[0].strip() if body else ""
+    if not line:
+        return "the call was empty", True
+    try:
+        data = json.loads(line)
+    except json.JSONDecodeError as exc:
+        return f"it isn't valid JSON ({exc.msg} at character {exc.pos + 1})", True
+    try:
+        calls = normalize_calls(data.get("tool_calls") if isinstance(data, dict) else None)
+    except ValueError as exc:
+        return str(exc), True
+    functions = {}
+    for tool in tools or []:
+        function = _function(tool)
+        functions[function["name"].strip()] = function
+    for call in calls:
+        function = functions.get(call["name"])
+        if function is None:
+            known = ", ".join(sorted(functions)) or "none"
+            return f'there is no tool called "{call["name"]}" (the tools are: {known})', True
+        parameters = function.get("parameters") if isinstance(function.get("parameters"), dict) else {}
+        required = [name for name in parameters.get("required") or [] if isinstance(name, str)]
+        missing = [name for name in required if name not in call["arguments"]]
+        if missing:
+            return f'{call["name"]} needs {", ".join(missing)}', False
+    return None
+
+
+def retry_messages(messages: list[dict[str, Any]], problem: str) -> list[dict[str, Any]]:
+    """The conversation for another try, with a note on what was wrong."""
+    return [*messages, {"role": "system", "content": RETRY_NOTE.format(problem=problem)}]
+
+
 class ReplyRouter:
     """Streams an assistant turn that starts right after ``\\n<assistant``.
 
@@ -170,8 +219,9 @@ class ReplyRouter:
             self.on_text(self.text[self._sent:])
             self._sent = len(self.text)
 
-    def finish(self) -> tuple[str, Any]:
+    def finish(self, emit: bool = True) -> tuple[str, Any]:
+        """The reply's kind and value. With ``emit=False`` nothing held back is streamed."""
         kind, value = parse_reply(self.text)
-        if kind == "text" and self.mode != "text" and self.on_text is not None and value:
+        if emit and kind == "text" and self.mode != "text" and self.on_text is not None and value:
             self.on_text(value)  # held back while it looked like a tool call
         return kind, value
