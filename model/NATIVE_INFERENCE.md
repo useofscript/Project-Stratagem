@@ -40,6 +40,15 @@ stream=true each piece of the answer is sent as soon as it is written.
 - If an answer still fills the window, the newest three quarters are read
   again once and generation carries on cheaply, instead of re-reading the
   whole window for every token.
+- `--precision auto` (the default) runs in bfloat16 on GPUs that support it
+  (float16 on older ones) and float32 on the CPU. If the GPU can't load the
+  model, the server says so and answers on the CPU. A short warm-up at start
+  means the first answer doesn't pay GPU set-up costs. Other tools that load
+  checkpoints (evaluation, report card) still use float32.
+- `stratagem-speed-test` times a short chat, a long chat and a full window
+  (time to first word, words per second). CI runs it on a small practice
+  model with the real 2048 window and adds the table to the job summary. On
+  the PC: `stratagem-speed-test --checkpoint <folder>`.
 
 ## Use with the existing bridge
 
