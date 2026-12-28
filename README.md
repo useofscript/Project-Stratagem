@@ -13,6 +13,7 @@ model on this PC. Nothing is sent to an outside service.
 
 - **Chats list** on the left: start a **New chat**, reopen an old one, or delete it. Chats are saved as files in `%LOCALAPPDATA%\ProjectStratagem\chats`.
 - **Streaming replies**: the answer appears word by word. **Stop** ends it early.
+- **Try again and Edit**: **Try again** under the last answer asks for a new one; **Edit** under your last message puts it back in the message box to change and resend.
 - **Code and formatting**: replies show headings, lists, `inline code` and code blocks with a **Copy code** button.
 - **Pictures and files**: use **Attach** or drop files onto the window. Pictures need a checkpoint that can see; text files, code and PDFs are read as text.
 - **Enter** sends, **Shift+Enter** starts a new line.
