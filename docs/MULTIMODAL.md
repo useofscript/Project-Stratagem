@@ -198,6 +198,13 @@ good as the letter reader's (as many right, error score no higher); until
 then it keeps the letter reader (`stratagem-vision-plan app --checkpoints ...`
 says which and why).
 
+The desktop app starts `stratagem-serve` with `--vision-checkpoint auto`: the
+server looks in the folder that holds the chat checkpoint (normally
+`StratagemTraining\checkpoints`) and loads the reader chosen above, or runs
+with pictures off when there is none yet or it can't be loaded. It prints
+which one it picked, and `/health` says `"pictures": true` when pictures are
+on. Restart the model from the app to pick up a newer picture reader.
+
 If text training stops, the waiting job gives up after about 5 hours and an
 hourly schedule restarts it. Setting the
 repository variable `STRATAGEM_IMAGE_TRAINING` to `false` pauses picture

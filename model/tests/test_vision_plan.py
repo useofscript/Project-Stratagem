@@ -167,3 +167,26 @@ def test_plan_command_line_prints_json(training, capsys):
     assert json.loads(capsys.readouterr().out)["reads"] == "letters"
     assert vision_plan.main(["app", "--checkpoints", str(checkpoints)]) == 0
     assert json.loads(capsys.readouterr().out)["vision_checkpoint"] is None
+
+
+def test_server_auto_picks_the_picture_reader_and_never_fails_on_it(training):
+    from stratagem_model.serve import load_vision
+
+    root, checkpoints, shards = training
+    chat = checkpoints / "stratagem-chat"
+    cpu = torch.device("cpu")
+    assert load_vision(None, chat, cpu) == (None, "Pictures: off")
+    vision, line = load_vision("auto", chat, cpu)
+    assert vision is None and "no picture model" in line
+    history(root / "logs" / "sessions.jsonl", 0)
+    plan = vision_plan.session_plan(checkpoints, root / "logs" / "sessions.jsonl", min_steps=1000)
+    vision_train.run(train_args(plan["snapshot"], plan["out"], shards))
+    vision, line = load_vision("auto", chat, cpu)
+    assert vision is not None and "letter picture reader" in line and "vision-v1" in line
+    # A broken picture model only turns pictures off with auto...
+    (checkpoints / "vision-v1" / "vision.pt").write_bytes(b"broken")
+    vision, line = load_vision("auto", chat, cpu)
+    assert vision is None and line.startswith("Pictures: off (could not load")
+    # ...but a folder named by hand that can't be loaded is an error.
+    with pytest.raises(Exception):
+        load_vision(str(checkpoints / "vision-v1"), chat, cpu)
