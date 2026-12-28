@@ -36,6 +36,10 @@ foreach ($extra in @($code, $threeD)) {
     if (Test-Path -LiteralPath $extra -PathType Leaf) { for ($i = 0; $i -lt $codeRepeat; $i++) { $parts += $extra } }
 }
 $parts += $maths
+# Guts & Bolts know-how (scripts/add-gnb-knowledge.ps1), if it was added.
+$gnb = Join-Path $trainingRoot "gnb\gnb.txt"
+$gnbRepeat = if ($env:STRATAGEM_GNB_REPEAT) { [int]$env:STRATAGEM_GNB_REPEAT } else { 16 }
+if (Test-Path -LiteralPath $gnb -PathType Leaf) { for ($i = 0; $i -lt $gnbRepeat; $i++) { $parts += $gnb } }
 & $python (Join-Path $tools "code_corpus.py") combine --output $corpus @parts
 if ($LASTEXITCODE -ne 0) { throw "Combining the corpus failed with exit code $LASTEXITCODE." }
 

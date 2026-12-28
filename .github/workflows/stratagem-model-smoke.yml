@@ -7,6 +7,10 @@ on:
       - "scripts/train-session.ps1"
       - "scripts/chat-session.ps1"
       - "scripts/session-report.ps1"
+      - "scripts/add-gnb-knowledge.ps1"
+      - "scripts/add-more-books.ps1"
+      - "scripts/fetch-code-corpus.ps1"
+      - "scripts/add-maths-data.ps1"
       - ".github/workflows/stratagem-model-smoke.yml"
   push:
     branches: [main]
@@ -15,6 +19,10 @@ on:
       - "scripts/train-session.ps1"
       - "scripts/chat-session.ps1"
       - "scripts/session-report.ps1"
+      - "scripts/add-gnb-knowledge.ps1"
+      - "scripts/add-more-books.ps1"
+      - "scripts/fetch-code-corpus.ps1"
+      - "scripts/add-maths-data.ps1"
       - ".github/workflows/stratagem-model-smoke.yml"
 
 permissions:
@@ -30,7 +38,7 @@ jobs:
       - name: Parse training wrappers with Windows PowerShell
         shell: powershell
         run: |
-          foreach ($script in @("train-session.ps1", "chat-session.ps1")) {
+          foreach ($script in @("train-session.ps1", "chat-session.ps1", "add-gnb-knowledge.ps1", "add-more-books.ps1", "fetch-code-corpus.ps1", "add-maths-data.ps1")) {
             $tokens = $null
             $parseErrors = $null
             [System.Management.Automation.Language.Parser]::ParseFile(
@@ -107,6 +115,32 @@ jobs:
           $page = Get-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Raw
           if ($page -notmatch "Stratagem chat session: worked" -or $page -notmatch "Its answers now") { throw "The chat session report is missing from the run's page." }
           Write-Host "Chat session trained, kept a chat model and wrote its report."
+  gnb-pack-run:
+    # Runs scripts/add-gnb-knowledge.ps1 for real on Windows PowerShell 5.1:
+    # downloads Guts & Bolts, builds the pack and adds it to a small corpus.
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Build the Guts & Bolts pack
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP "StratagemTraining"
+          New-Item -ItemType Directory -Force -Path $root | Out-Null
+          [IO.File]::WriteAllText((Join-Path $root "books.txt"), ("A small book. " * 100))
+          $env:STRATAGEM_TRAINING_DIR = $root
+          ./scripts/add-gnb-knowledge.ps1
+          $pack = Get-Content -LiteralPath (Join-Path $root "gnb\COMPLETE.json") -Raw | ConvertFrom-Json
+          if ([int]$pack.chat_train -lt 500 -or [int]$pack.chat_heldout -lt 20) { throw "The Guts & Bolts pack is too small." }
+          $corpus = Get-Content -LiteralPath (Join-Path $root "corpus.txt") -Raw -Encoding UTF8
+          if (-not $corpus.StartsWith("A small book.") -or $corpus -notmatch "Guts & Bolts script reference") { throw "The corpus is missing the books or the Guts & Bolts text." }
+          $page = Get-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Raw
+          if ($page -notmatch "Guts & Bolts know-how") { throw "The run's page is missing the Guts & Bolts summary." }
+          Write-Host "Built $($pack.chat_train) practice conversations and $($pack.chat_heldout) held-out ones."
   cpu-training-smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 15

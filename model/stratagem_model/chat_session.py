@@ -28,7 +28,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import chat_data, math_data
+from . import chat_data, gnb_knowledge, math_data
 
 BASE_NAME = "stratagem-bpe"          # the model that reads word pieces (since Dec 2026)
 LEGACY_BASE_NAME = "stratagem-60m"   # the older letter-by-letter model, used until the new one exists
@@ -55,10 +55,13 @@ _TRAIN_LINE = re.compile(r"^step\s+(\d+)/(\d+)\s+\|\s+assistant-token loss\s+([0
 def ensure_chat_data(data_dir: Path, context: int, trees: Path | None = None) -> dict[str, Any]:
     """Build the chat data unless a complete copy for this context exists."""
     complete = data_dir / "COMPLETE.json"
+    # The Guts & Bolts pack sits next to the chat data; a new or changed pack rebuilds it.
+    gnb_dir = data_dir.parent / "gnb"
+    gnb_sha = gnb_knowledge.pack_chat_sha(gnb_dir)
     if complete.exists():
         summary = json.loads(complete.read_text(encoding="utf-8"))
         if (summary.get("context_bytes") == context and summary.get("format") == chat_data.DATA_FORMAT
-                and (data_dir / "train.jsonl").exists()):
+                and summary.get("gnb_chat_sha256") == gnb_sha and (data_dir / "train.jsonl").exists()):
             return {**summary, "built_now": False}
     gsm8k = None
     if trees is not None:
@@ -66,7 +69,8 @@ def ensure_chat_data(data_dir: Path, context: int, trees: Path | None = None) ->
     else:
         trees, source = chat_data.fetch_oasst(data_dir / "download")
         gsm8k = math_data.try_fetch_gsm8k(data_dir / "download")
-    summary = chat_data.prepare_chat_data(data_dir, trees, source, context=context, gsm8k_path=gsm8k)
+    summary = chat_data.prepare_chat_data(data_dir, trees, source, context=context, gsm8k_path=gsm8k,
+                                          gnb_dir=gnb_dir if gnb_sha is not None else None)
     return {**summary, "built_now": True}
 
 
