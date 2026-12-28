@@ -26,6 +26,7 @@ Everything else lives in **Settings** (bottom left):
 | Section | What's there |
 | --- | --- |
 | Model & chat | Start/stop Stratagem's model, its folders and port, answer length, creativity, optional instructions, chat server address |
+| Training | How training is going on this PC: the last session, a chart of the text model's error score, the latest report card for the chat model and the book-and-code model, and the last 15 sessions. Read from `StratagemTraining\logs\sessions.jsonl` and `logs\report-card.jsonl`; refreshes every 30 seconds and warns when no session has finished for 3 hours |
 | Tools (MCP) | Tool servers Stratagem may use: add one, check it and list its tools, and pick Ask / Always allow / Never allow for the server and each tool. Saved as `mcp_servers.json` and `mcp_permissions.json` (the Python `PermissionStore` format). The chat doesn't call tools yet. |
 | Connectors | Ollama, the bridge, the Cloudflare tunnel and the Clank World gateway (the old dashboard) |
 | Prompt helper | The optional Ollama prompt optimizer in the bridge |

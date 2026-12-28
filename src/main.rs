@@ -23,6 +23,7 @@ mod chat_ui;
 mod mcp;
 mod mcp_ui;
 mod tools;
+mod training;
 
 const APP_NAME: &str = "Project Stratagem";
 const BG: Color32 = Color32::from_rgb(10, 12, 16);
@@ -123,6 +124,7 @@ enum Page {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SettingsTab {
     Model,
+    Training,
     Tools,
     Connectors,
     Intelligence,
@@ -131,8 +133,9 @@ enum SettingsTab {
 }
 
 impl SettingsTab {
-    const ALL: [SettingsTab; 6] = [
+    const ALL: [SettingsTab; 7] = [
         SettingsTab::Model,
+        SettingsTab::Training,
         SettingsTab::Tools,
         SettingsTab::Connectors,
         SettingsTab::Intelligence,
@@ -143,6 +146,7 @@ impl SettingsTab {
     fn label(self) -> &'static str {
         match self {
             SettingsTab::Model => "Model & chat",
+            SettingsTab::Training => "Training",
             SettingsTab::Tools => "Tools (MCP)",
             SettingsTab::Connectors => "Connectors",
             SettingsTab::Intelligence => "Prompt helper",
@@ -154,6 +158,7 @@ impl SettingsTab {
     fn subtitle(self) -> &'static str {
         match self {
             SettingsTab::Model => "Stratagem's own model and how it answers in chat",
+            SettingsTab::Training => "How Stratagem's training is going on this PC",
             SettingsTab::Tools => "Tool servers Stratagem may use, and what each one is allowed to do",
             SettingsTab::Connectors => "Ollama, the bridge, the Cloudflare tunnel and Clank World",
             SettingsTab::Intelligence => "The optional Ollama prompt optimizer in the bridge",
@@ -176,6 +181,7 @@ struct StratagemApp {
     settings_tab: SettingsTab,
     chat: chat_ui::ChatState,
     mcp: mcp_ui::McpUiState,
+    training: training::TrainingView,
     processes: HashMap<String, ManagedProcess>,
     logs: Arc<Mutex<VecDeque<String>>>,
     log_path: PathBuf,
@@ -722,6 +728,7 @@ impl StratagemApp {
             settings_tab: SettingsTab::Model,
             chat: chat_ui::ChatState::new(root.join("chats")),
             mcp: mcp_ui::McpUiState::default(),
+            training: training::TrainingView::default(),
             processes: HashMap::new(),
             logs,
             log_path,
@@ -2088,6 +2095,12 @@ impl StratagemApp {
             ui.set_max_width(ui.available_width().min(980.0));
             match self.settings_tab {
                 SettingsTab::Model => self.model_settings_page(ui),
+                SettingsTab::Training => {
+                    let logs = training_root().map(|root| root.join("logs"));
+                    if let Some(folder) = training::show(ui, &mut self.training, logs.as_deref()) {
+                        Self::open_path(&folder);
+                    }
+                }
                 SettingsTab::Tools => self.tools_settings_page(ui),
                 SettingsTab::Connectors => self.dashboard(ui),
                 SettingsTab::Intelligence => self.intelligence_page(ui),
