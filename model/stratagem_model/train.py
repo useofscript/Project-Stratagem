@@ -356,6 +356,13 @@ def main() -> None:
         help="end the session this many minutes after it started (including any corpus encoding), "
              "saving a checkpoint first",
     )
+    parser.add_argument(
+        "--continue-step", type=int, default=0,
+        help="with --init-from: carry on the step count (and learning-rate schedule) from this step, "
+             "with a short re-warmup because the optimizer starts fresh",
+    )
+    parser.add_argument("--rewarm-steps", type=int, default=200,
+                        help="re-warmup length for --continue-step")
     parser.add_argument("--resume", action="store_true", help="resume optimizer, RNG, and model state")
     parser.add_argument(
         "--init-from",
@@ -466,6 +473,9 @@ def main() -> None:
     elif args.init_from:
         load_initial_weights(Path(args.init_from), model, config, device)
         print(f"Started from the weights in {args.init_from}")
+        if args.continue_step > 0:
+            start_step = args.continue_step
+            print(f"Continuing the step count from {start_step}")
     if args.fit_memory:
         args.batch_size, args.grad_accum = fit_micro_batch(
             model, args.batch_size, args.grad_accum, args.context, config.vocab_size, device, precision)
@@ -482,9 +492,12 @@ def main() -> None:
     deadline = process_started + args.max_minutes * 60 if args.max_minutes else None
     global_step = start_step
     spikes = SpikeGuard(args.skip_spike_factor)
+    rewarm = args.rewarm_steps if (args.init_from and not args.resume and start_step > 0) else 0
     for local_step in range(1, args.steps + 1):
         global_step = start_step + local_step
         lr = schedule.lr_at(global_step)
+        if rewarm and local_step <= rewarm:
+            lr *= local_step / rewarm
         loss_value, grad_norm = train_step(
             model, optimizer, batches, lr=lr, grad_accum=args.grad_accum,
             device=device, precision=precision, skip_above=spikes.limit(),
