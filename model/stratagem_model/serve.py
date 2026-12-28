@@ -604,7 +604,7 @@ def make_handler(model: StratagemLM, tokenizer: Any, model_lock: threading.Lock,
             if path == "/health":
                 self._json(200, {"status":"ok","model":MODEL_ID,"device":str(next(model.parameters()).device),
                                  "precision":str(next(model.parameters()).dtype).removeprefix("torch."),
-                                 "context_length":model.config.context_length})
+                                 "context_length":model.config.context_length,"pictures":vision is not None})
             elif path == "/api/version":
                 self._json(200, {"version":"0.1.0"})
             elif path in {"/v1/models", "/api/tags"}:
@@ -745,6 +745,30 @@ def make_handler(model: StratagemLM, tokenizer: Any, model_lock: threading.Lock,
                 print("[StratagemNative] streaming inference failed: " + type(exc).__name__)
     return Handler
 
+def load_vision(choice: str | None, checkpoint: str | Path, device: Any,
+                lm_checkpoint: str | None = None) -> tuple[tuple[Any, Any] | None, str]:
+    """(picture model or None, a line saying which one and why).
+
+    ``choice`` is a picture model folder, or ``auto``: the picture reader the
+    training sessions say is best right now, looked up in the folder that
+    holds ``checkpoint`` (see vision_plan.choose_for_app). With ``auto`` a
+    missing or broken picture model only turns pictures off; a folder named
+    by hand that can't be loaded is an error.
+    """
+    if not choice:
+        return None, "Pictures: off"
+    from .describe import load_vlm
+    if choice == "auto":
+        from .vision_plan import choose_for_app
+        folder, why = choose_for_app(Path(checkpoint).resolve().parent)
+        if folder is None:
+            return None, f"Pictures: off ({why})"
+        try:
+            return load_vlm(folder, device), f"Pictures: on, {why} ({folder})"
+        except Exception as exc:  # a picture model must never stop the chat server
+            return None, f"Pictures: off (could not load {folder}: {type(exc).__name__}: {str(exc)[:160]})"
+    return load_vlm(choice, device, lm_checkpoint), f"Pictures: on ({choice})"
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", required=True)
@@ -754,7 +778,8 @@ def main() -> None:
     parser.add_argument("--precision", default=os.environ.get("STRATAGEM_PRECISION", "auto"),
                         choices=["auto", *PRECISIONS],
                         help="auto (half precision on a GPU, full on the CPU), float32, bfloat16 or float16")
-    parser.add_argument("--vision-checkpoint", help="Folder from stratagem-vision-train, to answer about pictures")
+    parser.add_argument("--vision-checkpoint", help="Folder from stratagem-vision-train, to answer about pictures, "
+                        "or 'auto' for the best picture reader in the same checkpoints folder")
     parser.add_argument("--vision-lm-checkpoint", help="Text model that vision checkpoint was trained with, if it moved")
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
@@ -764,14 +789,11 @@ def main() -> None:
         parser.error("STRATAGEM_API_KEY is required when binding beyond loopback")
     model, tokenizer, device = load_model(args.checkpoint, args.device, args.precision)
     print(f"Model ready on {describe_device(model)}; warm-up took {warm_up(model):.2f}s")
-    vision = None
-    if args.vision_checkpoint:
-        from .describe import load_vlm
-        try:
-            vision = load_vlm(args.vision_checkpoint, device, args.vision_lm_checkpoint)
-        except (OSError, ValueError) as exc:
-            parser.error(f"--vision-checkpoint: {exc}")
-        print("Pictures: on (" + str(args.vision_checkpoint) + ")")
+    try:
+        vision, pictures = load_vision(args.vision_checkpoint, args.checkpoint, device, args.vision_lm_checkpoint)
+    except (OSError, ValueError) as exc:
+        parser.error(f"--vision-checkpoint: {exc}")
+    print(pictures)
     server = ThreadingHTTPServer((args.host,args.port),make_handler(model,tokenizer,threading.Lock(),api_key,vision))
     print(f"Stratagem native inference ready at http://{args.host}:{args.port} on {describe_device(model)}")
     print("API: POST /v1/chat/completions; model id: "+MODEL_ID)

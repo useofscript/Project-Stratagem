@@ -28,7 +28,8 @@ const QUIET_AFTER: Duration = Duration::from_secs(3 * 60 * 60);
 const RELOAD_EVERY: Duration = Duration::from_secs(30);
 
 /// The report card subjects, in the order `report_card.py` lists them.
-const SUBJECTS: [(&str, &str); 7] = [
+/// `pictures` is the picture report card (`picture_card.py`).
+const SUBJECTS: [(&str, &str); 8] = [
     ("facts", "Facts"),
     ("maths", "Maths"),
     ("code", "Code (Luau and Python)"),
@@ -36,6 +37,7 @@ const SUBJECTS: [(&str, &str); 7] = [
     ("chat", "Following instructions"),
     ("files", "Reading files"),
     ("gnb", "Guts & Bolts"),
+    ("pictures", "Describing pictures"),
 ];
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -530,6 +532,11 @@ pub(crate) fn show(
     for (model, title) in [
         ("chat", "Report card: chat model (the one this app uses)"),
         ("book", "Report card: book-and-code model"),
+        ("pictures", "Report card: picture reader (word pieces)"),
+        (
+            "pictures-letters",
+            "Report card: old picture reader (letters)",
+        ),
     ] {
         let (last, before) = card_pair(&logs.cards, model);
         let Some(last) = last else { continue };
@@ -611,8 +618,13 @@ fn report_card(ui: &mut egui::Ui, title: &str, last: &Card, before: Option<&Card
         .finished
         .map(|when| ago(when, Utc::now()))
         .unwrap_or_else(|| "-".to_owned());
+    let scored_on = if last.model.starts_with("pictures") {
+        "the reference captions, per letter"
+    } else {
+        "the right answers"
+    };
     let mut line = format!(
-        "{} of {} right ({}). Error score on the right answers: {} (lower is better). Taken {when}.",
+        "{} of {} right ({}). Error score on {scored_on}: {} (lower is better). Taken {when}.",
         count(last.right),
         count(last.total),
         percent(last.right, last.total),
@@ -838,6 +850,14 @@ mod tests {
         );
         assert_eq!(card_pair(&cards, "book").1, None);
         assert_eq!(card_pair(&cards, "vision"), (None, None));
+
+        let pictures = parse_cards(
+            r#"{"finished": "2026-12-29T09:00:00+00:00", "model": "pictures", "card_sha256": "p", "right": 5, "total": 32, "loss": 1.4, "subjects": {"pictures": {"right": 5, "total": 32, "loss": 1.4}}}"#,
+        );
+        let (last, _) = card_pair(&pictures, "pictures");
+        let last = last.expect("picture card");
+        assert_eq!(last.subjects.len(), 1);
+        assert_eq!(subject_name(&last.subjects[0].key), "Describing pictures");
     }
 
     #[test]

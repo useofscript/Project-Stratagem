@@ -936,6 +936,9 @@ impl StratagemApp {
             "--checkpoint".to_owned(), checkpoint.to_string_lossy().into_owned(),
             "--host".to_owned(), "127.0.0.1".to_owned(),
             "--port".to_owned(), self.settings.native_model_port.to_string(),
+            // Pictures: the best picture reader the training sessions have
+            // made, found next to the checkpoint (off if there is none yet).
+            "--vision-checkpoint".to_owned(), "auto".to_owned(),
         ];
         self.launch("native-model", &python, &args, Some(&model_dir), None);
         if self.process_running("native-model") {
