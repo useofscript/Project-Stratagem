@@ -114,3 +114,19 @@ def test_long_broken_stretch_still_counts_as_broken():
     # Most of the last 30 sessions broken: a longer window keeps the healthy baseline.
     usual = train_guard.usual_loss([0.85] * 40 + [3.1] * 25)
     assert train_guard.diverged(3.2, usual)
+
+
+def test_runs_are_judged_only_against_their_own_sessions(tmp_path):
+    # The word-piece model's error score is per piece (about 3) while the old
+    # letter model's was per letter (about 0.85); mixing them would call every
+    # new session broken.
+    history = tmp_path / "sessions.jsonl"
+    rows = [{"kind": "text", "status": "success", "end_loss": 0.85} for _ in range(10)]
+    rows += [{"kind": "text", "status": "success", "end_loss": 3.4 - i * 0.05, "model": "stratagem-bpe"} for i in range(8)]
+    history.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    assert train_guard.text_losses(history, "stratagem-60m") == [0.85] * 10
+    assert len(train_guard.text_losses(history, "stratagem-bpe")) == 8
+    checkpoint = tmp_path / "checkpoints" / "stratagem-bpe"
+    make_run(checkpoint)
+    assert train_guard.before(checkpoint, history)["action"] == "continue"
+    assert train_guard.after(checkpoint, history, 3.1)["healthy"] is True

@@ -30,7 +30,8 @@ from typing import Any
 
 from . import chat_data
 
-BASE_NAME = "stratagem-60m"
+BASE_NAME = "stratagem-bpe"          # the model that reads word pieces (since Dec 2026)
+LEGACY_BASE_NAME = "stratagem-60m"   # the older letter-by-letter model, used until the new one exists
 CHAT_NAME = "stratagem-chat"
 WORK_NAME = "stratagem-chat-work"
 PREVIOUS_NAME = "stratagem-chat-previous"
@@ -64,6 +65,19 @@ def ensure_chat_data(data_dir: Path, context: int, trees: Path | None = None) ->
     return {**summary, "built_now": True}
 
 
+CHAT_CONTEXT = 2048
+CHAT_TOKENS_PER_MICRO_BATCH = 8192
+
+
+def _sha256(path: Path) -> str | None:
+    import hashlib
+
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
 def _report(directory: Path) -> dict[str, Any] | None:
     path = directory / "sft_report.json"
     if not path.exists():
@@ -74,13 +88,33 @@ def _report(directory: Path) -> dict[str, Any] | None:
         return None
 
 
-def should_keep(new: dict[str, Any], current_dir: Path, validation_sha256: str) -> tuple[bool, str]:
+def pick_base(checkpoints: Path) -> Path:
+    """The book-and-code model to fine-tune: the word-piece model once it exists."""
+    base = checkpoints / BASE_NAME
+    return base if (base / "model.pt").is_file() else checkpoints / LEGACY_BASE_NAME
+
+
+def base_shape(base: Path) -> tuple[int | None, bool]:
+    """(context length, reads word pieces) of a checkpoint folder."""
+    try:
+        config = json.loads((base / "config.json").read_text(encoding="utf-8"))
+        tokenizer = json.loads((base / "tokenizer.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None, False
+    return config.get("context_length"), tokenizer.get("type") not in (None, "stratagem-byte-v1")
+
+
+def should_keep(new: dict[str, Any], current_dir: Path, validation_sha256: str,
+                tokenizer_sha256: str | None = None) -> tuple[bool, str]:
     """Whether the new fine-tune should replace the chat model already kept."""
     current = _report(current_dir)
     meta_path = current_dir / "chat_session.json"
     if current is None or not meta_path.exists():
         return True, "first chat model"
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    if tokenizer_sha256 is not None and meta.get("tokenizer_sha256") != tokenizer_sha256:
+        return True, ("it reads text with a different word splitter, so the scores can't be compared "
+                      "and the newer model replaces the old one")
     if meta.get("validation_sha256") != validation_sha256:
         return True, "the held-out questions changed, so the new model replaces the old one"
     old, fresh = current.get("best_validation_loss"), new.get("best_validation_loss")
@@ -160,23 +194,32 @@ def sample_answers(checkpoint: Path, validation: Path, *, max_tokens: int = 200,
     return samples
 
 
-def run_session(root: Path, *, minutes: float, steps: int, context: int, batch_size: int, grad_accum: int,
+def run_session(root: Path, *, minutes: float, steps: int, context: int | None, batch_size: int, grad_accum: int,
                 learning_rate: float, warmup: int, eval_every: int, trees: Path | None = None,
                 log_path: Path | None = None, python: str = sys.executable) -> dict[str, Any]:
     started = time.monotonic()
     checkpoints = root / "checkpoints"
-    base = checkpoints / BASE_NAME
+    base = pick_base(checkpoints)
     if not (base / "model.pt").is_file():
         raise FileNotFoundError(f"no book-and-code model to start from at {base}")
+    base_context, word_pieces = base_shape(base)
+    if context is None:
+        context = min(base_context or chat_data.DEFAULT_CONTEXT, CHAT_CONTEXT)
+    # Chat data is cut to fit a number of letters. Each word piece is about 4
+    # letters, so a budget of twice the window in letters fits in the window.
+    data_budget = context * 2 if word_pieces else context
+    if word_pieces and batch_size * context > CHAT_TOKENS_PER_MICRO_BATCH:
+        scale = max(1, batch_size * context // CHAT_TOKENS_PER_MICRO_BATCH)
+        batch_size, grad_accum = max(1, batch_size // scale), grad_accum * scale
     from .train_guard import diverged, text_losses, usual_loss
 
-    losses = text_losses(root / "logs" / "sessions.jsonl")
+    losses = text_losses(root / "logs" / "sessions.jsonl", base.name)
     if losses and diverged(losses[-1], usual_loss(losses[:-1])):
         return {"status": "skipped", "steps_completed": 0,
                 "note": "The book-and-code model's last session went wrong, so chat training waits until "
                         "the next book session has gone back to a good copy."}
     data_dir = root / "chat"
-    data = ensure_chat_data(data_dir, context, trees)
+    data = ensure_chat_data(data_dir, data_budget, trees)
     remaining = minutes - (time.monotonic() - started) / 60
     if remaining < 1:
         return {"status": "data-only", "steps_completed": 0, "data": data,
@@ -209,11 +252,12 @@ def run_session(root: Path, *, minutes: float, steps: int, context: int, batch_s
     first_loss, last_loss = train_losses(log)
     meta = {
         "base": str(base), "base_model_mtime": (base / "model.pt").stat().st_mtime,
+        "tokenizer_sha256": _sha256(base / "tokenizer.json"),
         "validation_sha256": data["validation_sha256"], "train_sha256": data["train_sha256"],
         "best_validation_loss": report.get("best_validation_loss"), "best_step": report.get("best_step"),
         "finished": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
-    keep, reason = should_keep(report, checkpoints / CHAT_NAME, data["validation_sha256"])
+    keep, reason = should_keep(report, checkpoints / CHAT_NAME, data["validation_sha256"], meta["tokenizer_sha256"])
     if keep:
         promote(work, checkpoints, meta)
     kept_report = _report(checkpoints / CHAT_NAME) or report
@@ -248,7 +292,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--log", help="where to save the fine-tuning log")
     parser.add_argument("--minutes", type=float, default=15)
     parser.add_argument("--steps", type=int, default=2000)
-    parser.add_argument("--context", type=int, default=chat_data.DEFAULT_CONTEXT)
+    parser.add_argument("--context", type=int,
+                        help="tokens per training window (default: the base model's window, at most 2048)")
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--grad-accum", type=int, default=2)
     parser.add_argument("--learning-rate", type=float, default=1e-4)

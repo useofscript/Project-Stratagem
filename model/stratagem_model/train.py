@@ -79,6 +79,75 @@ def load_byte_tokens(path: Path) -> torch.Tensor:
     return torch.from_file(str(path), shared=False, size=size, dtype=torch.uint8)
 
 
+def load_cached_tokens(path: Path) -> torch.Tensor:
+    """Map a token file written by ``token_cache`` (int16 ids) into memory."""
+    count = path.stat().st_size // 2
+    if count == 0:
+        return torch.empty(0, dtype=torch.int16)
+    return torch.from_file(str(path), shared=False, size=count, dtype=torch.int16)
+
+
+def uses_token_cache(tokenizer: Any) -> bool:
+    """The word splitter's ids are encoded once and kept on disk (see token_cache)."""
+    from .stratagem_bpe import StratagemBPE
+    from .token_cache import MAX_VOCAB
+
+    return isinstance(tokenizer, StratagemBPE) and tokenizer.vocab_size <= MAX_VOCAB
+
+
+def make_optimizer(model: StratagemLM, lr: float, weight_decay: float | None) -> torch.optim.Optimizer:
+    """AdamW. With ``weight_decay`` set, it applies only to the weight matrices
+    (not to biases, layer norms or embeddings), the usual GPT recipe that keeps
+    weights from slowly growing during a long run."""
+    if weight_decay is None:
+        return torch.optim.AdamW(model.parameters(), lr=lr)
+    decay, no_decay = [], []
+    for name, parameter in model.named_parameters():
+        if not parameter.requires_grad:
+            continue
+        is_matrix = parameter.ndim >= 2 and "embedding" not in name
+        (decay if is_matrix else no_decay).append(parameter)
+    return torch.optim.AdamW(
+        [{"params": decay, "weight_decay": weight_decay}, {"params": no_decay, "weight_decay": 0.0}], lr=lr
+    )
+
+
+def fit_micro_batch(model: StratagemLM, batch_size: int, grad_accum: int, context: int, vocab_size: int,
+                    device: torch.device, precision, headroom: float = 0.85) -> tuple[int, int]:
+    """Find a micro-batch that fits the GPU, keeping batch_size x grad_accum the same.
+
+    Runs one forward and backward pass with random ids (no weights change),
+    and halves the micro-batch while that runs out of memory or leaves too
+    little room for the optimizer's state.
+    """
+    from .optim import autocast_context
+
+    if device.type != "cuda":
+        return batch_size, grad_accum
+    total = torch.cuda.get_device_properties(device).total_memory
+    optimizer_state = 2 * 4 * sum(p.numel() for p in model.parameters())
+    while True:
+        try:
+            torch.cuda.empty_cache()
+            torch.cuda.reset_peak_memory_stats(device)
+            x = torch.randint(3, vocab_size, (batch_size, context), device=device)
+            with autocast_context(device, precision):
+                _, loss = model(x, x)
+            loss.backward()
+            peak = torch.cuda.max_memory_allocated(device)
+            del x, loss
+            model.zero_grad(set_to_none=True)
+            if peak + optimizer_state <= headroom * total or batch_size == 1:
+                return batch_size, grad_accum
+        except torch.cuda.OutOfMemoryError:
+            model.zero_grad(set_to_none=True)
+            if batch_size == 1:
+                raise
+        print(f"Micro-batch {batch_size} does not fit in GPU memory; trying {batch_size // 2}.")
+        batch_size //= 2
+        grad_accum *= 2
+
+
 def _check_corpus_length(tokens: torch.Tensor, context: int, label: str) -> None:
     if tokens.numel() < context + 2:
         raise ValueError(f"{label} corpus is too small: need at least {context + 2} encoded tokens")
@@ -242,6 +311,16 @@ def main() -> None:
     parser.add_argument("--data", required=True, help="UTF-8 .txt training corpus")
     parser.add_argument("--tokenizer", help="trained Stratagem tokenizer JSON; defaults to byte tokenizer")
     parser.add_argument("--validation-data", help="separate UTF-8 held-out corpus for validation")
+    parser.add_argument(
+        "--token-cache-dir",
+        help="where the word splitter's encoded corpus is kept (default: a token-cache folder next to --data)",
+    )
+    parser.add_argument("--weight-decay", type=float,
+                        help="AdamW weight decay on weight matrices only (default: AdamW's 0.01 on everything)")
+    parser.add_argument(
+        "--fit-memory", action="store_true",
+        help="on a GPU, shrink the micro-batch (and raise --grad-accum to match) until it fits",
+    )
     parser.add_argument("--eval-batches", type=int, default=20, help="maximum validation batches per checkpoint")
     parser.add_argument("--out", default="checkpoints/stratagem-small")
     parser.add_argument("--steps", type=int, default=1000, help="additional steps for this session")
@@ -304,23 +383,33 @@ def main() -> None:
         if tokenizer_path
         else hashlib.sha256(b"stratagem-byte-v1").hexdigest()
     )
+    digest = corpus_digest(data_path)
+    validation_path = Path(args.validation_data) if args.validation_data else None
+    validation_digest = corpus_digest(validation_path) if validation_path else None
+    if validation_path and validation_digest == digest:
+        parser.error("training and validation files must be different")
+    cached = tokenizer_path is not None and uses_token_cache(tokenizer)
+    cache_dir = Path(args.token_cache_dir) if args.token_cache_dir else data_path.parent / "token-cache"
+
+    def encoded(path: Path, path_digest: str) -> torch.Tensor:
+        if cached:
+            from . import token_cache
+
+            token_file, meta = token_cache.ensure(path, tokenizer_path, cache_dir, corpus_sha=path_digest,
+                                                  tokenizer_sha=tokenizer_fingerprint)
+            print(f"Word pieces in {path.name}: {meta['tokens']:,} "
+                  f"(about {meta.get('bytes_per_token')} letters each)", flush=True)
+            return load_cached_tokens(token_file)
+        return torch.tensor(tokenizer.encode(path.read_text(encoding="utf-8")), dtype=torch.long)
+
     if tokenizer_path is None:
         # Byte tokenizer: keep the corpus as raw bytes and shift each batch.
         tokens = load_byte_tokens(data_path)
         token_offset = BYTE_OFFSET
     else:
-        tokens = torch.tensor(tokenizer.encode(data_path.read_text(encoding="utf-8")), dtype=torch.long)
+        tokens = encoded(data_path, digest)
         token_offset = 0
-    digest = corpus_digest(data_path)
-
-    validation_path = Path(args.validation_data) if args.validation_data else None
-    validation_digest = corpus_digest(validation_path) if validation_path else None
-    if validation_path and validation_digest == digest:
-        parser.error("training and validation files must be different")
-    validation_tokens = (
-        torch.tensor(tokenizer.encode(validation_path.read_text(encoding="utf-8")), dtype=torch.long)
-        if validation_path else None
-    )
+    validation_tokens = encoded(validation_path, validation_digest) if validation_path else None
     try:
         _check_corpus_length(tokens, args.context, "training")
         if validation_tokens is not None:
@@ -333,11 +422,18 @@ def main() -> None:
         precision = resolve_precision(args.precision, device)
     except ValueError as exc:
         parser.error(str(exc))
-    training_options = {
-        "lr_schedule": schedule.as_dict(),
-        "batch_size": args.batch_size,
-        "grad_accum": args.grad_accum,
-    }
+    if args.fit_memory:
+        # The micro-batch can change from session to session with free GPU
+        # memory, so only the effective batch has to stay the same on resume.
+        training_options = {"lr_schedule": schedule.as_dict(), "effective_batch": args.batch_size * args.grad_accum}
+    else:
+        training_options = {
+            "lr_schedule": schedule.as_dict(),
+            "batch_size": args.batch_size,
+            "grad_accum": args.grad_accum,
+        }
+    if args.weight_decay is not None:
+        training_options["weight_decay"] = args.weight_decay
     config = ModelConfig(
         vocab_size=tokenizer.vocab_size,
         context_length=args.context,
@@ -354,7 +450,7 @@ def main() -> None:
             torch.cuda.manual_seed_all(args.seed)
 
     model = StratagemLM(config).to(device)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=args.learning_rate)
+    optimizer = make_optimizer(model, args.learning_rate, args.weight_decay)
     start_step = 0
     if args.resume:
         start_step = load_checkpoint(
@@ -366,6 +462,12 @@ def main() -> None:
     elif args.init_from:
         load_initial_weights(Path(args.init_from), model, config, device)
         print(f"Started from the weights in {args.init_from}")
+    if args.fit_memory:
+        args.batch_size, args.grad_accum = fit_micro_batch(
+            model, args.batch_size, args.grad_accum, args.context, config.vocab_size, device, precision)
+    params = sum(p.numel() for p in model.parameters())
+    print(f"Model: {params / 1e6:.1f}M parameters | vocabulary {config.vocab_size} | "
+          f"reading window {args.context} tokens | micro-batch {args.batch_size} x {args.grad_accum}", flush=True)
     batches = make_batches(tokens, args.batch_size, args.context, device, offset=token_offset)
     print(
         f"Precision: {'bf16 autocast' if precision is not None else 'fp32'} | "

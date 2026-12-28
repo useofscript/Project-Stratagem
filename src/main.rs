@@ -246,9 +246,10 @@ fn detected_native_paths() -> (Option<PathBuf>, Option<PathBuf>) {
 }
 
 /// The chat-trained model when chat training has made one, otherwise the
-/// book-and-code model it is fine-tuned from.
+/// book-and-code model it is fine-tuned from: the word-piece model
+/// (`stratagem-bpe`) once it exists, else the older letter-by-letter one.
 fn preferred_checkpoint(training_root: &Path) -> Option<PathBuf> {
-    ["stratagem-chat", "stratagem-60m"]
+    ["stratagem-chat", "stratagem-bpe", "stratagem-60m"]
         .iter()
         .map(|name| training_root.join("checkpoints").join(name))
         .find(|path| path.join("model.pt").is_file())
@@ -258,9 +259,13 @@ fn preferred_checkpoint(training_root: &Path) -> Option<PathBuf> {
 /// Move them to the chat model once it exists; a folder the user picked
 /// themselves stays as it is.
 fn upgraded_checkpoint(saved: &str, training_root: &Path) -> Option<PathBuf> {
-    let book = training_root.join("checkpoints").join("stratagem-60m");
-    let chat = training_root.join("checkpoints").join("stratagem-chat");
-    (Path::new(saved.trim()) == book && chat.join("model.pt").is_file()).then_some(chat)
+    let checkpoints = training_root.join("checkpoints");
+    let saved = Path::new(saved.trim());
+    let is_book = ["stratagem-60m", "stratagem-bpe"].iter().any(|name| saved == checkpoints.join(name));
+    if !is_book {
+        return None;
+    }
+    preferred_checkpoint(training_root).filter(|best| best.as_path() != saved)
 }
 
 /// Turns whatever the user pasted into a clean origin with no trailing
@@ -2172,6 +2177,21 @@ mod tests {
         assert_eq!(preferred_checkpoint(&root), Some(chat.clone()));
         assert_eq!(upgraded_checkpoint(&book.to_string_lossy(), &root), Some(chat.clone()));
         assert_eq!(upgraded_checkpoint(r"D:\my\own\model", &root), None);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn word_piece_book_model_is_preferred_over_the_letter_model() {
+        let root = env::temp_dir().join(format!("stratagem-bpe-pick-{}", std::process::id()));
+        let old = root.join("checkpoints").join("stratagem-60m");
+        let new = root.join("checkpoints").join("stratagem-bpe");
+        for dir in [&old, &new] {
+            fs::create_dir_all(dir).unwrap();
+            fs::write(dir.join("model.pt"), b"x").unwrap();
+        }
+        assert_eq!(preferred_checkpoint(&root), Some(new.clone()));
+        assert_eq!(upgraded_checkpoint(&old.to_string_lossy(), &root), Some(new.clone()));
+        assert_eq!(upgraded_checkpoint(&new.to_string_lossy(), &root), None);
         fs::remove_dir_all(&root).unwrap();
     }
 

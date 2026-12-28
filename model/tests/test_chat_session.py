@@ -65,3 +65,21 @@ def test_train_losses_reads_first_and_last():
     log = "step 1/4 | assistant-token loss 5.0 | lr 1e-3\nother\nstep 4/4 | assistant-token loss 2.5 | lr 1e-4\n"
     assert chat_session.train_losses(log) == (5.0, 2.5)
     assert chat_session.train_losses("") == (None, None)
+
+
+def test_new_word_splitter_replaces_the_old_chat_model_and_picks_the_new_base(tmp_path):
+    current = tmp_path / "chat"
+    current.mkdir()
+    (current / "sft_report.json").write_text(json.dumps({"best_validation_loss": 0.7}))
+    (current / "chat_session.json").write_text(json.dumps({"validation_sha256": "v1", "tokenizer_sha256": "old"}))
+    keep, reason = chat_session.should_keep({"best_validation_loss": 2.5}, current, "v1", "new")
+    assert keep and "word splitter" in reason
+    assert not chat_session.should_keep({"best_validation_loss": 2.5}, current, "v1", "old")[0]
+
+    checkpoints = tmp_path / "checkpoints"
+    (checkpoints / chat_session.LEGACY_BASE_NAME).mkdir(parents=True)
+    (checkpoints / chat_session.LEGACY_BASE_NAME / "model.pt").write_text("x")
+    assert chat_session.pick_base(checkpoints).name == chat_session.LEGACY_BASE_NAME
+    (checkpoints / chat_session.BASE_NAME).mkdir()
+    (checkpoints / chat_session.BASE_NAME / "model.pt").write_text("x")
+    assert chat_session.pick_base(checkpoints).name == chat_session.BASE_NAME
