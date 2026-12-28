@@ -10,6 +10,13 @@ use crate::tools::{self, Source};
 use std::collections::VecDeque;
 use std::sync::mpsc;
 
+/// What a button under a message asked for.
+enum MessageAction {
+    Copy(String),
+    TryAgain,
+    Edit,
+}
+
 /// Most tool steps in a row after one message, so a confused model can't loop.
 pub(crate) const MAX_TOOL_ROUNDS: u32 = 4;
 const TOOL_TIMEOUT: Duration = Duration::from_secs(60);
@@ -306,6 +313,51 @@ impl StratagemApp {
             }
             self.save_chat(&run.chat_id);
         }
+    }
+
+    /// "Try again": drops the last answer (and any tool steps in it) and asks
+    /// the model again for the same message.
+    fn try_again(&mut self, ctx: &egui::Context) {
+        if self.streaming() {
+            return;
+        }
+        let Some(index) = self.current_chat_index() else { return };
+        let chat = &mut self.chat.chats[index];
+        let Some(start) = crate::chat::last_answer_start(&chat.messages) else { return };
+        chat.messages.truncate(start);
+        chat.updated = crate::chat::now_secs();
+        let chat_id = chat.id.clone();
+        self.chat.notice.clear();
+        self.chat.tool_rounds = 0;
+        self.request_reply(ctx, &chat_id);
+    }
+
+    /// "Edit": takes the user's last message (and the answer to it) back into
+    /// the message box, so it can be changed and sent again.
+    fn edit_last(&mut self) {
+        if self.streaming() {
+            return;
+        }
+        if !self.chat.composer.trim().is_empty() || !self.chat.attachments.is_empty() {
+            self.chat.notice = "Send or clear what's in the message box first, then press Edit.".to_owned();
+            return;
+        }
+        let Some(index) = self.current_chat_index() else { return };
+        let chat = &mut self.chat.chats[index];
+        let Some(position) = crate::chat::last_user_message(&chat.messages) else { return };
+        let message = chat.messages.remove(position);
+        chat.messages.truncate(position);
+        if position == 0 {
+            // The chat is empty again, so its title comes from the new first message.
+            chat.title = "New chat".to_owned();
+        }
+        chat.updated = crate::chat::now_secs();
+        let chat_id = chat.id.clone();
+        self.chat.composer = message.text;
+        self.chat.attachments = message.attachments;
+        self.chat.notice.clear();
+        self.chat.compacted_from.remove(&chat_id);
+        self.save_chat(&chat_id);
     }
 
     /// Ends the reply in the chat: saves it, or turns an empty reply into an error.
@@ -702,7 +754,8 @@ impl StratagemApp {
                     return;
                 };
                 let streaming_here = self.chat.stream.as_ref().is_some_and(|stream| stream.chat_id == self.chat.chats[index].id);
-                let mut copy = None;
+                let busy = self.streaming();
+                let mut action = None;
                 egui::ScrollArea::vertical()
                     .stick_to_bottom(true)
                     .auto_shrink([false, false])
@@ -713,6 +766,8 @@ impl StratagemApp {
                         let messages = &self.chat.chats[index].messages;
                         let count = messages.len();
                         let compacted = self.chat.compacted_from.get(&self.chat.chats[index].id).copied();
+                        let answer_start = crate::chat::last_answer_start(messages);
+                        let last_user = crate::chat::last_user_message(messages);
                         for (position, message) in messages.iter().enumerate() {
                             if compacted == Some(position) {
                                 ui.horizontal(|ui| {
@@ -726,16 +781,21 @@ impl StratagemApp {
                                 ui.vertical(|ui| {
                                     ui.set_width(width);
                                     let typing = streaming_here && position + 1 == count;
-                                    if let Some(text) = Self::message(ui, message, typing) {
-                                        copy = Some(text);
+                                    let can_retry = !busy && answer_start.is_some() && position + 1 == count && message.role == "assistant";
+                                    let can_edit = !busy && last_user == Some(position);
+                                    if let Some(pressed) = Self::message(ui, message, typing, can_retry, can_edit) {
+                                        action = Some(pressed);
                                     }
                                 });
                             });
                             ui.add_space(14.0);
                         }
                     });
-                if let Some(text) = copy {
-                    ui.ctx().copy_text(text);
+                match action {
+                    Some(MessageAction::Copy(text)) => ui.ctx().copy_text(text),
+                    Some(MessageAction::TryAgain) => self.try_again(&ctx),
+                    Some(MessageAction::Edit) => self.edit_last(),
+                    None => {}
                 }
             });
     }
@@ -797,9 +857,10 @@ impl StratagemApp {
         });
     }
 
-    /// Draws one message. Returns text to copy when its Copy button was pressed.
-    fn message(ui: &mut egui::Ui, message: &ChatMessage, typing: bool) -> Option<String> {
-        let mut copy = None;
+    /// Draws one message. Returns what a button under it asked for: Copy on
+    /// answers, Try again on the last answer, Edit on the user's last message.
+    fn message(ui: &mut egui::Ui, message: &ChatMessage, typing: bool, can_retry: bool, can_edit: bool) -> Option<MessageAction> {
+        let mut action = None;
         if message.role == "user" {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                 // Size the bubble to its text, up to most of the column.
@@ -824,6 +885,14 @@ impl StratagemApp {
                         });
                     });
             });
+            if can_edit {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                    let edit = egui::Button::new(RichText::new("Edit").size(11.0).color(MUTED)).frame(false);
+                    if ui.add(edit).on_hover_text("Put this message back in the message box to change and resend it").clicked() {
+                        action = Some(MessageAction::Edit);
+                    }
+                });
+            }
         } else if message.role == "tool" {
             let result = crate::mcp::shorten(&message.text.split_whitespace().collect::<Vec<_>>().join(" "), 160);
             ui.label(RichText::new(format!("Tool {} answered: {result}", message.tool_name)).size(12.0).color(MUTED));
@@ -839,18 +908,35 @@ impl StratagemApp {
                 // Only tool calls, already shown above.
             } else if message.error {
                 ui.add(egui::Label::new(RichText::new(&message.text).size(14.0).color(AMBER)).wrap());
+                if can_retry && ui.add(egui::Button::new(RichText::new("Try again").size(11.0).color(MUTED)).frame(false)).clicked() {
+                    action = Some(MessageAction::TryAgain);
+                }
             } else if message.text.is_empty() && typing {
                 ui.label(RichText::new("Thinking…").size(14.0).italics().color(MUTED));
             } else {
-                copy = Self::markdown(ui, &message.text);
+                action = Self::markdown(ui, &message.text).map(MessageAction::Copy);
                 if typing {
                     ui.label(RichText::new("Writing…").size(11.0).italics().color(MUTED));
-                } else if ui.add(egui::Button::new(RichText::new("Copy").size(11.0).color(MUTED)).frame(false)).clicked() {
-                    copy = Some(message.text.clone());
+                } else {
+                    ui.horizontal(|ui| {
+                        if ui.add(egui::Button::new(RichText::new("Copy").size(11.0).color(MUTED)).frame(false)).clicked() {
+                            action = Some(MessageAction::Copy(message.text.clone()));
+                        }
+                        let retry = egui::Button::new(RichText::new("Try again").size(11.0).color(MUTED)).frame(false);
+                        if can_retry && ui.add(retry).on_hover_text("Ask Stratagem for a new answer to your last message").clicked() {
+                            action = Some(MessageAction::TryAgain);
+                        }
+                    });
                 }
             }
         }
-        copy
+        // A final answer that is only tool calls gets Try again too.
+        if action.is_none() && can_retry && message.role == "assistant" && message.text.is_empty() && !message.tool_calls.is_empty() {
+            if ui.add(egui::Button::new(RichText::new("Try again").size(11.0).color(MUTED)).frame(false)).clicked() {
+                action = Some(MessageAction::TryAgain);
+            }
+        }
+        action
     }
 
     fn attachment_chips(ui: &mut egui::Ui, files: &[Attachment], mut remove: Option<&mut Option<usize>>) {

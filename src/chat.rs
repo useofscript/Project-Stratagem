@@ -177,6 +177,20 @@ pub fn make_title(text: &str) -> String {
     title
 }
 
+/// Where the last answer starts: just after the user's last message, so
+/// "Try again" can drop that answer (with any tool steps in it) and ask anew.
+/// None when there is no answer after the user's last message to redo.
+pub fn last_answer_start(messages: &[ChatMessage]) -> Option<usize> {
+    let user = messages.iter().rposition(|message| message.role == "user")?;
+    (user + 1 < messages.len()).then_some(user + 1)
+}
+
+/// The user's last message, for "Edit": its position, so it and everything
+/// after it can be taken back into the message box.
+pub fn last_user_message(messages: &[ChatMessage]) -> Option<usize> {
+    messages.iter().rposition(|message| message.role == "user")
+}
+
 pub fn now_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|time| time.as_secs()).unwrap_or(0)
 }
@@ -753,6 +767,26 @@ mod tests {
 
     fn options() -> GenerationOptions {
         GenerationOptions { max_tokens: 9999, temperature: 0.7, ..Default::default() }
+    }
+
+    #[test]
+    fn try_again_and_edit_find_the_last_turn() {
+        let call = ToolCall { id: "call_1".into(), name: "calculator".into(), arguments: json!({"expression": "6*7"}) };
+        let mut asked = ChatMessage::assistant("");
+        asked.tool_calls.push(call.clone());
+        let messages = vec![
+            ChatMessage::user("first", vec![]),
+            ChatMessage::assistant("one"),
+            ChatMessage::user("what is 6*7?", vec![]),
+            asked,
+            ChatMessage::tool_result(&call, "42"),
+            ChatMessage::assistant("It is 42."),
+        ];
+        assert_eq!(last_answer_start(&messages), Some(3), "the tool steps go with the answer");
+        assert_eq!(last_user_message(&messages), Some(2));
+        assert_eq!(last_answer_start(&messages[..3]), None, "nothing to redo before an answer exists");
+        assert_eq!(last_answer_start(&[]), None);
+        assert_eq!(last_user_message(&[ChatMessage::assistant("hello")]), None);
     }
 
     #[test]
