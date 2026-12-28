@@ -78,13 +78,16 @@ pub(crate) struct ChatState {
     pub tool_rounds: u32,
     /// Debug builds only: text sent once at start, for automated screenshots.
     pub demo_send: Option<String>,
+    /// Whether Docker can run the sandbox (checked in the background).
+    pub docker: Arc<Mutex<Option<crate::sandbox::DockerStatus>>>,
+    pub docker_ready: Arc<AtomicBool>,
 }
 
 impl ChatState {
     pub fn new(dir: PathBuf) -> Self {
         let store = crate::chat::ChatStore::new(dir);
         let chats = store.load_all();
-        Self {
+        let state = Self {
             store,
             chats,
             current: None,
@@ -103,7 +106,26 @@ impl ChatState {
             note_draft: String::new(),
             tool_rounds: 0,
             demo_send: if cfg!(debug_assertions) { std::env::var("STRATAGEM_DEMO_SEND").ok() } else { None },
+            docker: Arc::new(Mutex::new(None)),
+            docker_ready: Arc::new(AtomicBool::new(false)),
+        };
+        state.check_docker();
+        state
+    }
+
+    /// Looks for Docker in the background (it takes a few seconds).
+    pub fn check_docker(&self) {
+        let (status, ready) = (Arc::clone(&self.docker), Arc::clone(&self.docker_ready));
+        if let Ok(mut slot) = status.lock() {
+            *slot = None;
         }
+        thread::spawn(move || {
+            let found = crate::sandbox::docker_status(&crate::sandbox::docker_program());
+            ready.store(found.ready(), Ordering::Release);
+            if let Ok(mut slot) = status.lock() {
+                *slot = Some(found);
+            }
+        });
     }
 }
 
@@ -442,17 +464,19 @@ impl StratagemApp {
         crate::recall::answer(query, &passages)
     }
 
-    /// Runs `run_python` in the chat's sandbox folder, off the UI thread.
+    /// Runs `run_python` or `run_shell` for the chat, off the UI thread: in a
+    /// Docker container when Docker is ready, otherwise in the Python sandbox.
     fn run_sandbox(&mut self, ctx: &egui::Context, call: ToolCall, chat_id: &str, allow: crate::sandbox::Needs) -> ToolWait {
         let (sender, receiver) = mpsc::channel();
         let python = self.settings.native_python_path.clone();
         let root = data_dir().join("sandbox");
         let chat_id = chat_id.to_owned();
-        let code = call.arguments.get("code").and_then(serde_json::Value::as_str).unwrap_or("").to_owned();
+        let (job, _) = crate::sandbox::job_for(&call.name, &call.arguments);
+        let docker = self.chat.docker_ready.load(Ordering::Acquire);
         let wake = ctx.clone();
-        self.log(format!("Running Python in the sandbox (allowed to {})", allow.describe()));
+        self.log(format!("Running {} in {} (allowed to {})", call.name, if docker { "a Docker container" } else { "the Python sandbox" }, allow.describe()));
         thread::spawn(move || {
-            let _ = sender.send(crate::sandbox::run(&python, &root, &chat_id, &code, allow, crate::sandbox::TIMEOUT));
+            let _ = sender.send(crate::sandbox::run_job(docker, &python, &root, &chat_id, &job, allow));
             wake.request_repaint();
         });
         ToolWait::Running { call, receiver }
@@ -511,6 +535,9 @@ impl StratagemApp {
             let mut catalog = tools::catalog(&self.settings.mcp_servers);
             if self.settings.sandbox_permission != Permission::Deny {
                 catalog.push(crate::sandbox::spec(self.settings.sandbox_permission));
+                if self.chat.docker_ready.load(Ordering::Acquire) {
+                    catalog.push(crate::sandbox::shell_spec(self.settings.sandbox_permission));
+                }
             }
             if self.settings.chat_memory_search {
                 catalog.push(crate::recall::spec());
@@ -530,8 +557,7 @@ impl StratagemApp {
                 continue;
             };
             if spec.source == Source::Sandbox {
-                let code = call.arguments.get("code").and_then(serde_json::Value::as_str).unwrap_or("");
-                let needs = crate::sandbox::needs(code);
+                let (_, needs) = crate::sandbox::job_for(&call.name, &call.arguments);
                 // Writing files or going online always asks, whatever the permission.
                 let wait = if spec.permission == Permission::Allow && !needs.any() {
                     self.run_sandbox(ctx, call, &chat_id, needs)
@@ -606,7 +632,11 @@ impl StratagemApp {
             return;
         }
         if let Some(ToolWait::AskingCode { call, needs }) = self.chat.tool_run.as_ref().and_then(|run| run.waiting.as_ref()) {
-            let (code, needs) = (call.arguments.get("code").and_then(serde_json::Value::as_str).unwrap_or("").to_owned(), *needs);
+            let needs = *needs;
+            let shell = call.name == crate::sandbox::SHELL_TOOL_NAME;
+            let (job, _) = crate::sandbox::job_for(&call.name, &call.arguments);
+            let code = match job { crate::sandbox::Job::Python(text) | crate::sandbox::Job::Shell(text) => text };
+            let docker = self.chat.docker_ready.load(Ordering::Acquire);
             let mut answer = None;
             egui::Frame::NONE
                 .fill(CARD)
@@ -614,12 +644,14 @@ impl StratagemApp {
                 .corner_radius(12.0)
                 .inner_margin(egui::Margin::symmetric(14, 10))
                 .show(ui, |ui| {
-                    ui.label(RichText::new("Stratagem wants to run this Python code").strong().color(TEXT));
+                    let title = if shell { "Stratagem wants to run this shell command" } else { "Stratagem wants to run this Python code" };
+                    ui.label(RichText::new(title).strong().color(TEXT));
                     egui::ScrollArea::vertical().max_height(160.0).id_salt("sandbox-code").show(ui, |ui| {
                         ui.label(RichText::new(&code).size(12.0).monospace().color(MUTED));
                     });
                     let allowed = if needs.any() { format!("If you run it, it may also {}.", needs.describe()) } else { "It can only work things out and print.".to_owned() };
-                    let line = format!("It runs in a locked-down folder for this chat, for up to {} seconds. {allowed}", crate::sandbox::TIMEOUT.as_secs());
+                    let place = if docker { "a locked Docker container with only this chat's folder" } else { "a locked-down folder for this chat" };
+                    let line = format!("It runs in {place}, for up to {} seconds. {allowed}", crate::sandbox::TIMEOUT.as_secs());
                     ui.label(RichText::new(line).size(12.0).color(if needs.any() { AMBER } else { MUTED }));
                     ui.horizontal(|ui| {
                         if ui.button("Run once").clicked() { answer = Some(ToolAnswer::Once); }
