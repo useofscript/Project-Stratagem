@@ -224,6 +224,10 @@ impl StratagemApp {
                 if ui.checkbox(&mut self.settings.server_stats, "Let Stratagem read these stats in the chat").changed() {
                     self.save_settings();
                 }
+                if ui.checkbox(&mut self.settings.server_jobs, "Let Stratagem ask to do server jobs").changed() {
+                    self.save_settings();
+                }
+                ui.label(RichText::new("Server jobs: start, stop or restart a service, restart or shut down the server, switch it on (with iDRAC). Each one asks you in the chat every time, and restarting or shutting down the whole server needs a second tick. Deleting files or disks, firmware, fan speeds and forced power-offs are left out.").size(11.5).color(MUTED));
             });
         ui.add_space(12.0);
 

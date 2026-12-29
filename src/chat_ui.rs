@@ -70,6 +70,8 @@ pub(crate) enum ToolWait {
     Asking { call: ToolCall, server: String },
     /// Waiting for the user to allow or refuse running Python in the sandbox.
     AskingCode { call: ToolCall, needs: crate::sandbox::Needs },
+    /// Waiting for the user to allow or refuse a server job (always asks).
+    AskingServerJob { call: ToolCall, job: crate::server_jobs::Job },
     Running { call: ToolCall, receiver: mpsc::Receiver<Result<String, String>> },
 }
 
@@ -115,6 +117,8 @@ pub(crate) struct ChatState {
     pub docker_ready: Arc<AtomicBool>,
     /// PDFs are being read for old-chat search.
     pub pdf_reading: Arc<AtomicBool>,
+    /// The second tick on a card for restarting or shutting down the server.
+    pub server_job_confirmed: bool,
 }
 
 impl ChatState {
@@ -147,6 +151,7 @@ impl ChatState {
             docker: Arc::new(Mutex::new(None)),
             docker_ready: Arc::new(AtomicBool::new(false)),
             pdf_reading: Arc::new(AtomicBool::new(false)),
+            server_job_confirmed: false,
         };
         // Debug builds only: fill the search box or start renaming the newest
         // chat at start, for automated screenshots.
@@ -596,6 +601,10 @@ impl StratagemApp {
                     run.waiting = Some(ToolWait::AskingCode { call, needs });
                     return;
                 }
+                Some(ToolWait::AskingServerJob { call, job }) => {
+                    run.waiting = Some(ToolWait::AskingServerJob { call, job });
+                    return;
+                }
                 Some(ToolWait::Running { call, receiver }) => match receiver.try_recv() {
                     Ok(result) => {
                         let text = result.unwrap_or_else(|error| format!("Error: {error}"));
@@ -650,6 +659,9 @@ impl StratagemApp {
             if self.settings.server_stats {
                 catalog.push(crate::server::stats_spec());
             }
+            if self.settings.server_jobs {
+                catalog.push(crate::server_jobs::job_spec());
+            }
             if let Some(text) = tools::run_builtin(&call.name, &call.arguments, &catalog) {
                 self.add_tool_result(&chat_id, &call, text);
                 continue;
@@ -680,6 +692,19 @@ impl StratagemApp {
                 }
                 continue;
             }
+            if spec.source == Source::ServerJob {
+                // Always asks, whatever any setting says. A broken call goes back to Stratagem.
+                match crate::server_jobs::parse(&call.arguments) {
+                    Ok(job) => {
+                        self.chat.server_job_confirmed = false;
+                        if let Some(run) = self.chat.tool_run.as_mut() {
+                            run.waiting = Some(ToolWait::AskingServerJob { call, job });
+                        }
+                    }
+                    Err(error) => self.add_tool_result(&chat_id, &call, format!("Error: {error}")),
+                }
+                continue;
+            }
             let Source::Mcp { server } = spec.source.clone() else { continue };
             let wait = match spec.permission {
                 Permission::Allow => self.run_mcp_tool(ctx, call, &server),
@@ -700,6 +725,24 @@ impl StratagemApp {
         let Some(run) = self.chat.tool_run.as_mut() else { return };
         let chat_id = run.chat_id.clone();
         let waiting = run.waiting.take();
+        if let Some(ToolWait::AskingServerJob { call, job }) = waiting {
+            if answer == ToolAnswer::No {
+                self.add_tool_result(&chat_id, &call, crate::server_jobs::SAID_NO.to_owned());
+                return;
+            }
+            let (sender, receiver) = mpsc::channel();
+            let idrac = self.idrac_config();
+            let wake = ctx.clone();
+            self.log(format!("Server job allowed by the user: {}", job.title()));
+            thread::spawn(move || {
+                let _ = sender.send(Ok(crate::server_jobs::run_job(&job, &idrac)));
+                wake.request_repaint();
+            });
+            if let Some(run) = self.chat.tool_run.as_mut() {
+                run.waiting = Some(ToolWait::Running { call, receiver });
+            }
+            return;
+        }
         if let Some(ToolWait::AskingCode { call, needs }) = waiting {
             match answer {
                 ToolAnswer::No => self.add_tool_result(&chat_id, &call, "The user said no to running this code.".to_owned()),
@@ -740,6 +783,40 @@ impl StratagemApp {
     /// The card that asks before an MCP tool set to "Ask me each time" runs.
     fn tool_request_card(&mut self, ui: &mut egui::Ui) {
         if self.chat.current.as_deref() != self.chat.tool_run.as_ref().map(|run| run.chat_id.as_str()) {
+            return;
+        }
+        if let Some(ToolWait::AskingServerJob { job, .. }) = self.chat.tool_run.as_ref().and_then(|run| run.waiting.as_ref()) {
+            let job = job.clone();
+            let idrac = self.idrac_config().is_set_up() && crate::server_jobs::reset_type(&job).is_some();
+            let mut answer = None;
+            egui::Frame::NONE
+                .fill(CARD)
+                .stroke(Stroke::new(1.0, AMBER))
+                .corner_radius(12.0)
+                .inner_margin(egui::Margin::symmetric(14, 10))
+                .show(ui, |ui| {
+                    ui.label(RichText::new(job.title()).strong().color(TEXT));
+                    ui.label(RichText::new(job.effect(idrac)).size(12.0).color(AMBER));
+                    let second = job.needs_second_confirm();
+                    if second {
+                        ui.checkbox(&mut self.chat.server_job_confirmed, job.confirm_words());
+                    }
+                    ui.horizontal(|ui| {
+                        let ready = !second || self.chat.server_job_confirmed;
+                        if ui.add_enabled(ready, egui::Button::new("Allow once")).clicked() {
+                            answer = Some(ToolAnswer::Once);
+                        }
+                        if ui.button("Don't allow").clicked() {
+                            answer = Some(ToolAnswer::No);
+                        }
+                    });
+                    ui.label(RichText::new("Server jobs always ask. There's no Always allow for them.").size(11.0).color(MUTED));
+                });
+            ui.add_space(6.0);
+            if let Some(answer) = answer {
+                let ctx = ui.ctx().clone();
+                self.answer_tool_request(&ctx, answer);
+            }
             return;
         }
         if let Some(ToolWait::AskingCode { call, needs }) = self.chat.tool_run.as_ref().and_then(|run| run.waiting.as_ref()) {

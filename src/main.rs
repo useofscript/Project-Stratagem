@@ -28,6 +28,7 @@ mod model_watch;
 mod recall;
 mod sandbox;
 mod server;
+mod server_jobs;
 mod server_ui;
 mod tools;
 mod training;
@@ -100,6 +101,9 @@ struct Settings {
     /// Let Stratagem read this computer's stats (CPU, memory, disks, sensors).
     #[serde(default = "default_chat_tools")]
     server_stats: bool,
+    /// Let Stratagem ask to do server jobs (each one always asks first).
+    #[serde(default = "default_chat_tools")]
+    server_jobs: bool,
     /// iDRAC on a Dell PowerEdge: address, user and the certificate the user
     /// trusted. The password is kept apart (see `save_idrac_password`).
     #[serde(default)]
@@ -140,6 +144,7 @@ impl Default for Settings {
             sandbox_permission: mcp::Permission::Ask,
             chat_memory_search: true,
             server_stats: true,
+            server_jobs: true,
             idrac_address: String::new(),
             idrac_user: String::new(),
             idrac_fingerprint: String::new(),

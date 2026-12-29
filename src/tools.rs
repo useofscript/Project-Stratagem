@@ -30,6 +30,8 @@ pub enum Source {
     Sandbox,
     /// `server_stats`, read off the UI thread (see server.rs).
     Server,
+    /// `server_job`, which always asks first (see server_jobs.rs).
+    ServerJob,
 }
 
 #[derive(Clone, Debug, PartialEq)]
