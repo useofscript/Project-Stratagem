@@ -774,6 +774,7 @@ impl StratagemApp {
             }
         }
         app.log("Project Stratagem started. Native Rust build.");
+        app.read_new_pdfs();
         if let Some(error) = token_error {
             app.log(format!("Saved bridge token could not be read ({error}). Enter it again in Settings and save it."));
         }

@@ -15,8 +15,12 @@ from:
 - every saved chat other than the one you're in;
 - the part of the chat you're in that auto compact has already cut from what
   Stratagem sees;
-- text files attached to those chats (code, notes, Markdown and the like).
-  Pictures and PDFs are left out for now.
+- text files attached to those chats (code, notes, Markdown and the like);
+- PDFs attached to those chats. The app reads each PDF's text once, in the
+  background, with Stratagem's own PDF reader (`stratagem_model/file_input.py`,
+  the one the chat server uses), and keeps it in
+  `%LOCALAPPDATA%\ProjectStratagem\file-text`. A PDF just added is
+  searchable a few seconds later. Pictures are left out.
 
 ## How
 
