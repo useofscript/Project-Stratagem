@@ -19,7 +19,7 @@ model on this PC. Nothing is sent to an outside service.
 - **Pictures and files**: use **Attach** or drop files onto the window. Pictures need a checkpoint that can see; text files, code and PDFs are read as text.
 - **Enter** sends, **Shift+Enter** starts a new line.
 
-If the model is offline, press **Start model** at the top right. The app looks
+The model starts by itself when the app opens (turn this off in **Settings > Model & chat > Start the model when the app opens**). The top right says which model is answering (the chat model, or the book-and-code model before chat training has made one). When training saves a newer model, a bar offers **Switch now**. If the model is offline, press **Start model** at the top right. The app looks
 for the training checkpoint at `%USERPROFILE%\StratagemTraining\checkpoints\stratagem-60m`
 and fills in the folders under **Settings > Model & chat** when it finds them.
 
