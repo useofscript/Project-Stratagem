@@ -26,6 +26,14 @@ const CHART_POINTS: usize = 60;
 /// one, the page says the runner may have stopped.
 const QUIET_AFTER: Duration = Duration::from_secs(3 * 60 * 60);
 const RELOAD_EVERY: Duration = Duration::from_secs(30);
+/// How many report cards the right-answers chart draws.
+const CARD_POINTS: usize = 30;
+const GB: u64 = 1024 * 1024 * 1024;
+/// Below this much free space the page warns; below `DISK_URGENT` it says
+/// sessions are about to fail. A session's checkpoints and word-piece files
+/// take a few GB.
+const DISK_LOW: u64 = 20 * GB;
+const DISK_URGENT: u64 = 5 * GB;
 
 /// The report card subjects, in the order `report_card.py` lists them.
 /// `pictures` is the picture report card (`picture_card.py`).
@@ -377,6 +385,99 @@ pub(crate) fn card_pair<'a>(
     (Some(last), before)
 }
 
+/// Percent right on each of `model`'s recent report cards that used the same
+/// questions as the newest one, oldest first.
+pub(crate) fn card_history(cards: &[Card], model: &str) -> Vec<f64> {
+    let (Some(last), _) = card_pair(cards, model) else {
+        return Vec::new();
+    };
+    let percents: Vec<f64> = cards
+        .iter()
+        .filter(|card| card.model == model && card.card_sha == last.card_sha)
+        .filter_map(|card| match (card.right, card.total) {
+            (Some(right), Some(total)) if total > 0.0 => Some(100.0 * right / total),
+            _ => None,
+        })
+        .collect();
+    let skip = percents.len().saturating_sub(CARD_POINTS);
+    percents[skip..].to_vec()
+}
+
+/// Free space on the drive that holds `path` (or its nearest existing parent).
+pub(crate) fn free_space(path: &Path) -> Option<u64> {
+    let existing = path.ancestors().find(|folder| folder.exists())?;
+    free_space_at(existing)
+}
+
+#[cfg(windows)]
+fn free_space_at(folder: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::{Win32::Storage::FileSystem::GetDiskFreeSpaceExW, core::PCWSTR};
+    let wide: Vec<u16> = folder.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut free: u64 = 0;
+    unsafe {
+        GetDiskFreeSpaceExW(
+            PCWSTR(wide.as_ptr()),
+            Some(&mut free as *mut u64),
+            None,
+            None,
+        )
+    }
+    .ok()?;
+    Some(free)
+}
+
+#[cfg(not(windows))]
+fn free_space_at(folder: &Path) -> Option<u64> {
+    let output = std::process::Command::new("df")
+        .arg("-Pk")
+        .arg(folder)
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let kb: u64 = text
+        .lines()
+        .nth(1)?
+        .split_whitespace()
+        .nth(3)?
+        .parse()
+        .ok()?;
+    Some(kb * 1024)
+}
+
+pub(crate) fn gigabytes(bytes: u64) -> String {
+    let gb = bytes as f64 / GB as f64;
+    if gb < 10.0 {
+        format!("{gb:.1} GB")
+    } else {
+        format!("{gb:.0} GB")
+    }
+}
+
+/// A warning when the training drive is filling up, and whether it is urgent.
+pub(crate) fn disk_warning(free: u64) -> Option<(String, bool)> {
+    if free < DISK_URGENT {
+        Some((
+            format!(
+                "Only {} free on the training drive. Training sessions will soon fail. Free up space, \
+                 for example by deleting old checkpoint folders you no longer need in StratagemTraining\\checkpoints.",
+                gigabytes(free)
+            ),
+            true,
+        ))
+    } else if free < DISK_LOW {
+        Some((
+            format!(
+                "{} free on the training drive. Training needs a few GB per session, so free up some space soon.",
+                gigabytes(free)
+            ),
+            false,
+        ))
+    } else {
+        None
+    }
+}
+
 fn shorten(text: &str, limit: usize) -> String {
     let clean: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if clean.chars().count() <= limit {
@@ -394,6 +495,7 @@ fn shorten(text: &str, limit: usize) -> String {
 pub(crate) struct TrainingView {
     logs: Option<TrainingLogs>,
     loaded_at: Option<Instant>,
+    free: Option<u64>,
 }
 
 impl TrainingView {
@@ -407,6 +509,9 @@ impl TrainingView {
 
     fn reload(&mut self, dir: &Path) {
         self.logs = Some(load(dir));
+        // The logs folder sits inside StratagemTraining, on the drive that
+        // also holds the checkpoints and word-piece files.
+        self.free = free_space(dir);
         self.loaded_at = Some(Instant::now());
     }
 }
@@ -499,6 +604,23 @@ pub(crate) fn show(
                 .color(AMBER),
             );
         }
+        if let Some(free) = view.free {
+            ui.add_space(4.0);
+            match disk_warning(free) {
+                Some((warning, urgent)) => {
+                    ui.label(RichText::new(warning).size(12.0).color(if urgent {
+                        RED
+                    } else {
+                        AMBER
+                    }))
+                }
+                None => ui.label(
+                    RichText::new(format!("{} free on the training drive.", gigabytes(free)))
+                        .size(11.0)
+                        .color(MUTED),
+                ),
+            };
+        }
     });
     ui.add_space(12.0);
 
@@ -524,7 +646,7 @@ pub(crate) fn show(
                 .color(MUTED),
             );
             ui.add_space(6.0);
-            chart(ui, &scores);
+            chart(ui, &scores, |value| format!("{value:.3}"));
         });
         ui.add_space(12.0);
     }
@@ -540,7 +662,23 @@ pub(crate) fn show(
     ] {
         let (last, before) = card_pair(&logs.cards, model);
         let Some(last) = last else { continue };
-        card_frame(ui, |ui| report_card(ui, title, last, before));
+        let history = card_history(&logs.cards, model);
+        card_frame(ui, |ui| {
+            report_card(ui, title, last, before);
+            if history.len() >= 2 {
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(format!(
+                        "Percent right on the last {} report cards, oldest on the left. Higher is better.",
+                        history.len()
+                    ))
+                    .size(11.0)
+                    .color(MUTED),
+                );
+                ui.add_space(4.0);
+                chart(ui, &history, |value| format!("{value:.0}%"));
+            }
+        });
         ui.add_space(12.0);
     }
 
@@ -684,7 +822,7 @@ fn report_card(ui: &mut egui::Ui, title: &str, last: &Card, before: Option<&Card
 }
 
 /// A small line chart, drawn by hand so the app needs no plotting library.
-fn chart(ui: &mut egui::Ui, scores: &[f64]) {
+fn chart(ui: &mut egui::Ui, scores: &[f64], label: impl Fn(f64) -> String) {
     let size = Vec2::new(ui.available_width().min(760.0), 150.0);
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let painter = ui.painter_at(rect);
@@ -710,7 +848,7 @@ fn chart(ui: &mut egui::Ui, scores: &[f64]) {
         painter.text(
             egui::pos2(rect.left() + 8.0, y),
             egui::Align2::LEFT_CENTER,
-            format!("{value:.3}"),
+            label(value),
             egui::FontId::proportional(11.0),
             MUTED,
         );
@@ -896,5 +1034,44 @@ mod tests {
         assert!(logs.found);
         assert_eq!((logs.sessions.len(), logs.cards.len()), (5, 4));
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn report_card_history_uses_the_same_questions() {
+        let cards = parse_cards(CARDS);
+        let history = card_history(&cards, "chat");
+        let last = card_pair(&cards, "chat").0.unwrap();
+        let same: Vec<&Card> = cards
+            .iter()
+            .filter(|card| card.model == "chat" && card.card_sha == last.card_sha)
+            .collect();
+        assert_eq!(history.len(), same.len());
+        assert!((history.last().unwrap() - 100.0 * 5.0 / last.total.unwrap()).abs() < 1e-9);
+        assert!(card_history(&cards, "vision").is_empty());
+    }
+
+    #[test]
+    fn low_disk_space_is_warned_about() {
+        assert_eq!(disk_warning(100 * GB), None);
+        let (low, urgent) = disk_warning(12 * GB).unwrap();
+        assert!(!urgent && low.starts_with("12 GB free"), "{low}");
+        let (very_low, urgent) = disk_warning(3 * GB + GB / 2).unwrap();
+        assert!(
+            urgent && very_low.contains("3.5 GB") && very_low.contains("will soon fail"),
+            "{very_low}"
+        );
+        assert!(
+            very_low.contains(r"StratagemTraining\checkpoints"),
+            "{very_low}"
+        );
+    }
+
+    #[test]
+    fn free_space_reads_the_nearest_existing_folder() {
+        let missing = std::env::temp_dir()
+            .join("stratagem-no-such-folder")
+            .join("logs");
+        let free = free_space(&missing).expect("the temp folder's drive has a size");
+        assert!(free > 0);
     }
 }
