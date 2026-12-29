@@ -99,9 +99,85 @@ def test_load_tasks_rejects_tasks_without_scoring_criteria(tmp_path):
         "category": "reasoning",
         "prompt": "Solve this problem",
     }) + "\n", encoding="utf-8")
-    with pytest.raises(ValueError, match="needs expected_contains or expected_exact"):
+    with pytest.raises(ValueError, match="needs expected_contains, expected_exact, or expected_json"):
         load_tasks(path)
 
+
+
+def test_load_tasks_accepts_expected_json_as_only_scoring_criterion(tmp_path):
+    path = tmp_path / "json-task.jsonl"
+    path.write_text(json.dumps({
+        "id": "tool-json-001",
+        "category": "tool_format",
+        "prompt": "Return a JSON object with a tool name and arguments.",
+        "expected_json": {"name": "lookup", "arguments": {"query": "weather"}},
+    }) + "\n", encoding="utf-8")
+
+    tasks, _ = load_tasks(path)
+
+    assert tasks[0]["has_expected_json"] is True
+    assert tasks[0]["expected_json"] == {
+        "name": "lookup",
+        "arguments": {"query": "weather"},
+    }
+
+
+def test_score_response_checks_complete_json_structure():
+    task = {
+        "ignore_case": True,
+        "expected_contains": [],
+        "expected_exact": None,
+        "expected_json": {"name": "lookup", "arguments": {"query": "weather"}},
+        "has_expected_json": True,
+    }
+
+    passed = score_response(
+        task,
+        '{"name":"lookup","arguments":{"query":"weather"}}',
+    )
+    assert passed["passed"] is True
+    assert passed["json_valid"] is True
+    assert passed["json_match"] is True
+    assert passed["checks_total"] == 1
+
+    wrong = score_response(
+        task,
+        '{"name":"lookup","arguments":{"query":"stocks"}}',
+    )
+    assert wrong["passed"] is False
+    assert wrong["json_valid"] is True
+    assert wrong["json_match"] is False
+
+
+
+def test_score_response_does_not_treat_json_boolean_as_number():
+    task = {
+        "ignore_case": True,
+        "expected_contains": [],
+        "expected_exact": None,
+        "expected_json": {"enabled": True},
+        "has_expected_json": True,
+    }
+
+    result = score_response(task, '{"enabled": 1}')
+
+    assert result["passed"] is False
+    assert result["json_valid"] is True
+    assert result["json_match"] is False
+
+def test_score_response_rejects_invalid_or_extra_text_around_json():
+    task = {
+        "ignore_case": True,
+        "expected_contains": [],
+        "expected_exact": None,
+        "expected_json": {"ok": True},
+        "has_expected_json": True,
+    }
+
+    invalid = score_response(task, "Here is the JSON: {\"ok\": true}")
+    assert invalid["passed"] is False
+    assert invalid["json_valid"] is False
+    assert invalid["json_match"] is False
 
 def test_evaluate_checkpoint_reports_fingerprints_and_category_summary(tmp_path, monkeypatch):
     from types import SimpleNamespace
