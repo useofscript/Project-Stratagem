@@ -66,9 +66,37 @@ How the login is kept safe:
 
 ## Safety
 
-It only reads. It runs without asking, changes nothing and sends nothing
+The stats only read. It runs without asking, changes nothing and sends nothing
 anywhere. Turn it off with **Let Stratagem read these stats in the chat** on
 the Server page (or in Settings > Model & chat).
+
+## Server jobs (they always ask)
+
+With **Let Stratagem ask to do server jobs** on (Settings > Server),
+Stratagem can find and call `server_job(job, name)`:
+
+| Job | How it's done |
+| --- | --- |
+| `restart_service`, `start_service`, `stop_service` (with `name`) | `systemctl <verb> <name>.service` on Linux, `Restart-Service` and friends on Windows |
+| `reboot` | iDRAC's graceful restart when iDRAC is set up, otherwise `systemctl reboot` / `shutdown /r /t 60` |
+| `shut_down` | iDRAC's graceful shutdown, otherwise `systemctl poweroff` / `shutdown /s /t 60` |
+| `power_on` | iDRAC only (the server is off, so nothing on it can switch it on) |
+
+Every job shows a card in the chat that says what will happen, with **Allow
+once** and **Don't allow**. There is no "Always allow" for server jobs, and
+no setting skips the card. Restarting or shutting down the whole server also
+needs the tick "Yes, restart the whole server now" before **Allow once**
+works. A service name may only hold letters, digits and `@ . _ -`, and
+commands run directly, never through a shell, so a call can't sneak in
+another command.
+
+Restarting a service or the server needs admin rights on that computer. If
+the app doesn't have them, the job fails and Stratagem says so. iDRAC power
+jobs need an iDRAC user with the Operator or Administrator role.
+
+Left out on purpose, because one wrong call could lose data or damage the
+hardware: deleting files or disks, changing RAID, firmware updates, fan
+speeds, killing programs and forced (not graceful) power-offs.
 
 ## Keeping the app and the training data in step
 

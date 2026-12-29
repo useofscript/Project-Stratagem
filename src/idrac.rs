@@ -14,7 +14,8 @@
 //! - The password is kept outside settings.json: encrypted for this Windows
 //!   user with DPAPI, or in a file only this user can read on Linux. It is
 //!   never written to the log, the chat or the repository.
-//! - This module only reads.
+//! - Reading is all the stats do. The one write, `Reader::post`, is used
+//!   only by server jobs, which always ask on the chat's card first.
 
 use crate::server::{Raid, Sensor, Stats};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -257,6 +258,30 @@ impl Reader {
             401 => Err("iDRAC didn't accept the user name or password".to_owned()),
             403 => Err("that iDRAC user isn't allowed to do this".to_owned()),
             404 => Err(format!("iDRAC has no {path}")),
+            code => Err(format!("iDRAC answered {code}")),
+        }
+    }
+}
+
+impl Reader {
+    /// POST a Redfish action. Used only by server jobs the user allowed on
+    /// the chat's card (see server_jobs.rs).
+    pub fn post(&self, path: &str, body: &Value) -> Result<(), String> {
+        if !path.starts_with("/redfish/") || path.contains("..") {
+            return Err(format!("not a Redfish path: {path}"));
+        }
+        let response = self
+            .client
+            .post(format!("{}{path}", self.base))
+            .basic_auth(&self.user, Some(&self.password))
+            .json(body)
+            .send()
+            .map_err(|error| describe_error(&error))?;
+        match response.status().as_u16() {
+            200..=204 => Ok(()),
+            401 => Err("iDRAC didn't accept the user name or password".to_owned()),
+            403 => Err("that iDRAC user isn't allowed to do this (it needs the Operator or Administrator role)".to_owned()),
+            409 => Err("iDRAC says the server is already in that state".to_owned()),
             code => Err(format!("iDRAC answered {code}")),
         }
     }
