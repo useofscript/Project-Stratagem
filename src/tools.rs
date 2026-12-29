@@ -146,7 +146,7 @@ pub fn find_tools(query: &str, catalog: &[ToolSpec]) -> String {
         })
         .filter(|(score, _)| *score > 0)
         .collect();
-    scored.sort_by(|a, b| b.0.cmp(&a.0));
+    scored.sort_by_key(|entry| std::cmp::Reverse(entry.0));
     if scored.is_empty() {
         return "No matching tools.".to_owned();
     }

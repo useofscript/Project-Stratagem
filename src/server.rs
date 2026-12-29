@@ -155,11 +155,7 @@ pub fn size(kb: u64) -> String {
 }
 
 fn percent(used: u64, total: u64) -> u64 {
-    if total == 0 {
-        0
-    } else {
-        (used * 100 + total / 2) / total
-    }
+    (used * 100 + total / 2).checked_div(total).unwrap_or(0)
 }
 
 /// "3 days, 4 hours", "2 hours, 5 minutes", "12 minutes".
@@ -436,11 +432,10 @@ pub fn warnings(stats: &Stats) -> Vec<String> {
             found.push(format!("{} is {full}% full", disk.mount));
         }
     }
-    if let (Some(used), Some(total)) = (stats.memory_used_kb, stats.memory_total_kb) {
-        if total > 0 && percent(used, total) >= NEARLY_FULL {
+    if let (Some(used), Some(total)) = (stats.memory_used_kb, stats.memory_total_kb)
+        && total > 0 && percent(used, total) >= NEARLY_FULL {
             found.push(format!("memory is {}% used", percent(used, total)));
         }
-    }
     match stats.services_failed.len() {
         0 => {}
         1 => found.push(format!("1 service failed ({})", stats.services_failed[0])),
@@ -659,7 +654,7 @@ pub fn parse_net_dev(text: &str) -> Vec<Nic> {
         })
         .filter(|nic| nic.rx_bytes + nic.tx_bytes > 0)
         .collect();
-    nics.sort_by(|a, b| (b.rx_bytes + b.tx_bytes).cmp(&(a.rx_bytes + a.tx_bytes)));
+    nics.sort_by_key(|nic| std::cmp::Reverse(nic.rx_bytes + nic.tx_bytes));
     nics.truncate(3);
     nics
 }
@@ -946,7 +941,7 @@ pub fn parse_windows(json: &str) -> Option<Stats> {
         })
         .filter(|nic| nic.rx_bytes + nic.tx_bytes > 0)
         .collect();
-    network.sort_by(|a, b| (b.rx_bytes + b.tx_bytes).cmp(&(a.rx_bytes + a.tx_bytes)));
+    network.sort_by_key(|nic| std::cmp::Reverse(nic.rx_bytes + nic.tx_bytes));
     network.truncate(3);
     Some(Stats {
         host: text("host"),
