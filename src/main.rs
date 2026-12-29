@@ -26,6 +26,8 @@ mod mcp_ui;
 mod model_watch;
 mod recall;
 mod sandbox;
+mod server;
+mod server_ui;
 mod tools;
 mod training;
 
@@ -94,6 +96,9 @@ struct Settings {
     /// Let Stratagem search old chats and their files (on this PC only).
     #[serde(default = "default_chat_tools")]
     chat_memory_search: bool,
+    /// Let Stratagem read this computer's stats (CPU, memory, disks, sensors).
+    #[serde(default = "default_chat_tools")]
+    server_stats: bool,
     /// Start Stratagem's model when the app opens.
     #[serde(default = "default_chat_tools")]
     native_model_autostart: bool,
@@ -125,6 +130,7 @@ impl Default for Settings {
             mcp_servers: Vec::new(),
             sandbox_permission: mcp::Permission::Ask,
             chat_memory_search: true,
+            server_stats: true,
             native_model_autostart: true,
         }
     }
@@ -142,6 +148,7 @@ enum SettingsTab {
     Model,
     Training,
     Tools,
+    Server,
     Connectors,
     Intelligence,
     Advanced,
@@ -149,10 +156,11 @@ enum SettingsTab {
 }
 
 impl SettingsTab {
-    const ALL: [SettingsTab; 7] = [
+    const ALL: [SettingsTab; 8] = [
         SettingsTab::Model,
         SettingsTab::Training,
         SettingsTab::Tools,
+        SettingsTab::Server,
         SettingsTab::Connectors,
         SettingsTab::Intelligence,
         SettingsTab::Advanced,
@@ -164,6 +172,7 @@ impl SettingsTab {
             SettingsTab::Model => "Model & chat",
             SettingsTab::Training => "Training",
             SettingsTab::Tools => "Tools (MCP)",
+            SettingsTab::Server => "Server",
             SettingsTab::Connectors => "Connectors",
             SettingsTab::Intelligence => "Prompt helper",
             SettingsTab::Advanced => "Paths & tokens",
@@ -176,6 +185,7 @@ impl SettingsTab {
             SettingsTab::Model => "Stratagem's own model and how it answers in chat",
             SettingsTab::Training => "How Stratagem's training is going on this PC",
             SettingsTab::Tools => "Tool servers Stratagem may use, and what each one is allowed to do",
+            SettingsTab::Server => "This computer's stats, which Stratagem can read and report",
             SettingsTab::Connectors => "Ollama, the bridge, the Cloudflare tunnel and Clank World",
             SettingsTab::Intelligence => "The optional Ollama prompt optimizer in the bridge",
             SettingsTab::Advanced => "Program paths, gateway addresses and the bridge token",
@@ -197,6 +207,7 @@ struct StratagemApp {
     settings_tab: SettingsTab,
     chat: chat_ui::ChatState,
     mcp: mcp_ui::McpUiState,
+    server_view: server_ui::ServerUiState,
     training: training::TrainingView,
     model_watch: model_watch::ModelWatch,
     processes: HashMap<String, ManagedProcess>,
@@ -745,6 +756,7 @@ impl StratagemApp {
             settings_tab: SettingsTab::Model,
             chat: chat_ui::ChatState::new(root.join("chats")),
             mcp: mcp_ui::McpUiState::default(),
+            server_view: server_ui::ServerUiState::default(),
             training: training::TrainingView::default(),
             model_watch: model_watch::ModelWatch::default(),
             processes: HashMap::new(),
@@ -1900,6 +1912,8 @@ foreach ($ownerPid in $owners) {
                 ui.checkbox(&mut self.settings.chat_tools, "Let Stratagem use tools");
                 ui.checkbox(&mut self.settings.chat_memory_search, "Let Stratagem search old chats and their files");
                 ui.label(RichText::new("It looks them up on this PC with a word search and reads back a few short pieces. Nothing leaves your PC.").size(11.0).color(MUTED));
+                ui.checkbox(&mut self.settings.server_stats, "Let Stratagem read this computer's stats");
+                ui.label(RichText::new("CPU, memory, disks, sensors and services, as on the Server page. It only reads; nothing leaves your PC.").size(11.0).color(MUTED));
                 ui.label(RichText::new("Stratagem can look up and use the calculator, the clock, its notes for each chat, and your MCP tools in Settings > Tools (MCP). Tools set to \"Ask me each time\" ask in the chat first; \"Never allow\" tools are hidden from it.").size(11.0).color(MUTED));
                 ui.add_space(6.0);
                 ui.label("Instructions sent at the start of every chat (optional)");
@@ -2175,6 +2189,7 @@ impl StratagemApp {
                     }
                 }
                 SettingsTab::Tools => self.tools_settings_page(ui),
+                SettingsTab::Server => self.server_settings_page(ui),
                 SettingsTab::Connectors => self.dashboard(ui),
                 SettingsTab::Intelligence => self.intelligence_page(ui),
                 SettingsTab::Advanced => self.settings_page(ui),
