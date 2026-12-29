@@ -855,7 +855,14 @@ impl StratagemApp {
                             }
                         }
                         if online {
-                            ui.label(RichText::new("Stratagem · running on this PC").size(12.0).color(GREEN));
+                            let (label, hover) = match &self.model_watch.started {
+                                Some((folder, saved)) => (
+                                    format!("Stratagem {} · running on this PC", crate::model_watch::label(folder)),
+                                    format!("{}\nThis copy was saved by training {}.", folder.display(), crate::model_watch::ago(*saved, std::time::SystemTime::now())),
+                                ),
+                                None => ("Stratagem · running on this PC".to_owned(), "Stratagem's model is answering on this PC.".to_owned()),
+                            };
+                            ui.label(RichText::new(label).size(12.0).color(GREEN)).on_hover_text(hover);
                         } else {
                             if ui.button("Start model").clicked() {
                                 if self.start_native_model() {
@@ -870,6 +877,35 @@ impl StratagemApp {
                     });
                 });
             });
+
+        let newer = self.model_watch.newer.clone().filter(|_| online);
+        if let Some((folder, saved)) = newer {
+            let mut choice = None;
+            egui::Panel::top("model-update")
+                .frame(egui::Frame::NONE.fill(CARD).inner_margin(egui::Margin::symmetric(22, 8)))
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        let what = crate::model_watch::label(&folder);
+                        let text = format!("Training saved a newer {what} {}. Switch to it?", crate::model_watch::ago(saved, std::time::SystemTime::now()));
+                        ui.label(RichText::new(text).size(12.5).color(TEXT));
+                        let busy = self.streaming();
+                        if ui.add_enabled(!busy, egui::Button::new("Switch now")).on_disabled_hover_text("Wait for the answer to finish").clicked() {
+                            choice = Some(true);
+                        }
+                        if ui.button("Not now").clicked() {
+                            choice = Some(false);
+                        }
+                    });
+                });
+            match choice {
+                Some(true) => self.switch_to_newer_model(),
+                Some(false) => {
+                    self.model_watch.dismissed = Some(saved);
+                    self.model_watch.newer = None;
+                }
+                None => {}
+            }
+        }
 
         egui::Panel::bottom("chat-composer")
             .frame(egui::Frame::NONE.fill(BG).inner_margin(egui::Margin { left: 22, right: 22, top: 8, bottom: 14 }))

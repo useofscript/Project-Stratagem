@@ -22,6 +22,7 @@ mod chat;
 mod chat_ui;
 mod mcp;
 mod mcp_ui;
+mod model_watch;
 mod recall;
 mod sandbox;
 mod tools;
@@ -92,6 +93,9 @@ struct Settings {
     /// Let Stratagem search old chats and their files (on this PC only).
     #[serde(default = "default_chat_tools")]
     chat_memory_search: bool,
+    /// Start Stratagem's model when the app opens.
+    #[serde(default = "default_chat_tools")]
+    native_model_autostart: bool,
 }
 
 impl Default for Settings {
@@ -120,6 +124,7 @@ impl Default for Settings {
             mcp_servers: Vec::new(),
             sandbox_permission: mcp::Permission::Ask,
             chat_memory_search: true,
+            native_model_autostart: true,
         }
     }
 }
@@ -192,6 +197,7 @@ struct StratagemApp {
     chat: chat_ui::ChatState,
     mcp: mcp_ui::McpUiState,
     training: training::TrainingView,
+    model_watch: model_watch::ModelWatch,
     processes: HashMap<String, ManagedProcess>,
     logs: Arc<Mutex<VecDeque<String>>>,
     log_path: PathBuf,
@@ -739,6 +745,7 @@ impl StratagemApp {
             chat: chat_ui::ChatState::new(root.join("chats")),
             mcp: mcp_ui::McpUiState::default(),
             training: training::TrainingView::default(),
+            model_watch: model_watch::ModelWatch::default(),
             processes: HashMap::new(),
             logs,
             log_path,
@@ -770,7 +777,51 @@ impl StratagemApp {
         if let Some(error) = token_error {
             app.log(format!("Saved bridge token could not be read ({error}). Enter it again in Settings and save it."));
         }
+        if app.settings.native_model_autostart
+            && app.settings.chat_server_url.trim().is_empty()
+            && !app.settings.native_checkpoint_dir.trim().is_empty()
+            && env::var_os("STRATAGEM_DEMO_SETTINGS").is_none()
+        {
+            app.log("Starting Stratagem's model, as Settings > Model & chat asks.");
+            if !app.start_native_model() {
+                app.chat.notice = "Stratagem's model couldn't start by itself. Check the folders in Settings > Model & chat (details are in Settings > Activity logs).".to_owned();
+            }
+        }
         app
+    }
+
+    /// The checkpoint the app would pick now: the best one training has made
+    /// when the setting points into the training folder, else the user's own.
+    fn best_checkpoint(&self) -> Option<PathBuf> {
+        let saved = PathBuf::from(self.settings.native_checkpoint_dir.trim());
+        if let Some(root) = training_root() {
+            if saved.starts_with(root.join("checkpoints")) {
+                return preferred_checkpoint(&root);
+            }
+        }
+        (!saved.as_os_str().is_empty()).then_some(saved)
+    }
+
+    /// Every half minute: has training saved a newer model?
+    fn scan_models(&mut self) {
+        if self.model_watch.started.is_some() && self.model_watch.due() {
+            let candidate = self.best_checkpoint();
+            self.model_watch.scan(candidate);
+        }
+    }
+
+    /// Restarts the model with the newer checkpoint training saved.
+    fn switch_to_newer_model(&mut self) {
+        let Some((folder, _)) = self.model_watch.newer.take() else { return };
+        self.stop_native_model();
+        self.settings.native_checkpoint_dir = folder.to_string_lossy().into_owned();
+        self.save_settings();
+        self.chat.notice = if self.start_native_model() {
+            format!("Switching to the newer {}. It can take a few seconds to load.", model_watch::label(&folder))
+        } else {
+            "The newer model couldn't start. Details are in Settings > Activity logs.".to_owned()
+        };
+        self.chat.last_probe = Instant::now() - Duration::from_secs(10);
     }
 
     fn log(&self, message: impl AsRef<str>) {
@@ -926,6 +977,9 @@ impl StratagemApp {
         if port_is_open(self.settings.native_model_port) {
             if native_api_is_ready(&self.native_model_url()) {
                 self.log(format!("Native Stratagem API is already responding on port {}.", self.settings.native_model_port));
+                if self.model_watch.started.is_none() {
+                    self.model_watch.started_with(&checkpoint);
+                }
                 return true;
             }
             self.log(format!("Port {} is occupied by a service that did not identify itself as the native Stratagem API. Startup cancelled.", self.settings.native_model_port));
@@ -942,6 +996,7 @@ impl StratagemApp {
         ];
         self.launch("native-model", &python, &args, Some(&model_dir), None);
         if self.process_running("native-model") {
+            self.model_watch.started_with(&checkpoint);
             true
         } else {
             self.log("Native model process did not remain running after launch. Check native-model.log.");
@@ -1767,6 +1822,7 @@ foreach ($ownerPid in $owners) {
             .show(ui, |ui| {
                 ui.heading("Native Stratagem model");
                 ui.label(RichText::new("The chat window talks to this model. It runs a trained Stratagem checkpoint on this PC.").color(MUTED).size(11.0));
+                ui.checkbox(&mut self.settings.native_model_autostart, "Start the model when the app opens");
                 ui.checkbox(&mut self.settings.native_model_enabled, "Also use it for the bridge and Start All (instead of Ollama)");
                 ui.add_space(5.0);
                 ui.label("Python executable");
@@ -2131,6 +2187,7 @@ impl eframe::App for StratagemApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.update_status();
         self.update_chat_server_status();
+        self.scan_models();
         self.poll_stream();
         self.process_tools(&ui.ctx().clone());
         self.take_dropped_files(&ui.ctx().clone());
