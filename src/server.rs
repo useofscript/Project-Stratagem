@@ -58,7 +58,7 @@ pub fn stats_spec() -> ToolSpec {
         description: "Read this server's stats: CPU, memory, disks, temps, fans.".to_owned(),
         arguments: vec!["part".to_owned()],
         source: Source::Server,
-        keywords: "server stats status health check cpu processor load memory ram disk disks storage drive raid temperature temp temps heat hot fan fans power watt watts psu uptime network service services process processes program programs running task tasks top usage"
+        keywords: "server stats status health check cpu processor load memory ram disk disks storage drive raid temperature temp temps heat hot fan fans power watt watts psu uptime network service services process processes program programs running task tasks top usage balancer balance"
             .to_owned(),
         permission: Permission::Allow,
     }
@@ -1143,11 +1143,15 @@ pub fn read_all(idrac: &crate::idrac::IdracConfig) -> (Stats, Option<String>) {
 }
 
 /// What the `server_stats` tool answers.
-pub fn run_stats_tool(arguments: &serde_json::Value, idrac: &crate::idrac::IdracConfig) -> String {
+/// `balancer` is the load balancer's status, answered for part "balancer".
+pub fn run_stats_tool(arguments: &serde_json::Value, idrac: &crate::idrac::IdracConfig, balancer: &str) -> String {
     let part = arguments
         .get("part")
         .and_then(serde_json::Value::as_str)
         .unwrap_or("summary");
+    if matches!(part.trim().to_lowercase().as_str(), "balancer" | "balance" | "load") {
+        return balancer.to_owned();
+    }
     let (stats, idrac_error) = read_all(idrac);
     let text = report(&stats, part);
     match idrac_error {
@@ -1390,11 +1394,8 @@ unused devices: <none>\n";
             assert!(stats.cpu_threads > 0);
         }
         assert!(
-            !run_stats_tool(
-                &serde_json::json!({}),
-                &crate::idrac::IdracConfig::default()
-            )
-            .is_empty()
+            !run_stats_tool(&serde_json::json!({}), &crate::idrac::IdracConfig::default(), "").is_empty()
+                && run_stats_tool(&serde_json::json!({"part": "balancer"}), &crate::idrac::IdracConfig::default(), "Balancer: off.") == "Balancer: off."
         );
     }
 }

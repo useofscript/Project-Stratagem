@@ -42,7 +42,7 @@ SERVER_JOB = {"name": "server_job", "description": "Restart a service or the ser
 SERVER_KEYWORDS = {
     "server_stats": "server stats status health check cpu processor load memory ram disk disks storage drive raid "
                     "temperature temp temps heat hot fan fans power watt watts psu uptime network service services "
-                    "process processes program programs running task tasks top usage",
+                    "process processes program programs running task tasks top usage balancer balance",
     "server_job": "server job restart reboot start stop service services shut down shutdown power on off boot turn",
 }
 KEYWORDS.update(SERVER_KEYWORDS)  # so tool_skills.find_tools scores them like the app does
@@ -676,9 +676,62 @@ def check_then_fix(rng: random.Random) -> Chat:
     return messages, OFFERED
 
 
+def _number(value: float) -> str:
+    """Rust's way of writing a float: 2 for 2.0, 3.5 for 3.5."""
+    return str(int(value)) if float(value).is_integer() else str(value)
+
+
+def balancer_status(enabled: bool, important: str = "GutsAndBoltsGameServer", games: int = 0,
+                    lowered: list[str] | None = None, container: str = "", cpus: float | None = None,
+                    min_cpus: float = 2.0, max_cpus: float = 8.0, last: str | None = None) -> str:
+    """The app's balancer status (src/balancer.rs status)."""
+    if not enabled:
+        return "Balancer: off. Switch it on in Settings > Server."
+    lines = [f"Balancer: on, putting {important} first. {games} games running."]
+    if lowered:
+        lines.append(f"Waiting while busy: {', '.join(lowered)}.")
+    if cpus is not None:
+        lines.append(f"{container} has {_number(cpus)} CPUs (your limits: {_number(min_cpus)} to {_number(max_cpus)}).")
+    lines.append(f"Last change: {last}" if last else "No changes yet.")
+    return "\n".join(lines)
+
+
+def balancer_question(rng: random.Random) -> Chat:
+    """What is the load balancer doing? Read its status and explain it."""
+    question = rng.choice(("Is the load balancer doing anything?", "What has the balancer changed?",
+                           "Is Guts & Bolts getting enough CPU?", "Did you balance the load on the server?"))
+    if rng.random() < 0.25:
+        status = balancer_status(False)
+        answer = "The load balancer is off, so it hasn't changed anything. You can switch it on in Settings > Server."
+    else:
+        games = rng.randint(0, 12)
+        lowered = rng.sample(("backup", "jellyfin", "stratagem-train", "plex"), k=rng.randint(0, 2))
+        container = rng.choice(("", "gnb", "gnb-server"))
+        cpus = min(8.0, 2.0 + round(games / 2 * 2) / 2) if container else None
+        clock = f"{rng.choice(('Dec', 'Jan'))} {rng.randint(1, 28)} {rng.randint(0, 23):02d}:{rng.randint(0, 59):02d}"
+        if cpus is not None:
+            last = f"{clock}: gave {container} {_number(cpus)} CPUs"
+        elif lowered:
+            last = f"{clock}: lowered {lowered[0]} ({rng.randint(300, 60000)}) so important programs come first"
+        else:
+            last = None
+        status = balancer_status(True, games=games, lowered=lowered, container=container, cpus=cpus, last=last)
+        bits = [f"It's on, with {games} Guts & Bolts games running."]
+        if lowered:
+            bits.append(f"While the server is busy, {_join(lowered)} {'waits' if len(lowered) == 1 else 'wait'} so the games come first.")
+        if cpus is not None:
+            bits.append(f"The game's container has {_number(cpus)} CPUs, inside your limits of 2 to 8.")
+        if last is None:
+            bits.append("It hasn't needed to change anything yet.")
+        answer = " ".join(bits)
+    messages = [_user(question), *list(_find(rng, ("server balancer", "balance load"), "server_stats", catalog(rng))),
+                _call("server_stats", part="balancer"), _tool(status), _answer(answer)]
+    return messages, OFFERED
+
+
 MAKERS: tuple[tuple[Callable[[random.Random], Chat], int], ...] = (
     (stats_summary, 6), (stats_part, 8), (stats_not_here, 2), (look_then_suggest, 3),
-    (job_asked, 6), (job_left_out, 2), (check_then_fix, 3),
+    (job_asked, 6), (job_left_out, 2), (check_then_fix, 3), (balancer_question, 2),
 )
 MAX_TOOL_STEPS = 4
 

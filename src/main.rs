@@ -18,6 +18,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod balancer;
 mod chat;
 mod chat_list;
 mod chat_ui;
@@ -115,6 +116,9 @@ struct Settings {
     /// Start Stratagem's model when the app opens.
     #[serde(default = "default_chat_tools")]
     native_model_autostart: bool,
+    /// The load balancer's switch and the user's limits (off by default).
+    #[serde(default)]
+    balancer: balancer::BalancerSettings,
 }
 
 impl Default for Settings {
@@ -149,6 +153,7 @@ impl Default for Settings {
             idrac_user: String::new(),
             idrac_fingerprint: String::new(),
             native_model_autostart: true,
+            balancer: balancer::BalancerSettings::default(),
         }
     }
 }
@@ -2263,6 +2268,7 @@ impl StratagemApp {
 impl eframe::App for StratagemApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.update_status();
+        self.balancer_tick(ui.ctx());
         self.update_chat_server_status();
         self.scan_models();
         self.poll_stream();

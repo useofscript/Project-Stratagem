@@ -64,7 +64,7 @@ def test_every_call_was_found_first_and_jobs_are_real(records):
                 assert call["name"] in {"find_tools", "remember"} | _found(messages[:index]), (call, messages)
                 if call["name"] == "server_stats":
                     assert call["arguments"]["part"] in server_practice.PART_LINES or call["arguments"]["part"] in (
-                        "summary", "all")
+                        "summary", "all", "balancer")
 
 
 def test_numbers_in_answers_come_from_the_tools(records):
@@ -114,6 +114,19 @@ def test_tools_and_answers_match_the_desktop_app():
     for result in ("Done: the server is restarting.", "Done: the server is shutting down.",
                    "Done: the server is switching on.", "there's no service with that name"):
         assert result in jobs_text
+
+
+def test_balancer_status_matches_the_app():
+    # The same cases as status_reads_like_the_practice_chats in src/balancer.rs.
+    assert server_practice.balancer_status(True, games=3, lowered=["backup"], container="gnb", cpus=3.5,
+                                           last="Dec 29 14:05: gave gnb 3.5 CPUs") == (
+        "Balancer: on, putting GutsAndBoltsGameServer first. 3 games running.\nWaiting while busy: backup.\n"
+        "gnb has 3.5 CPUs (your limits: 2 to 8).\nLast change: Dec 29 14:05: gave gnb 3.5 CPUs")
+    assert server_practice.balancer_status(True) == \
+        "Balancer: on, putting GutsAndBoltsGameServer first. 0 games running.\nNo changes yet."
+    balancer = REPO / "src" / "balancer.rs"
+    if balancer.exists():
+        assert json.dumps(server_practice.balancer_status(False)) in balancer.read_text(encoding="utf-8")
 
 
 def test_find_tools_lists_the_server_tools_like_the_app():
