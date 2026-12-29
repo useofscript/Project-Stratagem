@@ -63,7 +63,9 @@ or `STRATAGEM_DEMO_SEND=<message>` (debug builds only).
   changing how the GPU is shared.
 - Data: openly licensed only (public domain, MIT, Apache-2.0, CC-BY and the
   like). Record the source and licence of everything you import; leave out
-  anything without a clear licence.
+  anything without a clear licence. Every source must be listed in
+  `model/stratagem_model/data_sources.py` and `docs/DATA_SOURCES.md` (a test
+  checks this).
 - Keep the training data format and the app in step: `builtin_tools.json` and
   `chat_format.py` define what the model was trained on, and the app reads
   the same files.
