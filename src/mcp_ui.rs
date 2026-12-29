@@ -78,10 +78,22 @@ impl StratagemApp {
         let args = server.args.clone();
         let wake = ctx.clone();
         thread::spawn(move || {
-            let _ = sender.send(mcp::check_server(&command, &args, Duration::from_secs(30)));
+            let result = mcp::check_server(&command, &args, mcp::check_timeout(&command)).map_err(|error| {
+                if mcp::downloads_first(&command) && error.contains("didn't answer in time") {
+                    format!("{error} If it was still downloading, press Check & list tools again.")
+                } else {
+                    error
+                }
+            });
+            let _ = sender.send(result);
             wake.request_repaint();
         });
-        self.mcp.status.insert(server.id.clone(), "Starting the server and asking for its tools…".to_owned());
+        let note = if mcp::downloads_first(&server.command) {
+            "Starting the server and asking for its tools… The first start can take a minute or two while it downloads."
+        } else {
+            "Starting the server and asking for its tools…"
+        };
+        self.mcp.status.insert(server.id.clone(), note.to_owned());
         self.mcp.checks.insert(server.id.clone(), receiver);
     }
 
@@ -235,14 +247,24 @@ impl StratagemApp {
                 ui.heading("Add a tool server");
                 egui::Grid::new("mcp-add").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
                     ui.label("Name");
-                    ui.add(egui::TextEdit::singleline(&mut self.mcp.new_id).hint_text("files").desired_width(260.0));
+                    ui.add(egui::TextEdit::singleline(&mut self.mcp.new_id).hint_text("for example: files").desired_width(260.0));
                     ui.end_row();
                     ui.label("Program");
-                    ui.add(egui::TextEdit::singleline(&mut self.mcp.new_command).hint_text("npx").desired_width(260.0));
+                    ui.add(egui::TextEdit::singleline(&mut self.mcp.new_command).hint_text("for example: npx").desired_width(260.0));
                     ui.end_row();
                     ui.label("Arguments");
-                    ui.add(egui::TextEdit::singleline(&mut self.mcp.new_args).hint_text("-y @modelcontextprotocol/server-filesystem \"C:\\Users\\you\\Documents\"").desired_width(ui.available_width().min(520.0)));
+                    ui.add(egui::TextEdit::singleline(&mut self.mcp.new_args).hint_text("for example: -y @modelcontextprotocol/server-filesystem \"C:\\Users\\you\\Documents\"").desired_width(ui.available_width().min(520.0)));
                     ui.end_row();
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Grey text in a box is only an example.").size(11.0).color(MUTED));
+                    if ui.small_button("Fill in the files example").on_hover_text("A server that lets Stratagem read your Documents folder. It needs Node.js.").clicked() {
+                        let documents = dirs::document_dir().unwrap_or_else(|| PathBuf::from("Documents"));
+                        self.mcp.new_id = "files".to_owned();
+                        self.mcp.new_command = "npx".to_owned();
+                        self.mcp.new_args = mcp::join_args(&["-y".to_owned(), "@modelcontextprotocol/server-filesystem".to_owned(), documents.to_string_lossy().into_owned()]);
+                        self.mcp.form_error.clear();
+                    }
                 });
                 ui.label(RichText::new("Put quotes around anything with spaces in it. Adding a server doesn't start it; Check & list tools starts it for a moment, asks for its tool list, then closes it.").size(11.0).color(MUTED));
                 if !self.mcp.form_error.is_empty() {
