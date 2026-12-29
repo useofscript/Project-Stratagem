@@ -486,9 +486,10 @@ impl StratagemApp {
     fn run_server_stats(&mut self, ctx: &egui::Context, call: ToolCall) -> ToolWait {
         let (sender, receiver) = mpsc::channel();
         let arguments = call.arguments.clone();
+        let idrac = self.idrac_config();
         let wake = ctx.clone();
         thread::spawn(move || {
-            let _ = sender.send(Ok(crate::server::run_stats_tool(&arguments)));
+            let _ = sender.send(Ok(crate::server::run_stats_tool(&arguments, &idrac)));
             wake.request_repaint();
         });
         ToolWait::Running { call, receiver }
