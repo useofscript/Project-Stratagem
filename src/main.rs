@@ -438,14 +438,16 @@ fn native_api_is_ready(base: &str) -> bool {
 /// True if a process command line runs the configured bridge script.
 /// Compares with normalized slashes and case, and also accepts a bare
 /// relative `bridge.mjs` (what you get from `cd folder; node bridge.mjs`).
+/// Only the Windows build looks up processes, so other builds use it in tests only.
+#[cfg_attr(not(windows), allow(dead_code))]
 fn command_line_runs_bridge(command_line: &str, bridge_path: &str) -> bool {
     let norm = |text: &str| text.replace('/', "\\").to_ascii_lowercase();
     let line = command_line.trim_start();
 
     // The bridge is launched as the first argument after node.exe. Only
     // inspect that argument, never an arbitrary later option or parameter.
-    let executable_end = if line.starts_with('"') {
-        match line[1..].find('"') {
+    let executable_end = if let Some(rest) = line.strip_prefix('"') {
+        match rest.find('"') {
             Some(end) => end + 2,
             None => return false,
         }
@@ -456,9 +458,9 @@ fn command_line_runs_bridge(command_line: &str, bridge_path: &str) -> bool {
         }
     };
     let arguments = line[executable_end..].trim_start();
-    let script_argument = if arguments.starts_with('"') {
-        match arguments[1..].find('"') {
-            Some(end) => arguments[1..end + 1].to_owned(),
+    let script_argument = if let Some(rest) = arguments.strip_prefix('"') {
+        match rest.find('"') {
+            Some(end) => rest[..end].to_owned(),
             None => return false,
         }
     } else {
@@ -768,27 +770,23 @@ impl StratagemApp {
         let log_path = logs_dir.join("stratagem.log");
 
         let mut settings = Settings::default();
-        if let Ok(raw) = fs::read_to_string(&settings_path) {
-            if let Ok(stored) = serde_json::from_str::<Settings>(&raw) {
+        if let Ok(raw) = fs::read_to_string(&settings_path)
+            && let Ok(stored) = serde_json::from_str::<Settings>(&raw) {
                 settings = stored;
             }
-        }
         let (found_checkpoint, found_model_dir) = detected_native_paths();
-        if let Some(root) = training_root() {
-            if let Some(chat) = upgraded_checkpoint(&settings.native_checkpoint_dir, &root) {
+        if let Some(root) = training_root()
+            && let Some(chat) = upgraded_checkpoint(&settings.native_checkpoint_dir, &root) {
                 settings.native_checkpoint_dir = chat.to_string_lossy().into_owned();
             }
-        }
-        if settings.native_checkpoint_dir.trim().is_empty() {
-            if let Some(path) = found_checkpoint {
+        if settings.native_checkpoint_dir.trim().is_empty()
+            && let Some(path) = found_checkpoint {
                 settings.native_checkpoint_dir = path.to_string_lossy().into_owned();
             }
-        }
-        if settings.native_model_dir.trim().is_empty() {
-            if let Some(path) = found_model_dir {
+        if settings.native_model_dir.trim().is_empty()
+            && let Some(path) = found_model_dir {
                 settings.native_model_dir = path.to_string_lossy().into_owned();
             }
-        }
 
         let logs = Arc::new(Mutex::new(VecDeque::new()));
         // Remember a decryption failure so it shows in Activity instead of the
@@ -833,14 +831,13 @@ impl StratagemApp {
         };
         let mut app = app;
         // Debug builds only: open a Settings section at start, for automated screenshots.
-        if cfg!(debug_assertions) {
-            if let Ok(tab) = env::var("STRATAGEM_DEMO_SETTINGS") {
+        if cfg!(debug_assertions)
+            && let Ok(tab) = env::var("STRATAGEM_DEMO_SETTINGS") {
                 app.page = Page::Settings;
                 if let Some(found) = SettingsTab::ALL.into_iter().find(|item| item.label().eq_ignore_ascii_case(&tab)) {
                     app.settings_tab = found;
                 }
             }
-        }
         app.log("Project Stratagem started. Native Rust build.");
         app.read_new_pdfs();
         if let Some(error) = token_error {
@@ -863,11 +860,10 @@ impl StratagemApp {
     /// when the setting points into the training folder, else the user's own.
     fn best_checkpoint(&self) -> Option<PathBuf> {
         let saved = PathBuf::from(self.settings.native_checkpoint_dir.trim());
-        if let Some(root) = training_root() {
-            if saved.starts_with(root.join("checkpoints")) {
+        if let Some(root) = training_root()
+            && saved.starts_with(root.join("checkpoints")) {
                 return preferred_checkpoint(&root);
             }
-        }
         (!saved.as_os_str().is_empty()).then_some(saved)
     }
 
@@ -996,12 +992,11 @@ impl StratagemApp {
                 .env("STRATAGEM_FAST_MODE", if self.settings.native_model_enabled { "true" } else { "false" })
                 .env("STRATAGEM_OPTIMIZER_MODEL", self.settings.optimizer_model.trim())
                 .env("STRATAGEM_PROFILE", self.settings.optimization_profile.trim());
-        } else if key == "ollama" {
-            if let Some((host, port)) = local_ollama_endpoint(&self.settings.ollama_url) {
+        } else if key == "ollama"
+            && let Some((host, port)) = local_ollama_endpoint(&self.settings.ollama_url) {
                 let bind_host = if host.contains(':') { format!("[{host}]") } else { host };
                 command.env("OLLAMA_HOST", format!("{bind_host}:{port}"));
             }
-        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -1581,7 +1576,7 @@ foreach ($ownerPid in $owners) {
             if let Some(start) = line.find("https://") {
                 let tail = &line[start..];
                 let end = tail.find(char::is_whitespace).unwrap_or(tail.len());
-                let candidate = tail[..end].trim_end_matches(|ch: char| matches!(ch, '.' | ',' | ')'));
+                let candidate = tail[..end].trim_end_matches(['.', ',', ')']);
                 if candidate.contains(".trycloudflare.com") {
                     return Some(candidate.to_owned());
                 }
@@ -1907,29 +1902,26 @@ foreach ($ownerPid in $owners) {
                 ui.label("Python executable");
                 ui.horizontal(|ui| {
                     ui.add(egui::TextEdit::singleline(&mut self.settings.native_python_path).desired_width(ui.available_width() - 130.0));
-                    if ui.button("Browse").clicked() {
-                        if let Some(path) = Self::browse_file(&self.settings.native_python_path, ("Python executable", &["exe"])) {
+                    if ui.button("Browse").clicked()
+                        && let Some(path) = Self::browse_file(&self.settings.native_python_path, ("Python executable", &["exe"])) {
                             self.settings.native_python_path = path;
                         }
-                    }
                 });
                 ui.label("Repository model directory");
                 ui.horizontal(|ui| {
                     ui.add(egui::TextEdit::singleline(&mut self.settings.native_model_dir).desired_width(ui.available_width() - 130.0));
-                    if ui.button("Browse folder").clicked() {
-                        if let Some(path) = rfd::FileDialog::new().pick_folder() {
+                    if ui.button("Browse folder").clicked()
+                        && let Some(path) = rfd::FileDialog::new().pick_folder() {
                             self.settings.native_model_dir = path.to_string_lossy().into_owned();
                         }
-                    }
                 });
                 ui.label("Trained checkpoint directory");
                 ui.horizontal(|ui| {
                     ui.add(egui::TextEdit::singleline(&mut self.settings.native_checkpoint_dir).desired_width(ui.available_width() - 130.0));
-                    if ui.button("Browse folder").clicked() {
-                        if let Some(path) = rfd::FileDialog::new().pick_folder() {
+                    if ui.button("Browse folder").clicked()
+                        && let Some(path) = rfd::FileDialog::new().pick_folder() {
                             self.settings.native_checkpoint_dir = path.to_string_lossy().into_owned();
                         }
-                    }
                 });
                 ui.horizontal(|ui| {
                     ui.label("Native API port");
@@ -2015,33 +2007,30 @@ foreach ($ownerPid in $owners) {
                 ui.label("bridge.mjs");
                 ui.horizontal(|ui| {
                     ui.add(egui::TextEdit::singleline(&mut self.settings.bridge_path).desired_width(ui.available_width() - 130.0));
-                    if ui.button("Browse").clicked() {
-                        if let Some(path) = Self::browse_file(&self.settings.bridge_path, ("JavaScript modules", &["mjs", "js"])) {
+                    if ui.button("Browse").clicked()
+                        && let Some(path) = Self::browse_file(&self.settings.bridge_path, ("JavaScript modules", &["mjs", "js"])) {
                             self.settings.bridge_path = path;
                         }
-                    }
                 });
 
                 ui.add_space(7.0);
                 ui.label("Node.js executable");
                 ui.horizontal(|ui| {
                     ui.add(egui::TextEdit::singleline(&mut self.settings.node_path).desired_width(ui.available_width() - 130.0));
-                    if ui.button("Browse").clicked() {
-                        if let Some(path) = Self::browse_file(&self.settings.node_path, ("Windows executable", &["exe"])) {
+                    if ui.button("Browse").clicked()
+                        && let Some(path) = Self::browse_file(&self.settings.node_path, ("Windows executable", &["exe"])) {
                             self.settings.node_path = path;
                         }
-                    }
                 });
 
                 ui.add_space(7.0);
                 ui.label("cloudflared.exe");
                 ui.horizontal(|ui| {
                     ui.add(egui::TextEdit::singleline(&mut self.settings.cloudflared_path).desired_width(ui.available_width() - 130.0));
-                    if ui.button("Browse").clicked() {
-                        if let Some(path) = Self::browse_file(&self.settings.cloudflared_path, ("Windows executable", &["exe"])) {
+                    if ui.button("Browse").clicked()
+                        && let Some(path) = Self::browse_file(&self.settings.cloudflared_path, ("Windows executable", &["exe"])) {
                             self.settings.cloudflared_path = path;
                         }
-                    }
                 });
             });
 
@@ -2172,12 +2161,11 @@ foreach ($ownerPid in $owners) {
                 }
             }
         });
-        if copy_activity {
-            if let Ok(entries) = self.logs.lock() {
+        if copy_activity
+            && let Ok(entries) = self.logs.lock() {
                 ui.ctx().copy_text(entries.iter().cloned().collect::<Vec<_>>().join("\n"));
                 self.saved_message = "Activity log copied to clipboard".to_owned();
             }
-        }
     }
 }
 

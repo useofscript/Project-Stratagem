@@ -461,8 +461,8 @@ pub fn list_programs() -> Vec<Program> {
             use std::os::windows::process::CommandExt;
             command.creation_flags(0x08000000);
         }
-        if let Ok(output) = command.output() {
-            if let Ok(serde_json::Value::Array(items)) =
+        if let Ok(output) = command.output()
+            && let Ok(serde_json::Value::Array(items)) =
                 serde_json::from_slice::<serde_json::Value>(&output.stdout)
             {
                 for item in items {
@@ -487,7 +487,6 @@ pub fn list_programs() -> Vec<Program> {
                     });
                 }
             }
-        }
     }
     found
 }
@@ -708,7 +707,7 @@ mod tests {
         apply(
             &mut state,
             &[Action::Lower {
-                pid: 999_999_99,
+                pid: 99_999_999,
                 name: "ghost".into(),
             }],
             "14:05",
@@ -726,7 +725,7 @@ mod tests {
         apply(
             &mut state,
             &[Action::Lower {
-                pid: 999_999_99,
+                pid: 99_999_999,
                 name: "ghost".into(),
             }],
             "14:06",

@@ -908,15 +908,14 @@ impl StratagemApp {
                 }
             }
         }
-        if !text.is_empty() || !asked.is_empty() {
-            if let Some(last) = self.chat.chats.iter_mut()
+        if (!text.is_empty() || !asked.is_empty())
+            && let Some(last) = self.chat.chats.iter_mut()
                 .find(|chat| chat.id == chat_id)
                 .and_then(|chat| chat.messages.last_mut())
             {
                 last.text.push_str(&text);
                 last.tool_calls.extend(asked);
             }
-        }
         if let Some(error) = ended {
             self.chat.stream = None;
             let failed = error.is_some();
@@ -1387,11 +1386,10 @@ impl StratagemApp {
             }
         }
         // A final answer that is only tool calls gets Try again too.
-        if action.is_none() && can_retry && message.role == "assistant" && message.text.is_empty() && !message.tool_calls.is_empty() {
-            if ui.add(egui::Button::new(RichText::new("Try again").size(11.0).color(MUTED)).frame(false)).clicked() {
+        if action.is_none() && can_retry && message.role == "assistant" && message.text.is_empty() && !message.tool_calls.is_empty()
+            && ui.add(egui::Button::new(RichText::new("Try again").size(11.0).color(MUTED)).frame(false)).clicked() {
                 action = Some(MessageAction::TryAgain);
             }
-        }
         action
     }
 
@@ -1411,11 +1409,10 @@ impl StratagemApp {
                             let kind = if file.is_image { "Picture" } else { "File" };
                             ui.label(RichText::new(kind).size(10.0).strong().color(ACCENT));
                             ui.label(RichText::new(&file.name).size(12.0).color(TEXT));
-                            if let Some(slot) = remove.as_deref_mut() {
-                                if ui.add(egui::Button::new(RichText::new("x").size(11.0).color(MUTED)).frame(false)).on_hover_text("Remove").clicked() {
+                            if let Some(slot) = remove.as_deref_mut()
+                                && ui.add(egui::Button::new(RichText::new("x").size(11.0).color(MUTED)).frame(false)).on_hover_text("Remove").clicked() {
                                     *slot = Some(index);
                                 }
-                            }
                         });
                     });
             }

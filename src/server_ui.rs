@@ -194,12 +194,11 @@ impl StratagemApp {
 
     /// The iDRAC form: where it is, who to sign in as, and its certificate.
     fn idrac_card(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        if let Some(receiver) = &self.server_view.fingerprint_check {
-            if let Ok(found) = receiver.try_recv() {
+        if let Some(receiver) = &self.server_view.fingerprint_check
+            && let Ok(found) = receiver.try_recv() {
                 self.server_view.fingerprint_seen = Some(found);
                 self.server_view.fingerprint_check = None;
             }
-        }
         egui::Frame::group(ui.style())
             .fill(CARD)
             .stroke(Stroke::new(1.0, BORDER))
@@ -309,14 +308,13 @@ impl StratagemApp {
 
     pub(crate) fn server_settings_page(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        if let Some(receiver) = &self.server_view.pending {
-            if let Ok((stats, idrac_error)) = receiver.try_recv() {
+        if let Some(receiver) = &self.server_view.pending
+            && let Ok((stats, idrac_error)) = receiver.try_recv() {
                 self.server_view.stats = Some(stats);
                 self.server_view.idrac_error = idrac_error;
                 self.server_view.read_at = Some(Instant::now());
                 self.server_view.pending = None;
             }
-        }
         let stale = self
             .server_view
             .read_at

@@ -233,7 +233,7 @@ impl ChatStore {
             .filter_map(|raw| serde_json::from_str::<Conversation>(&raw).ok())
             .filter(|chat| valid_id(&chat.id))
             .collect();
-        chats.sort_by(|a, b| b.updated.cmp(&a.updated));
+        chats.sort_by_key(|chat| std::cmp::Reverse(chat.updated));
         chats
     }
 
@@ -478,11 +478,10 @@ impl SseParser {
                 events.push(StreamEvent::Error(message.to_owned()));
                 continue;
             }
-            if let Some(text) = chunk.pointer("/choices/0/delta/content").and_then(Value::as_str) {
-                if !text.is_empty() {
+            if let Some(text) = chunk.pointer("/choices/0/delta/content").and_then(Value::as_str)
+                && !text.is_empty() {
                     events.push(StreamEvent::Delta(text.to_owned()));
                 }
-            }
             if let Some(calls) = chunk.pointer("/choices/0/delta/tool_calls").and_then(Value::as_array) {
                 let calls: Vec<ToolCall> = calls.iter().filter_map(parse_tool_call).collect();
                 if !calls.is_empty() {
