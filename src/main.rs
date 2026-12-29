@@ -19,6 +19,7 @@ use std::{
 };
 
 mod chat;
+mod chat_list;
 mod chat_ui;
 mod mcp;
 mod mcp_ui;
