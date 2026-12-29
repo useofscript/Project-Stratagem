@@ -188,5 +188,5 @@ def test_server_auto_picks_the_picture_reader_and_never_fails_on_it(training):
     vision, line = load_vision("auto", chat, cpu)
     assert vision is None and line.startswith("Pictures: off (could not load")
     # ...but a folder named by hand that can't be loaded is an error.
-    with pytest.raises(Exception):
+    with pytest.raises(Exception):  # noqa: B017 - torch's error type for a broken file differs by version
         load_vision(str(checkpoints / "vision-v1"), chat, cpu)

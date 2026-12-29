@@ -1,6 +1,12 @@
 """Local OpenAI-compatible inference server for native Stratagem checkpoints."""
 from __future__ import annotations
-import argparse, codecs, json, os, threading, time, uuid
+import argparse
+import codecs
+import json
+import os
+import threading
+import time
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any

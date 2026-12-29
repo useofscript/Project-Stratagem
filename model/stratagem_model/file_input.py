@@ -471,7 +471,7 @@ class _PdfDocument:
                         end = len(data) if end < 0 else end
                     stream = data[start:end]
             self.objects[number] = (value, stream)
-        for number, (value, stream) in list(self.objects.items()):
+        for _number, (value, stream) in list(self.objects.items()):
             if isinstance(value, dict) and _name(value.get("Type")) == "ObjStm" and stream is not None:
                 self._expand_object_stream(value, stream)
 

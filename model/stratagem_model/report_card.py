@@ -240,7 +240,6 @@ def answer_loss(model: Any, tokenizer: Any, item: dict[str, Any]) -> float | Non
     import torch
     import torch.nn.functional as F
 
-    from .chat_format import ASSISTANT_OPEN
     from .serve import encode_chat_prompt, fit_files
 
     tools = question_tools(item)

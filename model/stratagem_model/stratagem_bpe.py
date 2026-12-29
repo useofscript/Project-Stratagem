@@ -184,11 +184,11 @@ class StratagemBPE:
         ids = [b + BYTE_OFFSET for b in piece.encode("utf-8")]
         ranks = self._ranks
         while len(ids) > 1:
-            best_rank, best_at = None, -1
+            best_rank = None
             for i in range(len(ids) - 1):
                 rank = ranks.get((ids[i], ids[i + 1]))
                 if rank is not None and (best_rank is None or rank < best_rank):
-                    best_rank, best_at = rank, i
+                    best_rank = rank
             if best_rank is None:
                 break
             left, right = self.merges[best_rank]

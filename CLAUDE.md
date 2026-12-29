@@ -38,13 +38,15 @@ which checks permissions (Ask / Always allow / Never allow) first.
 
 ```
 cd model && python -m pytest -q        # model tests (CPU torch is enough)
+cd model && ruff check .                # Python mistake check (pip install -e ".[lint]")
 cargo test                             # app tests
 cargo build --release                  # Windows app
 node --test bridge/bridge.test.mjs     # bridge tests
 node --test worker/index.test.mjs      # worker tests
 ```
 
-CI: `model.yml` runs the Python tests; `build-windows.yml` runs the bridge and
+CI: `model.yml` runs the Python check (`ruff check`, rules in
+`model/pyproject.toml`) and the Python tests; `build-windows.yml` runs the bridge and
 worker tests, `cargo fmt --all` (it formats, it doesn't fail on style),
 `cargo check`, `cargo test` and the release build. Don't reformat files you
 didn't change: run `rustfmt` on your own files only.

@@ -9,7 +9,7 @@ import asyncio
 import json
 import os
 from dataclasses import dataclass
-from typing import Any, Mapping, Sequence
+from typing import Any, Mapping
 
 
 class MCPClientError(RuntimeError):
