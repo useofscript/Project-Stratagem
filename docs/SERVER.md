@@ -22,7 +22,8 @@ with the `server_stats` tool (found with `find_tools`, like the calculator).
 | Uptime | `/proc/uptime` | last boot time |
 
 `server_stats(part)` answers one part (`cpu`, `memory`, `disks`, `raid`,
-`temps`, `fans`, `power`, `network`, `services`, `uptime`, `processes`) or,
+`temps`, `fans`, `power`, `network`, `services`, `uptime`, `processes`,
+`balancer`) or,
 for anything else, a short summary that ends with what needs a look: a temp
 of 80 C or more, a disk or memory 90% full, a failed service, a degraded
 RAID set, or any part the hardware calls unhealthy.
@@ -97,6 +98,38 @@ jobs need an iDRAC user with the Operator or Administrator role.
 Left out on purpose, because one wrong call could lose data or damage the
 hardware: deleting files or disks, changing RAID, firmware updates, fan
 speeds, killing programs and forced (not graceful) power-offs.
+
+## Load balancer (off until you switch it on)
+
+**Settings > Server > Load balancer** puts the programs that matter first
+when the server is busy, like the Guts & Bolts game server. It's plain rules
+in the app (`src/balancer.rs`), not the model, so it behaves the same
+whatever Stratagem says. Stratagem reads what it did with
+`server_stats(part="balancer")` and explains it.
+
+Every 10 seconds while it's on, it looks at the CPU and the running programs:
+
+- When the CPU has been at or above **Busy at** for two looks and a program
+  from **Put first** is running, it lowers the priority of the programs in
+  **May wait** (`renice -n 10` on Linux, Below normal on Windows).
+- When the CPU has been at or below **Calm at** for three looks (or nothing
+  from **Put first** runs), it puts them back to normal.
+- If you name the game's **Game container**, it gives that Docker container
+  more CPUs as games start (`docker update --cpus`): your minimum, plus one
+  CPU per **games per CPU**, never above your maximum, at most once a
+  minute.
+
+Players: the Guts & Bolts game server runs each game as its own process
+(`GutsAndBoltsGameServer --game <id>`) and doesn't publish how many players
+are on, so the balancer counts running games. A real player count would need
+the game server to share it (for example, by writing it to a file); that is
+a change in the Guts & Bolts repository.
+
+It never stops, starts, kills or restarts anything, and never touches a
+program you didn't list. Every change (and every change that failed) goes in
+`logs/balancer.log` in the app's data folder and on the Server page. Putting
+a program back to normal priority needs admin rights on Linux; without them
+it stays lower until it restarts, and the log says so.
 
 ## Keeping the app and the training data in step
 

@@ -579,9 +579,10 @@ impl StratagemApp {
         let (sender, receiver) = mpsc::channel();
         let arguments = call.arguments.clone();
         let idrac = self.idrac_config();
+        let balancer = self.balancer_status();
         let wake = ctx.clone();
         thread::spawn(move || {
-            let _ = sender.send(Ok(crate::server::run_stats_tool(&arguments, &idrac)));
+            let _ = sender.send(Ok(crate::server::run_stats_tool(&arguments, &idrac, &balancer)));
             wake.request_repaint();
         });
         ToolWait::Running { call, receiver }

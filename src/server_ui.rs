@@ -21,6 +21,10 @@ pub(crate) struct ServerUiState {
     /// The certificate iDRAC showed, waiting for the user to trust it.
     pub fingerprint_seen: Option<Result<String, String>>,
     pub idrac_message: String,
+    /// The load balancer's memory, shared with its background look.
+    pub balancer: Arc<Mutex<crate::balancer::BalancerState>>,
+    pub balancer_running: Arc<AtomicBool>,
+    pub balancer_last: Option<Instant>,
 }
 
 impl Default for ServerUiState {
@@ -35,6 +39,9 @@ impl Default for ServerUiState {
             fingerprint_check: None,
             fingerprint_seen: None,
             idrac_message: String::new(),
+            balancer: Arc::new(Mutex::new(crate::balancer::BalancerState::default())),
+            balancer_running: Arc::new(AtomicBool::new(false)),
+            balancer_last: None,
         }
     }
 }
@@ -64,7 +71,113 @@ fn stat_row(ui: &mut egui::Ui, label: &str, line: &str, warn: bool) {
     });
 }
 
+/// How often the balancer looks while it's switched on.
+const BALANCE_EVERY: Duration = Duration::from_secs(10);
+
 impl StratagemApp {
+    /// One balancer look every 10 s while it's on, off the UI thread.
+    pub(crate) fn balancer_tick(&mut self, ctx: &egui::Context) {
+        if !self.settings.balancer.enabled {
+            return;
+        }
+        ctx.request_repaint_after(BALANCE_EVERY);
+        if self
+            .server_view
+            .balancer_last
+            .is_some_and(|at| at.elapsed() < BALANCE_EVERY)
+            || self
+                .server_view
+                .balancer_running
+                .swap(true, Ordering::AcqRel)
+        {
+            return;
+        }
+        self.server_view.balancer_last = Some(Instant::now());
+        let settings = self.settings.balancer.clone();
+        let state = Arc::clone(&self.server_view.balancer);
+        let running = Arc::clone(&self.server_view.balancer_running);
+        let log_file = data_dir().join("logs").join("balancer.log");
+        thread::spawn(move || {
+            let look = crate::balancer::Look {
+                cpu_busy: server::read_local().cpu_busy,
+                programs: crate::balancer::list_programs(),
+                now_secs: std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |time| time.as_secs()),
+            };
+            if let Ok(mut state) = state.lock() {
+                let actions = crate::balancer::decide(&mut state, &look, &settings);
+                let now = chrono::Local::now().format("%b %-d %H:%M").to_string();
+                crate::balancer::apply(&mut state, &actions, &now, look.now_secs, Some(&log_file));
+            }
+            running.store(false, Ordering::Release);
+        });
+    }
+
+    /// The balancer's status in words, for the Server page and the chat.
+    pub(crate) fn balancer_status(&self) -> String {
+        match self.server_view.balancer.lock() {
+            Ok(state) => crate::balancer::status(&state, &self.settings.balancer),
+            Err(_) => "Balancer: couldn't read its state.".to_owned(),
+        }
+    }
+
+    /// The balancer card: the switch, the user's limits and what it did.
+    fn balancer_card(&mut self, ui: &mut egui::Ui) {
+        egui::Frame::group(ui.style())
+            .fill(CARD)
+            .stroke(Stroke::new(1.0, BORDER))
+            .inner_margin(egui::Margin::same(14))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new("Load balancer").size(15.0).strong().color(TEXT));
+                ui.label(RichText::new("When the server is busy, it puts the programs you name first, like the Guts & Bolts game server. It only lowers the priority of the background programs you list (and puts them back when it's calm), and gives the game's Docker container more or fewer CPUs as games start and stop, inside your limits. It never stops, starts or kills anything, and every change goes in logs\\balancer.log. It's plain rules, so it works the same whatever Stratagem says.").size(11.5).color(MUTED));
+                let balancer = &mut self.settings.balancer;
+                let mut changed = ui.checkbox(&mut balancer.enabled, "Balance the load (off until you switch it on)").changed();
+                egui::Grid::new("balancer-form").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+                    ui.label("Put first");
+                    changed |= ui.add(egui::TextEdit::singleline(&mut balancer.important).hint_text("GutsAndBoltsGameServer").desired_width(320.0)).changed();
+                    ui.end_row();
+                    ui.label("May wait");
+                    changed |= ui.add(egui::TextEdit::singleline(&mut balancer.background).hint_text("backup, jellyfin").desired_width(320.0)).changed();
+                    ui.end_row();
+                    ui.label("Busy at");
+                    changed |= ui.add(egui::Slider::new(&mut balancer.busy_percent, 50..=100).suffix("% CPU")).changed();
+                    ui.end_row();
+                    ui.label("Calm at");
+                    changed |= ui.add(egui::Slider::new(&mut balancer.calm_percent, 10..=90).suffix("% CPU")).changed();
+                    ui.end_row();
+                    ui.label("Game container");
+                    changed |= ui.add(egui::TextEdit::singleline(&mut balancer.game_container).hint_text("empty: no container changes").desired_width(320.0)).changed();
+                    ui.end_row();
+                    ui.label("CPUs for it");
+                    ui.horizontal(|ui| {
+                        changed |= ui.add(egui::DragValue::new(&mut balancer.min_cpus).range(0.5..=64.0).speed(0.5).prefix("at least ")).changed();
+                        changed |= ui.add(egui::DragValue::new(&mut balancer.max_cpus).range(0.5..=128.0).speed(0.5).prefix("at most ")).changed();
+                        changed |= ui.add(egui::DragValue::new(&mut balancer.games_per_cpu).range(1..=20).prefix("+1 CPU per ").suffix(" games")).changed();
+                    });
+                    ui.end_row();
+                });
+                if balancer.calm_percent >= balancer.busy_percent {
+                    balancer.calm_percent = balancer.busy_percent.saturating_sub(10).max(10);
+                }
+                if balancer.max_cpus < balancer.min_cpus {
+                    balancer.max_cpus = balancer.min_cpus;
+                }
+                if changed {
+                    self.save_settings();
+                }
+                ui.add_space(4.0);
+                let status = self.balancer_status();
+                ui.label(RichText::new(status).size(12.0).color(if self.settings.balancer.enabled { TEXT } else { MUTED }));
+                let log: Vec<String> = self.server_view.balancer.lock().map(|state| state.log.iter().skip(1).take(6).cloned().collect()).unwrap_or_default();
+                for line in log {
+                    ui.label(RichText::new(line).size(11.0).color(MUTED));
+                }
+                ui.label(RichText::new("Putting a program back to normal priority needs admin rights on Linux. Without them it stays lower until it restarts, and the log says so.").size(11.0).color(MUTED));
+            });
+    }
+
     fn refresh_server_stats(&mut self, ctx: &egui::Context) {
         if self.server_view.pending.is_some() {
             return;
@@ -326,6 +439,8 @@ impl StratagemApp {
                     );
                 }
             });
+        ui.add_space(12.0);
+        self.balancer_card(ui);
         ui.add_space(12.0);
         self.idrac_card(ui, &ctx);
     }
