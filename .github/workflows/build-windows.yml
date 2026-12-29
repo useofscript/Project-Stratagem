@@ -40,11 +40,15 @@ jobs:
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
 
+      # Keeps compiled libraries between runs so only Stratagem's own code is
+      # rebuilt. Only builds of main save the cache; pull requests reuse it.
+      - name: Reuse compiled libraries
+        uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
       - name: Format Rust source
         run: cargo fmt --all
-
-      - name: Check Rust project
-        run: cargo check --release
 
       - name: Run tests
         run: cargo test --release
