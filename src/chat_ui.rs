@@ -482,6 +482,18 @@ impl StratagemApp {
         ToolWait::Running { call, receiver }
     }
 
+    /// `server_stats`: one look at this computer, off the UI thread.
+    fn run_server_stats(&mut self, ctx: &egui::Context, call: ToolCall) -> ToolWait {
+        let (sender, receiver) = mpsc::channel();
+        let arguments = call.arguments.clone();
+        let wake = ctx.clone();
+        thread::spawn(move || {
+            let _ = sender.send(Ok(crate::server::run_stats_tool(&arguments)));
+            wake.request_repaint();
+        });
+        ToolWait::Running { call, receiver }
+    }
+
     /// Runs the tools Stratagem asked for, one at a time, then asks it to go on.
     pub(crate) fn process_tools(&mut self, ctx: &egui::Context) {
         loop {
@@ -547,6 +559,9 @@ impl StratagemApp {
                     continue;
                 }
             }
+            if self.settings.server_stats {
+                catalog.push(crate::server::stats_spec());
+            }
             if let Some(text) = tools::run_builtin(&call.name, &call.arguments, &catalog) {
                 self.add_tool_result(&chat_id, &call, text);
                 continue;
@@ -564,6 +579,14 @@ impl StratagemApp {
                 } else {
                     ToolWait::AskingCode { call, needs }
                 };
+                if let Some(run) = self.chat.tool_run.as_mut() {
+                    run.waiting = Some(wait);
+                }
+                continue;
+            }
+            if spec.source == Source::Server {
+                // Only reads, so it runs without asking. Off the UI thread: it takes a moment.
+                let wait = self.run_server_stats(ctx, call);
                 if let Some(run) = self.chat.tool_run.as_mut() {
                     run.waiting = Some(wait);
                 }

@@ -28,6 +28,8 @@ pub enum Source {
     Mcp { server: String },
     /// `run_python`, in the app's sandbox (see sandbox.rs).
     Sandbox,
+    /// `server_stats`, read off the UI thread (see server.rs).
+    Server,
 }
 
 #[derive(Clone, Debug, PartialEq)]

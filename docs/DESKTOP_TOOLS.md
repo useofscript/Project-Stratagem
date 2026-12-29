@@ -13,6 +13,8 @@ Stratagem is offered only two tools up front, because its context is short
 
 - the built-in `calculator` (`+ - * / %` and brackets) and `get_time` (this
   computer's clock);
+- `server_stats` (this computer's CPU, memory, disks, sensors, services and
+  busiest programs; it only reads, see `docs/SERVER.md`);
 - every tool on an enabled server in **Settings > Tools (MCP)** that isn't set
   to "Never allow".
 
