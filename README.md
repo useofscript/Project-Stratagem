@@ -2,9 +2,48 @@
 
 **Current release line: 0.5.0 · Chat Edition**
 
-Stratagem includes an optional local prompt-intelligence layer. The desktop app configures the bridge optimizer, model, and request profile, and provides a local prompt inspector. The optimizer uses Ollama locally and adds only supplemental guidance. If analysis is unavailable, generation continues without that guidance; configured target context management and generation defaults still apply. Client-supplied generation settings take precedence.
+Stratagem is an AI built from scratch and trained on your own PC. It is **not
+a wrapper** around someone else's model: it has its own word splitter, its own
+model (started from random numbers), its own training, its own tests and its
+own Windows chat app. Nothing is sent to an outside AI service.
 
-Project Stratagem is a native Windows desktop control panel for the local Ollama gateway stack. The interface and process manager are written in Rust and rendered with eframe/egui. It is a real desktop executable, not a browser-based dashboard or a Python wrapper.
+## What it is made of
+
+| Part | What it does | Where |
+| --- | --- | --- |
+| Desktop app | A chat window (Rust, egui) that starts the model, shows training progress and manages tools | `src/` |
+| The model | A decoder-only Transformer (about 71 million settings) that reads 2,048 word pieces at once, plus a picture reader | `model/stratagem_model/` |
+| Word splitter | Stratagem's own 16,384-piece vocabulary, learned from its own training text | `docs/WORD_SPLITTER.md` |
+| Training | Sessions on your Windows PC through a GitHub Actions runner: books and code, chat, and pictures | `scripts/`, `docs/WINDOWS_RUNNER.md` |
+| Report card | 57 questions asked after every training session, so you can see if it is getting better | `docs/REPORT_CARD.md` |
+| Tools | Tool servers (MCP) that ask you first, plus a sandbox for running code | `docs/DESKTOP_TOOLS.md`, `docs/SANDBOX.md` |
+| Memory | Searches your old chats and files on this PC for things said before | `docs/MEMORY_SEARCH.md` |
+
+## Quick start
+
+1. **Get the app.** Download `Project-Stratagem.exe` from the Releases page, or
+   from **Actions > Build Project Stratagem Windows App** (the newest green
+   run, under Artifacts). Or build it yourself (see *Build from source*).
+2. **Set up Python for the model.** Install Python 3.10 or newer and the CUDA
+   build of PyTorch, then install the model package once:
+
+   ```powershell
+   cd model
+   python -m pip install -e .
+   ```
+
+3. **Train it.** Follow `docs/WINDOWS_RUNNER.md` to connect your PC to GitHub
+   Actions, put the training text in place and start training sessions.
+   Checkpoints are saved in `%USERPROFILE%\StratagemTraining\checkpoints`.
+4. **Chat.** Open the app. It finds the newest model in that folder and
+   starts it by itself. **Settings > Training** shows how training is going.
+5. **Optional: Docker.** To let Stratagem run shell commands in a locked-down
+   container, install Docker Desktop and follow `docs/SANDBOX.md`. Without
+   Docker it can still run short Python programs in a safer Python sandbox.
+
+The app also still has the older Ollama control panel (bridge, Cloudflare
+tunnel and Clank World gateway) under **Settings > Connectors**. That part is
+described further down, under *Connectors: the older Ollama control panel*.
 
 ## Chat window (0.5.0)
 
@@ -35,7 +74,13 @@ Everything else lives in **Settings** (bottom left):
 | Paths & tokens | Program paths, gateway addresses and the encrypted bridge token |
 | Activity logs | What the app and its services have been doing |
 
-## What it manages
+## Connectors: the older Ollama control panel
+
+Before Stratagem had its own model, this app was a control panel for a local
+Ollama setup. That part still works and lives under **Settings > Connectors**.
+None of it is needed to chat with Stratagem's own model.
+
+### What it manages
 
 - Ollama: detect port 11434, launch `ollama serve`, and test `/api/tags` to list installed models
 - Node bridge: launch the existing `bridge.mjs` with the configured token environment variable
@@ -47,7 +92,7 @@ Everything else lives in **Settings** (bottom left):
 
 The app includes a redesigned command center, sidebar navigation, service-health indicators, quick actions, a Cloudflare Worker connection panel, Settings, and Activity. The Dashboard includes a safe Restart Bridge action that only stops the Node.js process whose command line matches the configured bridge.mjs path, then relaunches it with the saved token. A chess king icon is used for the app window and Windows executable. Native Windows clipboard integration is enabled for Ctrl+C, Ctrl+X, Ctrl+V, and the app's Copy buttons. The Windows build is a standalone `Project-Stratagem.exe`; Ollama, Node.js, and cloudflared remain separate prerequisites. The bridge script is bundled in the repository and can be installed from the Intelligence page.
 
-## Requirements
+### Requirements for the connectors
 
 - Windows 10 or Windows 11 (64-bit)
 - [Ollama](https://ollama.com/download)
@@ -164,7 +209,7 @@ The executable is written to `target\release\Project-Stratagem.exe`.
 
 Open the repository's Releases page to download the latest Windows executable or portable ZIP. Tagged versions automatically run formatting, compilation, tests, package the app, and create a prerelease with the Windows assets.
 
-## First launch
+### First launch of the connectors
 
 1. Open **Settings** and verify the path to your existing `bridge.mjs`.
 2. Verify the Node.js and `cloudflared.exe` paths. Stratagem searches the current `PATH` automatically, but you can browse to each executable.
@@ -198,53 +243,23 @@ The token file is protected with Windows DPAPI and is intended to be decrypted b
 - Service stdout and stderr are written to separate log files so startup failures can be diagnosed.
 
 
-## Stratagem Foundation Model (experimental)
+## The model in more detail
 
-The `model/` directory now contains the first from-scratch Stratagem neural
-language-model implementation. It includes an independently initialized
-decoder-only Transformer, a reversible byte tokenizer, a local PyTorch training
-loop, checkpoint export, and text generation. It does not depend on Ollama or
-load another model's weights.
+The `model/` folder holds Stratagem's own language model. It is trained from
+random weights with next-word prediction and does not load any other model's
+weights. See [`model/README.md`](model/README.md) for training commands,
+[`docs/WORD_SPLITTER.md`](docs/WORD_SPLITTER.md) for the word splitter,
+[`docs/CHAT_DATA.md`](docs/CHAT_DATA.md) for chat training and
+[`docs/MULTIMODAL.md`](docs/MULTIMODAL.md) for files and pictures.
 
-This is an early research baseline, not yet a capable assistant model. The
-initial byte tokenizer is intentionally simple; meaningful pretraining will
-require a trained subword tokenizer, carefully licensed and filtered datasets,
-validation/evaluation infrastructure, and substantially more compute. See
-[`model/README.md`](model/README.md) for setup, training commands, limitations,
-and the staged roadmap.
+Tools go through a permission-gated executor and an MCP client: every tool
+call must pass schema checks and your Ask / Always allow / Never allow choice
+before it runs. See [`model/AGENT_RUNTIME.md`](model/AGENT_RUNTIME.md),
+[`model/MCP_CLIENT.md`](model/MCP_CLIENT.md) and
+[`model/MCP_SESSION.md`](model/MCP_SESSION.md).
 
-The experimental agent stack also includes a permission-gated tool executor and
-an asynchronous MCP stdio client for explicitly configured local servers.
-The client can negotiate initialization, discover paginated tool definitions,
-and submit tool calls; discovered tools must still pass schema validation,
-allow/deny policy, and host-controlled user approval before execution. The MCP session
-adapter routes asynchronous remote calls through the same executor policy,
-rather than allowing the model to bypass approval or schema validation. It is
-not enabled in the Windows desktop app yet. See
-[`model/AGENT_RUNTIME.md`](model/AGENT_RUNTIME.md),
-[`model/MCP_CLIENT.md`](model/MCP_CLIENT.md), and
-[`model/MCP_SESSION.md`](model/MCP_SESSION.md) for the current security
-boundary and usage.
-
-
-## Native Stratagem inference in the desktop app (experimental)
-
-The Windows app can now launch a native Stratagem checkpoint instead of
-Ollama. This uses the model implementation in the repository's model folder.
-
-1. Install Python and a CUDA-enabled PyTorch build in the Python environment
-   you intend to use. Verify that environment can import torch and detect your
-   NVIDIA GPU.
-2. In Settings, enable **Use native Stratagem as the target model**.
-3. Select the Python executable, the repository's `model` directory, and a
-   trained checkpoint directory containing `model.pt`, `config.json`, and
-   `tokenizer.json`.
-4. Save Settings, then use **Start native model** or **Start All**.
-5. The desktop app points the local bridge at the native API on port 11436
-   (or your configured port) and bypasses the Ollama-only prompt optimizer.
-
-The app does not install Python/PyTorch, train the model, or create a
-checkpoint. This option is usable only after a checkpoint exists. The native
-server currently supports OpenAI-compatible chat completions and buffered SSE;
-it does not yet have a KV cache or token-by-token streaming. Model quality
-depends on the training data and checkpoint, not on the API integration.
+The app runs the model with `stratagem-serve` (see
+[`model/NATIVE_INFERENCE.md`](model/NATIVE_INFERENCE.md)), an OpenAI-style
+chat server on port 11436 that streams answers word by word. The app does not
+install Python or PyTorch, and it only has a model to run after training has
+saved one.
