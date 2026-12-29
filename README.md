@@ -15,6 +15,7 @@ own Windows chat app. Nothing is sent to an outside AI service.
 | The model | A decoder-only Transformer (about 71 million settings) that reads 2,048 word pieces at once, plus a picture reader | `model/stratagem_model/` |
 | Word splitter | Stratagem's own 16,384-piece vocabulary, learned from its own training text | `docs/WORD_SPLITTER.md` |
 | Training | Sessions on your Windows PC through a GitHub Actions runner: books and code, chat, and pictures | `scripts/`, `docs/WINDOWS_RUNNER.md` |
+| Training data | Every source, its licence and how the licence is checked | `docs/DATA_SOURCES.md` |
 | Report card | 57 questions asked after every training session, so you can see if it is getting better | `docs/REPORT_CARD.md` |
 | Tools | Tool servers (MCP) that ask you first, plus a sandbox for running code | `docs/DESKTOP_TOOLS.md`, `docs/SANDBOX.md` |
 | Memory | Searches your old chats and files on this PC for things said before | `docs/MEMORY_SEARCH.md` |
