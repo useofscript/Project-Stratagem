@@ -111,6 +111,45 @@ def test_before_stops_going_back_once_three_broken_runs_are_kept(tmp_path):
 
 
 def test_long_broken_stretch_still_counts_as_broken():
-    # Most of the last 30 sessions broken: a longer window keeps the healthy baseline.
-    usual = train_guard.usual_loss([0.85] * 40 + [3.1] * 25)
+    # Even after 150 bad sessions, the historical healthy baseline must not drift.
+    usual = train_guard.usual_loss([0.85] * 12 + [3.1] * 150)
+    assert usual < 1.0
     assert train_guard.diverged(3.2, usual)
+
+
+def test_runs_are_judged_only_against_their_own_sessions(tmp_path):
+    # The word-piece model's error score is per piece (about 3) while the old
+    # letter model's was per letter (about 0.85); mixing them would call every
+    # new session broken.
+    history = tmp_path / "sessions.jsonl"
+    rows = [{"kind": "text", "status": "success", "end_loss": 0.85} for _ in range(10)]
+    rows += [{"kind": "text", "status": "success", "end_loss": 3.4 - i * 0.05, "model": "stratagem-bpe"} for i in range(8)]
+    history.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    assert train_guard.text_losses(history, "stratagem-60m") == [0.85] * 10
+    assert len(train_guard.text_losses(history, "stratagem-bpe")) == 8
+    checkpoint = tmp_path / "checkpoints" / "stratagem-bpe"
+    make_run(checkpoint)
+    assert train_guard.before(checkpoint, history)["action"] == "continue"
+    assert train_guard.after(checkpoint, history, 3.1)["healthy"] is True
+
+
+def test_after_does_not_replace_good_checkpoint_after_long_divergence(tmp_path):
+    checkpoint = tmp_path / "stratagem-60m"
+    make_run(checkpoint, tag="new-broken")
+    good = tmp_path / "stratagem-60m-good"
+    make_run(good, tag="known-good")
+    history = tmp_path / "sessions.jsonl"
+    write_history(history, [0.85] * 12 + [3.2] * 150)
+
+    result = train_guard.after(checkpoint, history, 3.2)
+
+    assert not result["healthy"]
+    assert (good / "model.pt").read_text() == "known-good"
+
+
+def test_a_fresh_run_that_is_still_learning_is_not_called_broken():
+    # A new run's error score falls fast at first; best-sessions baseline must
+    # not flag the normal early sessions.
+    losses = [6.1, 4.8, 4.1, 3.8, 3.6, 3.5, 3.4, 3.35]
+    for index in range(5, len(losses)):
+        assert not train_guard.diverged(losses[index], train_guard.usual_loss(losses[:index]))

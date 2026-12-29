@@ -10,6 +10,8 @@ on:
       - "scripts/session-report.ps1"
       - "model/stratagem_model/session_report.py"
       - "model/stratagem_model/vision*.py"
+      - "model/stratagem_model/picture_card.py"
+      - ".github/scripts/make-picture-fixture.py"
       - "model/stratagem_model/coco_fetch.py"
       - ".github/workflows/stratagem-image-session-check.yml"
       - ".github/workflows/stratagem-image-training.yml"
@@ -54,3 +56,65 @@ jobs:
           $page = Get-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Raw
           if ($page -notmatch "Stratagem pictures session: worked" -or $page -notmatch "Its captions now") { throw "The picture session report is missing from the run's page." }
           Write-Host "Picture session report written."
+
+  # The real (non-smoke) path on drawn shapes and two tiny text models: the
+  # picture reader stays on the letter model, then moves to the word-piece
+  # model once it has trained long enough, and takes the picture report card.
+  word-piece-move:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      STRATAGEM_ALLOW_CPU: "1"
+      STRATAGEM_IMAGE_SESSION_MINUTES: "3"
+      STRATAGEM_PICTURE_CARD_SECONDS: "180"
+      STRATAGEM_IMAGE_TRAIN_EXTRA_ARGS: "--image-size 32 --patch-size 8 --vision-width 16 --vision-heads 2 --vision-layers 1 --batch-size 4 --warmup-steps 0 --eval-samples 1 --steps 3 --device cpu"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install CPU PyTorch
+        run: python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - name: Make a tiny training folder (word-piece model not ready yet)
+        shell: powershell
+        run: |
+          python -m pip install -e "./model[vision]"
+          $root = Join-Path $env:RUNNER_TEMP "StratagemTraining"
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "STRATAGEM_TRAINING_DIR=$root`n")
+          python .github/scripts/make-picture-fixture.py $root 100
+          if ($LASTEXITCODE -ne 0) { throw "Could not make the training folder." }
+      - name: Session on the letter model
+        timeout-minutes: 6
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"
+        run: |
+          ./scripts/image-session.ps1
+          $root = $env:STRATAGEM_TRAINING_DIR
+          if (-not (Test-Path (Join-Path $root "checkpoints\vision-v1\vision.pt"))) { throw "The letter picture run was not trained." }
+          if (Test-Path (Join-Path $root "checkpoints\vision-lm-words")) { throw "The word-piece model was copied too early." }
+          $cards = @(Get-Content (Join-Path $root "logs\report-card.jsonl") | ForEach-Object { ($_ | ConvertFrom-Json).model })
+          if ($cards -notcontains "pictures-letters") { throw "No picture report card for the letter reader." }
+      - name: Word-piece model reaches 20,000 steps; the next session moves
+        timeout-minutes: 6
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"
+        run: |
+          $root = $env:STRATAGEM_TRAINING_DIR
+          python .github/scripts/make-picture-fixture.py $root 20000
+          ./scripts/image-session.ps1
+          $summary = Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE "image-session-summary.json") -Raw | ConvertFrom-Json
+          if ($summary.status -ne "trained" -or $summary.reads -ne "word pieces") { throw "The session did not train on the word-piece model (status $($summary.status), reads $($summary.reads))." }
+          if (-not (Test-Path (Join-Path $root "checkpoints\vision-words\vision.pt"))) { throw "The word-piece picture run was not trained." }
+          if (-not (Test-Path (Join-Path $root "checkpoints\vision-v1\vision.pt"))) { throw "The letter picture run was not kept." }
+          $meta = Get-Content (Join-Path $root "checkpoints\vision-words\vision_meta.json") -Raw | ConvertFrom-Json
+          if (-not $meta.init_vision) { throw "The word-piece picture run did not start from the letter one." }
+          $cards = @(Get-Content (Join-Path $root "logs\report-card.jsonl") | ForEach-Object { ($_ | ConvertFrom-Json).model })
+          if ($cards -notcontains "pictures") { throw "No picture report card for the word-piece reader." }
+          $page = Get-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Raw
+          if ($page -notmatch "Report card: picture reader \(word pieces\)") { throw "The picture report card is missing from the run's page." }
+          python -m stratagem_model.vision_plan app --checkpoints (Join-Path $root "checkpoints")
+      - name: Show the picture card logs
+        if: always()
+        shell: powershell
+        run: |
+          Get-ChildItem (Join-Path $env:STRATAGEM_TRAINING_DIR "logs") -Filter "picture-card-*" -ErrorAction SilentlyContinue | ForEach-Object {
+            Write-Host "=== $($_.Name)"; Get-Content -LiteralPath $_.FullName -Tail 60
+          }

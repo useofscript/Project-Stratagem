@@ -1,0 +1,345 @@
+{
+  "cases": [
+    {
+      "name": "r740 with iDRAC",
+      "reports": {
+        "cpu": "CPU: 12% busy, load 3.10, 64 threads (Intel Xeon Gold 6130)",
+        "disks": "Disks: / 120 GB of 450 GB used (27%), /data 2.1 TB of 7.3 TB used (29%)",
+        "fans": "Fans: 6 fans, 4800 to 5040 RPM, all OK",
+        "memory": "Memory: 48.1 GB of 126 GB used (38%)",
+        "network": "Network since start: eno1 1.2 GB in, 300 MB out",
+        "power": "Power: 212 W now, PSU1 OK, PSU2 OK, server is On",
+        "processes": "Busiest programs: gnb-server 180% CPU, 2.1 GB; python3 96% CPU, 6.5 GB; dockerd 2% CPU, 102 MB",
+        "raid": "RAID: PERC H730P OK (8 drives)",
+        "services": "Services: 143 running, none failed",
+        "summary": "Server r740 (Ubuntu 24.04.1 LTS):\nCPU: 12% busy, load 3.10, 64 threads (Intel Xeon Gold 6130)\nMemory: 48.1 GB of 126 GB used (38%)\nDisks: / 120 GB of 450 GB used (27%), /data 2.1 TB of 7.3 TB used (29%)\nRAID: PERC H730P OK (8 drives)\nTemps: CPU1 52 C, CPU2 49 C, Exhaust 35 C, Inlet 22 C\nFans: 6 fans, 4800 to 5040 RPM, all OK\nPower: 212 W now, PSU1 OK, PSU2 OK, server is On\nUp for 3 days, 4 hours\nNothing needs a look.",
+        "temps": "Temps: CPU1 52 C, CPU2 49 C, Exhaust 35 C, Inlet 22 C",
+        "uptime": "Up for 3 days, 4 hours"
+      },
+      "stats": {
+        "cpu_busy": 12.4,
+        "cpu_name": "Intel Xeon Gold 6130",
+        "cpu_threads": 64,
+        "disks": [
+          {
+            "mount": "/",
+            "total_kb": 471859200,
+            "used_kb": 125829120
+          },
+          {
+            "mount": "/data",
+            "total_kb": 7836654592,
+            "used_kb": 2254857830
+          }
+        ],
+        "fans": [
+          {
+            "health": "OK",
+            "name": "Fan1",
+            "value": 4800
+          },
+          {
+            "health": "OK",
+            "name": "Fan2",
+            "value": 4920
+          },
+          {
+            "health": "OK",
+            "name": "Fan3",
+            "value": 5040
+          },
+          {
+            "health": "OK",
+            "name": "Fan4",
+            "value": 4800
+          },
+          {
+            "health": "OK",
+            "name": "Fan5",
+            "value": 4920
+          },
+          {
+            "health": "OK",
+            "name": "Fan6",
+            "value": 4920
+          }
+        ],
+        "hardware_from": "iDRAC",
+        "health": "OK",
+        "host": "r740",
+        "load": 3.1,
+        "memory_total_kb": 131687160,
+        "memory_used_kb": 50420284,
+        "network": [
+          {
+            "name": "eno1",
+            "rx_bytes": 1288490188,
+            "tx_bytes": 314572800
+          }
+        ],
+        "os": "Ubuntu 24.04.1 LTS",
+        "power_state": "On",
+        "power_watts": 212.0,
+        "processes": [
+          {
+            "cpu": 180.4,
+            "memory_kb": 2202009,
+            "name": "gnb-server",
+            "pid": 2211
+          },
+          {
+            "cpu": 96.0,
+            "memory_kb": 6815744,
+            "name": "python3",
+            "pid": 1980
+          },
+          {
+            "cpu": 2.5,
+            "memory_kb": 104857,
+            "name": "dockerd",
+            "pid": 901
+          }
+        ],
+        "psus": [
+          {
+            "health": "OK",
+            "name": "PSU1",
+            "value": 0
+          },
+          {
+            "health": "OK",
+            "name": "PSU2",
+            "value": 0
+          }
+        ],
+        "raid": [
+          {
+            "detail": "8 drives",
+            "health": "OK",
+            "name": "PERC H730P"
+          }
+        ],
+        "services_failed": [],
+        "services_running": 143,
+        "temps": [
+          {
+            "health": "OK",
+            "name": "Inlet",
+            "value": 22.0
+          },
+          {
+            "health": "OK",
+            "name": "CPU1",
+            "value": 52.0
+          },
+          {
+            "health": "OK",
+            "name": "CPU2",
+            "value": 49.0
+          },
+          {
+            "health": "OK",
+            "name": "Exhaust",
+            "value": 35.0
+          }
+        ],
+        "uptime_secs": 273600
+      }
+    },
+    {
+      "name": "server with problems",
+      "reports": {
+        "cpu": "CPU: 97% busy, load 38.50, 40 threads (Intel Xeon Silver 4114)",
+        "disks": "Disks: / 429 GB of 450 GB used (95%)",
+        "fans": "Fans: 2 fans, 0 to 9600 RPM, Fan3 Critical",
+        "memory": "Memory: 60.1 GB of 62.8 GB used (96%)",
+        "network": "Network: couldn't read it.",
+        "power": "Power: 455 W now, PSU1 OK, PSU2 Critical, server is On",
+        "processes": "Busiest programs: stress 3500% CPU, 57.2 GB; a 1% CPU, 0 MB; b 1% CPU, 0 MB; c 1% CPU, 0 MB; d 0% CPU, 0 MB",
+        "raid": "RAID: md0 Degraded (1 of 2 drives)",
+        "services": "Services: 98 running, 2 failed: nginx, backup",
+        "summary": "Server r740 (Debian GNU/Linux 12 (bookworm)):\nCPU: 97% busy, load 38.50, 40 threads (Intel Xeon Silver 4114)\nMemory: 60.1 GB of 62.8 GB used (96%)\nDisks: / 429 GB of 450 GB used (95%)\nRAID: md0 Degraded (1 of 2 drives)\nTemps: CPU1 86 C, Inlet 27 C\nFans: 2 fans, 0 to 9600 RPM, Fan3 Critical\nPower: 455 W now, PSU1 OK, PSU2 Critical, server is On\nUp for 50 minutes\nNeeds a look: overall health is Critical; CPU1 is hot (86 C); Fan3 is Critical; PSU2 is Critical; md0 is Degraded; / is 95% full; memory is 96% used; 2 services failed.",
+        "temps": "Temps: CPU1 86 C, Inlet 27 C",
+        "uptime": "Up for 50 minutes"
+      },
+      "stats": {
+        "cpu_busy": 97.0,
+        "cpu_name": "Intel Xeon Silver 4114",
+        "cpu_threads": 40,
+        "disks": [
+          {
+            "mount": "/",
+            "total_kb": 471859200,
+            "used_kb": 450000000
+          }
+        ],
+        "fans": [
+          {
+            "health": "OK",
+            "name": "Fan1",
+            "value": 9600
+          },
+          {
+            "health": "Critical",
+            "name": "Fan3",
+            "value": 0
+          }
+        ],
+        "hardware_from": "iDRAC",
+        "health": "Critical",
+        "host": "r740",
+        "load": 38.5,
+        "memory_total_kb": 65842064,
+        "memory_used_kb": 63000000,
+        "network": [],
+        "os": "Debian GNU/Linux 12 (bookworm)",
+        "power_state": "On",
+        "power_watts": 455.0,
+        "processes": [
+          {
+            "cpu": 3500.0,
+            "memory_kb": 60000000,
+            "name": "stress",
+            "pid": 7
+          },
+          {
+            "cpu": 1,
+            "memory_kb": 100,
+            "name": "a",
+            "pid": 8
+          },
+          {
+            "cpu": 1,
+            "memory_kb": 100,
+            "name": "b",
+            "pid": 9
+          },
+          {
+            "cpu": 1,
+            "memory_kb": 100,
+            "name": "c",
+            "pid": 10
+          },
+          {
+            "cpu": 0.4,
+            "memory_kb": 100,
+            "name": "d",
+            "pid": 11
+          },
+          {
+            "cpu": 0,
+            "memory_kb": 100,
+            "name": "e",
+            "pid": 12
+          }
+        ],
+        "psus": [
+          {
+            "health": "OK",
+            "name": "PSU1",
+            "value": 0
+          },
+          {
+            "health": "Critical",
+            "name": "PSU2",
+            "value": 0
+          }
+        ],
+        "raid": [
+          {
+            "detail": "1 of 2 drives",
+            "health": "Degraded",
+            "name": "md0"
+          }
+        ],
+        "services_failed": [
+          "nginx",
+          "backup"
+        ],
+        "services_running": 98,
+        "temps": [
+          {
+            "health": "Warning",
+            "name": "CPU1",
+            "value": 86.0
+          },
+          {
+            "health": "OK",
+            "name": "Inlet",
+            "value": 27.0
+          }
+        ],
+        "uptime_secs": 3000
+      }
+    },
+    {
+      "name": "windows pc, no iDRAC",
+      "reports": {
+        "cpu": "CPU: 5% busy, 16 threads (AMD Ryzen 7 7700X 8-Core Processor)",
+        "disks": "Disks: C: 668 GB of 932 GB used (72%), D: 1 MB of 1.8 TB used (0%)",
+        "fans": "Fans: not available here. Set up iDRAC in Settings > Server to read them.",
+        "memory": "Memory: 13.4 GB of 32.0 GB used (42%)",
+        "network": "Network since start: Ethernet 1.9 GB in, 95 MB out",
+        "power": "Power: not available here. Set up iDRAC in Settings > Server to read it.",
+        "processes": "Programs: couldn't read them.",
+        "raid": "RAID: none found. Hardware RAID (PERC) shows once iDRAC is set up in Settings > Server.",
+        "services": "Services: 120 running, 1 failed: Spooler",
+        "summary": "Server SCRIPT-PC (Windows 11 Pro):\nCPU: 5% busy, 16 threads (AMD Ryzen 7 7700X 8-Core Processor)\nMemory: 13.4 GB of 32.0 GB used (42%)\nDisks: C: 668 GB of 932 GB used (72%), D: 1 MB of 1.8 TB used (0%)\nUp for 2 hours, 5 minutes\nNeeds a look: 1 service failed (Spooler).",
+        "temps": "Temps: not available here. Set up iDRAC in Settings > Server to read them.",
+        "uptime": "Up for 2 hours, 5 minutes"
+      },
+      "stats": {
+        "cpu_busy": 5.0,
+        "cpu_name": "AMD Ryzen 7 7700X 8-Core Processor",
+        "cpu_threads": 16,
+        "disks": [
+          {
+            "mount": "C:",
+            "total_kb": 976762584,
+            "used_kb": 700000000
+          },
+          {
+            "mount": "D:",
+            "total_kb": 1953514584,
+            "used_kb": 1000
+          }
+        ],
+        "host": "SCRIPT-PC",
+        "memory_total_kb": 33554432,
+        "memory_used_kb": 14000000,
+        "network": [
+          {
+            "name": "Ethernet",
+            "rx_bytes": 2000000000,
+            "tx_bytes": 100000000
+          }
+        ],
+        "os": "Windows 11 Pro",
+        "services_failed": [
+          "Spooler"
+        ],
+        "services_running": 120,
+        "uptime_secs": 7500
+      }
+    },
+    {
+      "name": "nothing read",
+      "reports": {
+        "cpu": "CPU: couldn't read it.",
+        "disks": "Disks: couldn't read them.",
+        "fans": "Fans: not available here. Set up iDRAC in Settings > Server to read them.",
+        "memory": "Memory: couldn't read it.",
+        "network": "Network: couldn't read it.",
+        "power": "Power: not available here. Set up iDRAC in Settings > Server to read it.",
+        "processes": "Programs: couldn't read them.",
+        "raid": "RAID: none found. Hardware RAID (PERC) shows once iDRAC is set up in Settings > Server.",
+        "services": "Services: couldn't read them.",
+        "summary": "Server:\nCPU: couldn't read it.\nMemory: couldn't read it.\nDisks: couldn't read them.\nUptime: couldn't read it.\nI couldn't check it for problems.",
+        "temps": "Temps: not available here. Set up iDRAC in Settings > Server to read them.",
+        "uptime": "Uptime: couldn't read it."
+      },
+      "stats": {}
+    }
+  ],
+  "note": "server_stats answers. src/server.rs and model/stratagem_model/server_practice.py must both give exactly these. Regenerate with STRATAGEM_WRITE_GOLDEN=1 cargo test golden."
+}

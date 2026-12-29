@@ -28,9 +28,10 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import chat_data
+from . import chat_data, gnb_knowledge, math_data
 
-BASE_NAME = "stratagem-60m"
+BASE_NAME = "stratagem-bpe"          # the model that reads word pieces (since Dec 2026)
+LEGACY_BASE_NAME = "stratagem-60m"   # the older letter-by-letter model, used until the new one exists
 CHAT_NAME = "stratagem-chat"
 WORK_NAME = "stratagem-chat-work"
 PREVIOUS_NAME = "stratagem-chat-previous"
@@ -40,6 +41,9 @@ SAMPLE_QUESTIONS: tuple[tuple[str | None, str], ...] = (
     (None, "What is the capital of France?"),
     (None, "Give me three tips for staying focused."),
     (None, "Write a short Luau function that adds two numbers."),
+    # Kept out of the training data (math_data.HELD_OUT), so these show real maths skill.
+    (None, "I have 3 bags with 8 apples in each. I eat 5 apples. How many are left?"),
+    (None, "Solve 4x + 6 = 30."),
 )
 TOOL_QUESTIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("What is 12 times 7?", ("calculator", "get_time")),
@@ -51,17 +55,36 @@ _TRAIN_LINE = re.compile(r"^step\s+(\d+)/(\d+)\s+\|\s+assistant-token loss\s+([0
 def ensure_chat_data(data_dir: Path, context: int, trees: Path | None = None) -> dict[str, Any]:
     """Build the chat data unless a complete copy for this context exists."""
     complete = data_dir / "COMPLETE.json"
+    # The Guts & Bolts pack sits next to the chat data; a new or changed pack rebuilds it.
+    gnb_dir = data_dir.parent / "gnb"
+    gnb_sha = gnb_knowledge.pack_chat_sha(gnb_dir)
     if complete.exists():
         summary = json.loads(complete.read_text(encoding="utf-8"))
         if (summary.get("context_bytes") == context and summary.get("format") == chat_data.DATA_FORMAT
-                and (data_dir / "train.jsonl").exists()):
+                and summary.get("gnb_chat_sha256") == gnb_sha and (data_dir / "train.jsonl").exists()):
             return {**summary, "built_now": False}
+    gsm8k = None
     if trees is not None:
         source = {"name": chat_data.OASST_DATASET, "license": chat_data.OASST_LICENSE, "file": str(trees)}
     else:
         trees, source = chat_data.fetch_oasst(data_dir / "download")
-    summary = chat_data.prepare_chat_data(data_dir, trees, source, context=context)
+        gsm8k = math_data.try_fetch_gsm8k(data_dir / "download")
+    summary = chat_data.prepare_chat_data(data_dir, trees, source, context=context, gsm8k_path=gsm8k,
+                                          gnb_dir=gnb_dir if gnb_sha is not None else None)
     return {**summary, "built_now": True}
+
+
+CHAT_CONTEXT = 2048
+CHAT_TOKENS_PER_MICRO_BATCH = 8192
+
+
+def _sha256(path: Path) -> str | None:
+    import hashlib
+
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return None
 
 
 def _report(directory: Path) -> dict[str, Any] | None:
@@ -74,19 +97,73 @@ def _report(directory: Path) -> dict[str, Any] | None:
         return None
 
 
-def should_keep(new: dict[str, Any], current_dir: Path, validation_sha256: str) -> tuple[bool, str]:
+MIN_BASE_STEPS = 20_000  # about a day of book sessions before chat moves to the word-piece model
+
+
+def base_steps(history: Path, name: str) -> int:
+    """Training steps the named book-and-code run has reached, from the session history."""
+    steps = 0
+    try:
+        lines = history.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return 0
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(row, dict) and row.get("kind") == "text" and row.get("model") == name:
+            try:
+                steps = max(steps, int(row.get("end_step") or 0))
+            except (TypeError, ValueError):
+                continue
+    return steps
+
+
+def pick_base(checkpoints: Path, history: Path | None = None, min_steps: int = MIN_BASE_STEPS) -> Path:
+    """The book-and-code model to fine-tune: the word-piece model once it has
+    trained long enough to be worth chatting with, otherwise the older one."""
+    base = checkpoints / BASE_NAME
+    ready = (base / "model.pt").is_file() and (
+        history is None or base_steps(history, BASE_NAME) >= min_steps)
+    return base if ready else checkpoints / LEGACY_BASE_NAME
+
+
+def base_shape(base: Path) -> tuple[int | None, bool]:
+    """(context length, reads word pieces) of a checkpoint folder."""
+    try:
+        config = json.loads((base / "config.json").read_text(encoding="utf-8"))
+        tokenizer = json.loads((base / "tokenizer.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None, False
+    return config.get("context_length"), tokenizer.get("type") not in (None, "stratagem-byte-v1")
+
+
+def should_keep(new: dict[str, Any], current_dir: Path, validation_sha256: str,
+                tokenizer_sha256: str | None = None) -> tuple[bool, str]:
     """Whether the new fine-tune should replace the chat model already kept."""
     current = _report(current_dir)
     meta_path = current_dir / "chat_session.json"
     if current is None or not meta_path.exists():
         return True, "first chat model"
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    if tokenizer_sha256 is not None and meta.get("tokenizer_sha256") != tokenizer_sha256:
+        return True, ("it reads text with a different word splitter, so the scores can't be compared "
+                      "and the newer model replaces the old one")
     if meta.get("validation_sha256") != validation_sha256:
         return True, "the held-out questions changed, so the new model replaces the old one"
     old, fresh = current.get("best_validation_loss"), new.get("best_validation_loss")
     if old is None or (fresh is not None and fresh < old):
         return True, "it answers the held-out questions better than the last chat model"
     return False, "the earlier chat model still answers the held-out questions better, so it was kept"
+
+
+def _tokenizer_changed(current: Path, meta: dict[str, Any]) -> bool:
+    try:
+        old = json.loads((current / "chat_session.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    return meta.get("tokenizer_sha256") is not None and old.get("tokenizer_sha256") != meta.get("tokenizer_sha256")
 
 
 def promote(work: Path, checkpoints: Path, meta: dict[str, Any]) -> Path:
@@ -99,7 +176,12 @@ def promote(work: Path, checkpoints: Path, meta: dict[str, Any]) -> Path:
         shutil.copy2(work / name, staging / name)
     (staging / "chat_session.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
     current, previous = checkpoints / CHAT_NAME, checkpoints / PREVIOUS_NAME
-    if current.exists():
+    if current.exists() and _tokenizer_changed(current, meta):
+        # The last chat model of the older word splitter is kept for good,
+        # not in the one "previous" slot that the next session replaces.
+        keep = checkpoints / f"{CHAT_NAME}-before-{time.strftime('%Y%m%d-%H%M%S')}"
+        current.rename(keep)
+    elif current.exists():
         if previous.exists():
             shutil.rmtree(previous)
         current.rename(previous)
@@ -160,23 +242,39 @@ def sample_answers(checkpoint: Path, validation: Path, *, max_tokens: int = 200,
     return samples
 
 
-def run_session(root: Path, *, minutes: float, steps: int, context: int, batch_size: int, grad_accum: int,
+def run_session(root: Path, *, minutes: float, steps: int, context: int | None, batch_size: int, grad_accum: int,
                 learning_rate: float, warmup: int, eval_every: int, trees: Path | None = None,
-                log_path: Path | None = None, python: str = sys.executable) -> dict[str, Any]:
+                log_path: Path | None = None, python: str = sys.executable,
+                min_base_steps: int = MIN_BASE_STEPS) -> dict[str, Any]:
     started = time.monotonic()
     checkpoints = root / "checkpoints"
-    base = checkpoints / BASE_NAME
+    history = root / "logs" / "sessions.jsonl"
+    base = pick_base(checkpoints, history, min_base_steps)
+    if base.name == LEGACY_BASE_NAME and (checkpoints / BASE_NAME / "model.pt").is_file():
+        return {"status": "skipped", "steps_completed": 0,
+                "note": (f"The new word-piece book model has {base_steps(history, BASE_NAME):,} of the "
+                         f"{min_base_steps:,} training steps it needs before chat training moves to it, so "
+                         "this session waited and the app keeps its current chat model.")}
     if not (base / "model.pt").is_file():
         raise FileNotFoundError(f"no book-and-code model to start from at {base}")
+    base_context, word_pieces = base_shape(base)
+    if context is None:
+        context = min(base_context or chat_data.DEFAULT_CONTEXT, CHAT_CONTEXT)
+    # Chat data is cut to fit a number of letters. Each word piece is about 4
+    # letters, so a budget of twice the window in letters fits in the window.
+    data_budget = context * 2 if word_pieces else context
+    if word_pieces and batch_size * context > CHAT_TOKENS_PER_MICRO_BATCH:
+        scale = max(1, batch_size * context // CHAT_TOKENS_PER_MICRO_BATCH)
+        batch_size, grad_accum = max(1, batch_size // scale), grad_accum * scale
     from .train_guard import diverged, text_losses, usual_loss
 
-    losses = text_losses(root / "logs" / "sessions.jsonl")
+    losses = text_losses(root / "logs" / "sessions.jsonl", base.name)
     if losses and diverged(losses[-1], usual_loss(losses[:-1])):
         return {"status": "skipped", "steps_completed": 0,
                 "note": "The book-and-code model's last session went wrong, so chat training waits until "
                         "the next book session has gone back to a good copy."}
     data_dir = root / "chat"
-    data = ensure_chat_data(data_dir, context, trees)
+    data = ensure_chat_data(data_dir, data_budget, trees)
     remaining = minutes - (time.monotonic() - started) / 60
     if remaining < 1:
         return {"status": "data-only", "steps_completed": 0, "data": data,
@@ -209,11 +307,12 @@ def run_session(root: Path, *, minutes: float, steps: int, context: int, batch_s
     first_loss, last_loss = train_losses(log)
     meta = {
         "base": str(base), "base_model_mtime": (base / "model.pt").stat().st_mtime,
+        "tokenizer_sha256": _sha256(base / "tokenizer.json"),
         "validation_sha256": data["validation_sha256"], "train_sha256": data["train_sha256"],
         "best_validation_loss": report.get("best_validation_loss"), "best_step": report.get("best_step"),
         "finished": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
-    keep, reason = should_keep(report, checkpoints / CHAT_NAME, data["validation_sha256"])
+    keep, reason = should_keep(report, checkpoints / CHAT_NAME, data["validation_sha256"], meta["tokenizer_sha256"])
     if keep:
         promote(work, checkpoints, meta)
     kept_report = _report(checkpoints / CHAT_NAME) or report
@@ -248,12 +347,15 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--log", help="where to save the fine-tuning log")
     parser.add_argument("--minutes", type=float, default=15)
     parser.add_argument("--steps", type=int, default=2000)
-    parser.add_argument("--context", type=int, default=chat_data.DEFAULT_CONTEXT)
+    parser.add_argument("--context", type=int,
+                        help="tokens per training window (default: the base model's window, at most 2048)")
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--grad-accum", type=int, default=2)
     parser.add_argument("--learning-rate", type=float, default=1e-4)
     parser.add_argument("--warmup-steps", type=int, default=100)
     parser.add_argument("--eval-every", type=int, default=250)
+    parser.add_argument("--min-base-steps", type=int, default=MIN_BASE_STEPS,
+                        help="steps the word-piece book model needs before chat training moves to it")
     parser.add_argument("--trees", help="local OASST trees file (tests); otherwise downloaded once")
     args = parser.parse_args(argv)
     result = run_session(
@@ -261,6 +363,7 @@ def main(argv: list[str] | None = None) -> None:
         batch_size=args.batch_size, grad_accum=args.grad_accum, learning_rate=args.learning_rate,
         warmup=args.warmup_steps, eval_every=args.eval_every,
         trees=Path(args.trees) if args.trees else None, log_path=Path(args.log) if args.log else None,
+        min_base_steps=args.min_base_steps,
     )
     Path(args.result).write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(json.dumps({k: v for k, v in result.items() if k != "samples"}, indent=2))

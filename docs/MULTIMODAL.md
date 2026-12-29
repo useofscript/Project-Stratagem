@@ -168,6 +168,43 @@ the workflow token, so no picture session ever ran; this replaced it.) Each pict
    model (`checkpoints\vision-lm-snapshot`, made once from
    `checkpoints\stratagem-60m`). The live text checkpoint is never written.
 
+### Moving to the word-piece text model
+
+Since Dec 2026 the text model reads word pieces (`docs/WORD_SPLITTER.md`).
+The picture reader follows it without changing the schedule or the GPU share
+(`model/stratagem_model/vision_plan.py`):
+
+1. Until `stratagem-bpe` has trained 20,000 steps (the same wait chat
+   uses), picture sessions keep training `vision-v1` on the letter model.
+2. The first picture session after that copies the word-piece model once
+   into `checkpoints\vision-lm-words` (its last good copy, `stratagem-bpe-good`,
+   when there is one) and starts a new picture run, `checkpoints\vision-words`.
+   Its encoder starts from `vision-v1`'s weights, so what it already learned
+   about pictures carries over; only the link into the new text model has to
+   be learned again. Later picture sessions carry on with `vision-words`.
+3. `vision-v1` and `vision-lm-snapshot` are kept as they are, never deleted.
+
+After every picture session the trained reader takes the **picture report
+card** (`picture_card.py`): 32 held-out pictures, the four picture questions
+in turn, right when the answer uses at least half the words of a reference
+caption, and an error score per letter of the reference captions, which means
+the same for both readers. The first word-piece card also scores the letter
+reader once on the same pictures. Cards are saved with the text cards in
+`logs\report-card.jsonl` (`pictures` and `pictures-letters`) and show on the
+run's page.
+
+The app uses the word-piece reader only once its latest card is at least as
+good as the letter reader's (as many right, error score no higher); until
+then it keeps the letter reader (`stratagem-vision-plan app --checkpoints ...`
+says which and why).
+
+The desktop app starts `stratagem-serve` with `--vision-checkpoint auto`: the
+server looks in the folder that holds the chat checkpoint (normally
+`StratagemTraining\checkpoints`) and loads the reader chosen above, or runs
+with pictures off when there is none yet or it can't be loaded. It prints
+which one it picked, and `/health` says `"pictures": true` when pictures are
+on. Restart the model from the app to pick up a newer picture reader.
+
 If text training stops, the waiting job gives up after about 5 hours and an
 hourly schedule restarts it. Setting the
 repository variable `STRATAGEM_IMAGE_TRAINING` to `false` pauses picture

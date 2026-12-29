@@ -18,11 +18,21 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod balancer;
 mod chat;
+mod chat_list;
 mod chat_ui;
+mod idrac;
 mod mcp;
 mod mcp_ui;
+mod model_watch;
+mod recall;
+mod sandbox;
+mod server;
+mod server_jobs;
+mod server_ui;
 mod tools;
+mod training;
 
 const APP_NAME: &str = "Project Stratagem";
 const BG: Color32 = Color32::from_rgb(10, 12, 16);
@@ -83,6 +93,32 @@ struct Settings {
     /// MCP tool servers the user trusts, with their permission choices.
     #[serde(default)]
     mcp_servers: Vec<mcp::McpServer>,
+    /// May Stratagem run Python in its sandbox? Writing files or going online always asks.
+    #[serde(default)]
+    sandbox_permission: mcp::Permission,
+    /// Let Stratagem search old chats and their files (on this PC only).
+    #[serde(default = "default_chat_tools")]
+    chat_memory_search: bool,
+    /// Let Stratagem read this computer's stats (CPU, memory, disks, sensors).
+    #[serde(default = "default_chat_tools")]
+    server_stats: bool,
+    /// Let Stratagem ask to do server jobs (each one always asks first).
+    #[serde(default = "default_chat_tools")]
+    server_jobs: bool,
+    /// iDRAC on a Dell PowerEdge: address, user and the certificate the user
+    /// trusted. The password is kept apart (see `save_idrac_password`).
+    #[serde(default)]
+    idrac_address: String,
+    #[serde(default)]
+    idrac_user: String,
+    #[serde(default)]
+    idrac_fingerprint: String,
+    /// Start Stratagem's model when the app opens.
+    #[serde(default = "default_chat_tools")]
+    native_model_autostart: bool,
+    /// The load balancer's switch and the user's limits (off by default).
+    #[serde(default)]
+    balancer: balancer::BalancerSettings,
 }
 
 impl Default for Settings {
@@ -109,6 +145,15 @@ impl Default for Settings {
             chat_system_prompt: String::new(),
             chat_tools: default_chat_tools(),
             mcp_servers: Vec::new(),
+            sandbox_permission: mcp::Permission::Ask,
+            chat_memory_search: true,
+            server_stats: true,
+            server_jobs: true,
+            idrac_address: String::new(),
+            idrac_user: String::new(),
+            idrac_fingerprint: String::new(),
+            native_model_autostart: true,
+            balancer: balancer::BalancerSettings::default(),
         }
     }
 }
@@ -123,7 +168,9 @@ enum Page {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SettingsTab {
     Model,
+    Training,
     Tools,
+    Server,
     Connectors,
     Intelligence,
     Advanced,
@@ -131,9 +178,11 @@ enum SettingsTab {
 }
 
 impl SettingsTab {
-    const ALL: [SettingsTab; 6] = [
+    const ALL: [SettingsTab; 8] = [
         SettingsTab::Model,
+        SettingsTab::Training,
         SettingsTab::Tools,
+        SettingsTab::Server,
         SettingsTab::Connectors,
         SettingsTab::Intelligence,
         SettingsTab::Advanced,
@@ -143,7 +192,9 @@ impl SettingsTab {
     fn label(self) -> &'static str {
         match self {
             SettingsTab::Model => "Model & chat",
+            SettingsTab::Training => "Training",
             SettingsTab::Tools => "Tools (MCP)",
+            SettingsTab::Server => "Server",
             SettingsTab::Connectors => "Connectors",
             SettingsTab::Intelligence => "Prompt helper",
             SettingsTab::Advanced => "Paths & tokens",
@@ -154,7 +205,9 @@ impl SettingsTab {
     fn subtitle(self) -> &'static str {
         match self {
             SettingsTab::Model => "Stratagem's own model and how it answers in chat",
+            SettingsTab::Training => "How Stratagem's training is going on this PC",
             SettingsTab::Tools => "Tool servers Stratagem may use, and what each one is allowed to do",
+            SettingsTab::Server => "This computer's stats, which Stratagem can read and report",
             SettingsTab::Connectors => "Ollama, the bridge, the Cloudflare tunnel and Clank World",
             SettingsTab::Intelligence => "The optional Ollama prompt optimizer in the bridge",
             SettingsTab::Advanced => "Program paths, gateway addresses and the bridge token",
@@ -176,6 +229,11 @@ struct StratagemApp {
     settings_tab: SettingsTab,
     chat: chat_ui::ChatState,
     mcp: mcp_ui::McpUiState,
+    server_view: server_ui::ServerUiState,
+    /// iDRAC's password, loaded from its own protected file. Never logged.
+    idrac_password: String,
+    training: training::TrainingView,
+    model_watch: model_watch::ModelWatch,
     processes: HashMap<String, ManagedProcess>,
     logs: Arc<Mutex<VecDeque<String>>>,
     log_path: PathBuf,
@@ -246,9 +304,10 @@ fn detected_native_paths() -> (Option<PathBuf>, Option<PathBuf>) {
 }
 
 /// The chat-trained model when chat training has made one, otherwise the
-/// book-and-code model it is fine-tuned from.
+/// book-and-code model it is fine-tuned from: the word-piece model
+/// (`stratagem-bpe`) once it exists, else the older letter-by-letter one.
 fn preferred_checkpoint(training_root: &Path) -> Option<PathBuf> {
-    ["stratagem-chat", "stratagem-60m"]
+    ["stratagem-chat", "stratagem-bpe", "stratagem-60m"]
         .iter()
         .map(|name| training_root.join("checkpoints").join(name))
         .find(|path| path.join("model.pt").is_file())
@@ -258,9 +317,13 @@ fn preferred_checkpoint(training_root: &Path) -> Option<PathBuf> {
 /// Move them to the chat model once it exists; a folder the user picked
 /// themselves stays as it is.
 fn upgraded_checkpoint(saved: &str, training_root: &Path) -> Option<PathBuf> {
-    let book = training_root.join("checkpoints").join("stratagem-60m");
-    let chat = training_root.join("checkpoints").join("stratagem-chat");
-    (Path::new(saved.trim()) == book && chat.join("model.pt").is_file()).then_some(chat)
+    let checkpoints = training_root.join("checkpoints");
+    let saved = Path::new(saved.trim());
+    let is_book = ["stratagem-60m", "stratagem-bpe"].iter().any(|name| saved == checkpoints.join(name));
+    if !is_book {
+        return None;
+    }
+    preferred_checkpoint(training_root).filter(|best| best.as_path() != saved)
 }
 
 /// Turns whatever the user pasted into a clean origin with no trailing
@@ -556,6 +619,36 @@ fn local_ollama_endpoint(raw: &str) -> Option<(String, u16)> {
     Some((host, url.port().unwrap_or(11434)))
 }
 
+/// iDRAC's password lives here, not in settings.json.
+const IDRAC_SECRET: &str = "idrac.secret";
+
+/// Saves iDRAC's password: encrypted for this Windows user (DPAPI), or on
+/// Linux in a file only this user can read. An empty password removes it.
+fn save_idrac_password(path: &Path, password: &str) -> Result<(), String> {
+    if password.is_empty() {
+        return match fs::remove_file(path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.to_string()),
+            _ => Ok(()),
+        };
+    }
+    if cfg!(windows) {
+        return protect_token(password).and_then(|encrypted| fs::write(path, encrypted).map_err(|error| error.to_string()));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mut file = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path).map_err(|error| error.to_string())?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(|error| error.to_string())?;
+        file.write_all(password.as_bytes()).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+fn load_idrac_password(path: &Path) -> Option<String> {
+    let bytes = fs::read(path).ok()?;
+    if cfg!(windows) { unprotect_token(&bytes).ok() } else { String::from_utf8(bytes).ok() }
+}
+
 #[cfg(windows)]
 fn protect_token(token: &str) -> Result<Vec<u8>, String> {
     use std::ffi::c_void;
@@ -717,6 +810,10 @@ impl StratagemApp {
             settings_tab: SettingsTab::Model,
             chat: chat_ui::ChatState::new(root.join("chats")),
             mcp: mcp_ui::McpUiState::default(),
+            server_view: server_ui::ServerUiState::default(),
+            idrac_password: load_idrac_password(&root.join(IDRAC_SECRET)).unwrap_or_default(),
+            training: training::TrainingView::default(),
+            model_watch: model_watch::ModelWatch::default(),
             processes: HashMap::new(),
             logs,
             log_path,
@@ -745,10 +842,55 @@ impl StratagemApp {
             }
         }
         app.log("Project Stratagem started. Native Rust build.");
+        app.read_new_pdfs();
         if let Some(error) = token_error {
             app.log(format!("Saved bridge token could not be read ({error}). Enter it again in Settings and save it."));
         }
+        if app.settings.native_model_autostart
+            && app.settings.chat_server_url.trim().is_empty()
+            && !app.settings.native_checkpoint_dir.trim().is_empty()
+            && env::var_os("STRATAGEM_DEMO_SETTINGS").is_none()
+        {
+            app.log("Starting Stratagem's model, as Settings > Model & chat asks.");
+            if !app.start_native_model() {
+                app.chat.notice = "Stratagem's model couldn't start by itself. Check the folders in Settings > Model & chat (details are in Settings > Activity logs).".to_owned();
+            }
+        }
         app
+    }
+
+    /// The checkpoint the app would pick now: the best one training has made
+    /// when the setting points into the training folder, else the user's own.
+    fn best_checkpoint(&self) -> Option<PathBuf> {
+        let saved = PathBuf::from(self.settings.native_checkpoint_dir.trim());
+        if let Some(root) = training_root() {
+            if saved.starts_with(root.join("checkpoints")) {
+                return preferred_checkpoint(&root);
+            }
+        }
+        (!saved.as_os_str().is_empty()).then_some(saved)
+    }
+
+    /// Every half minute: has training saved a newer model?
+    fn scan_models(&mut self) {
+        if self.model_watch.started.is_some() && self.model_watch.due() {
+            let candidate = self.best_checkpoint();
+            self.model_watch.scan(candidate);
+        }
+    }
+
+    /// Restarts the model with the newer checkpoint training saved.
+    fn switch_to_newer_model(&mut self) {
+        let Some((folder, _)) = self.model_watch.newer.take() else { return };
+        self.stop_native_model();
+        self.settings.native_checkpoint_dir = folder.to_string_lossy().into_owned();
+        self.save_settings();
+        self.chat.notice = if self.start_native_model() {
+            format!("Switching to the newer {}. It can take a few seconds to load.", model_watch::label(&folder))
+        } else {
+            "The newer model couldn't start. Details are in Settings > Activity logs.".to_owned()
+        };
+        self.chat.last_probe = Instant::now() - Duration::from_secs(10);
     }
 
     fn log(&self, message: impl AsRef<str>) {
@@ -769,6 +911,16 @@ impl StratagemApp {
                 self.saved_message = format!("Could not save settings: {error}");
                 self.log(&self.saved_message);
             }
+        }
+    }
+
+    /// What the server stats need to read iDRAC (empty fields if it isn't set up).
+    fn idrac_config(&self) -> idrac::IdracConfig {
+        idrac::IdracConfig {
+            address: self.settings.idrac_address.clone(),
+            user: self.settings.idrac_user.clone(),
+            password: self.idrac_password.clone(),
+            fingerprint: self.settings.idrac_fingerprint.clone(),
         }
     }
 
@@ -904,6 +1056,9 @@ impl StratagemApp {
         if port_is_open(self.settings.native_model_port) {
             if native_api_is_ready(&self.native_model_url()) {
                 self.log(format!("Native Stratagem API is already responding on port {}.", self.settings.native_model_port));
+                if self.model_watch.started.is_none() {
+                    self.model_watch.started_with(&checkpoint);
+                }
                 return true;
             }
             self.log(format!("Port {} is occupied by a service that did not identify itself as the native Stratagem API. Startup cancelled.", self.settings.native_model_port));
@@ -914,9 +1069,13 @@ impl StratagemApp {
             "--checkpoint".to_owned(), checkpoint.to_string_lossy().into_owned(),
             "--host".to_owned(), "127.0.0.1".to_owned(),
             "--port".to_owned(), self.settings.native_model_port.to_string(),
+            // Pictures: the best picture reader the training sessions have
+            // made, found next to the checkpoint (off if there is none yet).
+            "--vision-checkpoint".to_owned(), "auto".to_owned(),
         ];
         self.launch("native-model", &python, &args, Some(&model_dir), None);
         if self.process_running("native-model") {
+            self.model_watch.started_with(&checkpoint);
             true
         } else {
             self.log("Native model process did not remain running after launch. Check native-model.log.");
@@ -1742,6 +1901,7 @@ foreach ($ownerPid in $owners) {
             .show(ui, |ui| {
                 ui.heading("Native Stratagem model");
                 ui.label(RichText::new("The chat window talks to this model. It runs a trained Stratagem checkpoint on this PC.").color(MUTED).size(11.0));
+                ui.checkbox(&mut self.settings.native_model_autostart, "Start the model when the app opens");
                 ui.checkbox(&mut self.settings.native_model_enabled, "Also use it for the bridge and Start All (instead of Ollama)");
                 ui.add_space(5.0);
                 ui.label("Python executable");
@@ -1815,6 +1975,10 @@ foreach ($ownerPid in $owners) {
                 ui.label(RichText::new("Lower creativity gives steadier, more repetitive answers. Higher gives more varied ones.").size(11.0).color(MUTED));
                 ui.add_space(6.0);
                 ui.checkbox(&mut self.settings.chat_tools, "Let Stratagem use tools");
+                ui.checkbox(&mut self.settings.chat_memory_search, "Let Stratagem search old chats and their files");
+                ui.label(RichText::new("It looks them up on this PC with a word search and reads back a few short pieces. Nothing leaves your PC.").size(11.0).color(MUTED));
+                ui.checkbox(&mut self.settings.server_stats, "Let Stratagem read this computer's stats");
+                ui.label(RichText::new("CPU, memory, disks, sensors and services, as on the Server page. It only reads; nothing leaves your PC.").size(11.0).color(MUTED));
                 ui.label(RichText::new("Stratagem can look up and use the calculator, the clock, its notes for each chat, and your MCP tools in Settings > Tools (MCP). Tools set to \"Ask me each time\" ask in the chat first; \"Never allow\" tools are hidden from it.").size(11.0).color(MUTED));
                 ui.add_space(6.0);
                 ui.label("Instructions sent at the start of every chat (optional)");
@@ -2083,7 +2247,14 @@ impl StratagemApp {
             ui.set_max_width(ui.available_width().min(980.0));
             match self.settings_tab {
                 SettingsTab::Model => self.model_settings_page(ui),
+                SettingsTab::Training => {
+                    let logs = training_root().map(|root| root.join("logs"));
+                    if let Some(folder) = training::show(ui, &mut self.training, logs.as_deref()) {
+                        Self::open_path(&folder);
+                    }
+                }
                 SettingsTab::Tools => self.tools_settings_page(ui),
+                SettingsTab::Server => self.server_settings_page(ui),
                 SettingsTab::Connectors => self.dashboard(ui),
                 SettingsTab::Intelligence => self.intelligence_page(ui),
                 SettingsTab::Advanced => self.settings_page(ui),
@@ -2097,7 +2268,9 @@ impl StratagemApp {
 impl eframe::App for StratagemApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.update_status();
+        self.balancer_tick(ui.ctx());
         self.update_chat_server_status();
+        self.scan_models();
         self.poll_stream();
         self.process_tools(&ui.ctx().clone());
         self.take_dropped_files(&ui.ctx().clone());
@@ -2172,6 +2345,21 @@ mod tests {
         assert_eq!(preferred_checkpoint(&root), Some(chat.clone()));
         assert_eq!(upgraded_checkpoint(&book.to_string_lossy(), &root), Some(chat.clone()));
         assert_eq!(upgraded_checkpoint(r"D:\my\own\model", &root), None);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn word_piece_book_model_is_preferred_over_the_letter_model() {
+        let root = env::temp_dir().join(format!("stratagem-bpe-pick-{}", std::process::id()));
+        let old = root.join("checkpoints").join("stratagem-60m");
+        let new = root.join("checkpoints").join("stratagem-bpe");
+        for dir in [&old, &new] {
+            fs::create_dir_all(dir).unwrap();
+            fs::write(dir.join("model.pt"), b"x").unwrap();
+        }
+        assert_eq!(preferred_checkpoint(&root), Some(new.clone()));
+        assert_eq!(upgraded_checkpoint(&old.to_string_lossy(), &root), Some(new.clone()));
+        assert_eq!(upgraded_checkpoint(&new.to_string_lossy(), &root), None);
         fs::remove_dir_all(&root).unwrap();
     }
 

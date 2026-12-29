@@ -78,10 +78,22 @@ impl StratagemApp {
         let args = server.args.clone();
         let wake = ctx.clone();
         thread::spawn(move || {
-            let _ = sender.send(mcp::check_server(&command, &args, Duration::from_secs(30)));
+            let result = mcp::check_server(&command, &args, mcp::check_timeout(&command)).map_err(|error| {
+                if mcp::downloads_first(&command) && error.contains("didn't answer in time") {
+                    format!("{error} If it was still downloading, press Check & list tools again.")
+                } else {
+                    error
+                }
+            });
+            let _ = sender.send(result);
             wake.request_repaint();
         });
-        self.mcp.status.insert(server.id.clone(), "Starting the server and asking for its tools…".to_owned());
+        let note = if mcp::downloads_first(&server.command) {
+            "Starting the server and asking for its tools… The first start can take a minute or two while it downloads."
+        } else {
+            "Starting the server and asking for its tools…"
+        };
+        self.mcp.status.insert(server.id.clone(), note.to_owned());
         self.mcp.checks.insert(server.id.clone(), receiver);
     }
 
@@ -112,7 +124,45 @@ impl StratagemApp {
             .inner_margin(egui::Margin::same(14))
             .show(ui, |ui| {
                 ui.label(RichText::new("MCP servers are small programs on this PC that give Stratagem tools, like reading files or searching notes. Only add programs you trust.").color(TEXT));
-                ui.label(RichText::new("Stratagem's chat doesn't call tools yet: the model needs tool training first. Your choices here are saved for its tool system, which always asks the permission you pick before a tool runs.").size(11.5).color(AMBER));
+                ui.label(RichText::new("When Stratagem asks for a tool in the chat, the app checks the permission you pick here before it runs.").size(11.5).color(MUTED));
+            });
+        ui.add_space(12.0);
+        egui::Frame::group(ui.style())
+            .fill(CARD)
+            .stroke(Stroke::new(1.0, BORDER))
+            .inner_margin(egui::Margin::same(14))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Run code (sandbox)").size(15.0).strong().color(TEXT));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let before = self.settings.sandbox_permission;
+                        permission_picker(ui, "sandbox-permission", &mut self.settings.sandbox_permission);
+                        if before != self.settings.sandbox_permission {
+                            self.save_settings();
+                        }
+                    });
+                });
+                ui.label(RichText::new("Stratagem can run short Python programs, and shell commands when Docker is set up, in a locked-down folder for each chat. They can't read your other files, and they stop after 10 seconds. Writing files in that folder or going online always asks first, even with Always allow.").size(11.5).color(MUTED));
+                ui.add_space(4.0);
+                let status = self.chat.docker.lock().ok().and_then(|slot| slot.clone());
+                ui.horizontal_wrapped(|ui| {
+                    match &status {
+                        None => {
+                            ui.label(RichText::new("Checking for Docker...").size(11.5).color(MUTED));
+                        }
+                        Some(found) => {
+                            status_dot(ui, if found.ready() { GREEN } else { AMBER });
+                            ui.label(RichText::new(found.describe()).size(11.5).color(if found.ready() { TEXT } else { AMBER }));
+                        }
+                    }
+                    if ui.small_button("Check again").clicked() {
+                        self.chat.check_docker();
+                    }
+                });
+                if status.as_ref().is_some_and(|found| !found.ready()) {
+                    ui.label(RichText::new("How to set up Docker: see docs/SANDBOX.md in the Stratagem repository.").size(11.0).color(MUTED));
+                }
             });
         ui.add_space(12.0);
 
@@ -197,14 +247,24 @@ impl StratagemApp {
                 ui.heading("Add a tool server");
                 egui::Grid::new("mcp-add").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
                     ui.label("Name");
-                    ui.add(egui::TextEdit::singleline(&mut self.mcp.new_id).hint_text("files").desired_width(260.0));
+                    ui.add(egui::TextEdit::singleline(&mut self.mcp.new_id).hint_text("for example: files").desired_width(260.0));
                     ui.end_row();
                     ui.label("Program");
-                    ui.add(egui::TextEdit::singleline(&mut self.mcp.new_command).hint_text("npx").desired_width(260.0));
+                    ui.add(egui::TextEdit::singleline(&mut self.mcp.new_command).hint_text("for example: npx").desired_width(260.0));
                     ui.end_row();
                     ui.label("Arguments");
-                    ui.add(egui::TextEdit::singleline(&mut self.mcp.new_args).hint_text("-y @modelcontextprotocol/server-filesystem \"C:\\Users\\you\\Documents\"").desired_width(ui.available_width().min(520.0)));
+                    ui.add(egui::TextEdit::singleline(&mut self.mcp.new_args).hint_text("for example: -y @modelcontextprotocol/server-filesystem \"C:\\Users\\you\\Documents\"").desired_width(ui.available_width().min(520.0)));
                     ui.end_row();
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Grey text in a box is only an example.").size(11.0).color(MUTED));
+                    if ui.small_button("Fill in the files example").on_hover_text("A server that lets Stratagem read your Documents folder. It needs Node.js.").clicked() {
+                        let documents = dirs::document_dir().unwrap_or_else(|| PathBuf::from("Documents"));
+                        self.mcp.new_id = "files".to_owned();
+                        self.mcp.new_command = "npx".to_owned();
+                        self.mcp.new_args = mcp::join_args(&["-y".to_owned(), "@modelcontextprotocol/server-filesystem".to_owned(), documents.to_string_lossy().into_owned()]);
+                        self.mcp.form_error.clear();
+                    }
                 });
                 ui.label(RichText::new("Put quotes around anything with spaces in it. Adding a server doesn't start it; Check & list tools starts it for a moment, asks for its tool list, then closes it.").size(11.0).color(MUTED));
                 if !self.mcp.form_error.is_empty() {

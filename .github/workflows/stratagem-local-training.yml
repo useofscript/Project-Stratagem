@@ -59,6 +59,8 @@ jobs:
           SESSION_KIND: ${{ inputs.kind || 'auto' }}
           RUN_NUMBER: ${{ github.run_number }}
           CHAT_TRAINING: ${{ vars.STRATAGEM_CHAT_TRAINING }}
+          # Set to "false" to skip the report card (docs/REPORT_CARD.md).
+          STRATAGEM_REPORT_CARD: ${{ vars.STRATAGEM_REPORT_CARD }}
         run: |
           $kind = $env:SESSION_KIND
           if ($kind -eq "auto") {
@@ -75,6 +77,7 @@ jobs:
           path: |
             training-session-summary.json
             training-session.log
+            report-card.json
           if-no-files-found: warn
           retention-days: 14
       - name: Start the next session

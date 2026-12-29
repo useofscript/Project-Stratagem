@@ -97,6 +97,14 @@ def load_source(args) -> tuple[ImageCaptionSource, ImageCaptionSource, str]:
         return (ImageCaptionSource(images, captions), ImageCaptionSource(held_images, held_captions),
                 f"synthetic:{args.synthetic_count}:{args.seed}:{args.image_size}")
     source = load_shards(args.data, limit=args.max_images, image_size=args.image_size)
+    train, hold = split_held_out(source)
+    return train, hold, f"shards:{len(source)}:{args.image_size}"
+
+
+def split_held_out(source: ImageCaptionSource) -> tuple[ImageCaptionSource, ImageCaptionSource]:
+    """(training pictures, held-out pictures). The split depends only on the
+    number of pictures, so every picture model trained on the same shards is
+    scored on the same pictures it never saw."""
     count = len(source)
     if count < 2:
         raise ValueError("need at least two pictures")
@@ -106,7 +114,7 @@ def load_source(args) -> tuple[ImageCaptionSource, ImageCaptionSource, str]:
     held_ids, train_ids = order[:held], order[held:]
     train = ImageCaptionSource(source.images[train_ids], [source.captions[i] for i in train_ids])
     hold = ImageCaptionSource(source.images[held_ids], [source.captions[i] for i in held_ids])
-    return train, hold, f"shards:{count}:{args.image_size}"
+    return train, hold
 
 
 def save_checkpoint(out: Path, vlm: StratagemVLM, optimizer, step: int, meta: dict) -> None:
@@ -121,6 +129,22 @@ def save_checkpoint(out: Path, vlm: StratagemVLM, optimizer, step: int, meta: di
     _atomic_save({**payload, "meta": meta}, out / WEIGHTS_FILE)
     vlm.config.save(out / "vision_config.json")
     (out / "vision_meta.json").write_text(json.dumps({**meta, "step": step}, indent=2) + "\n", encoding="utf-8")
+
+
+def init_vision(vlm: StratagemVLM, folder: Path) -> None:
+    """Start the encoder and projector from another picture model's weights.
+
+    Used when the picture reader moves to a new text model: what the encoder
+    learned about pictures carries over, and the projector (which maps picture
+    vectors into the text model) only has to adapt. The text model itself is
+    not touched. Refuses a picture model of a different shape.
+    """
+    saved = VisionConfig.load(folder / "vision_config.json")
+    if saved.__dict__ != vlm.config.__dict__:
+        raise ValueError(f"--init-vision: {folder} has a different picture encoder shape "
+                         f"({saved.__dict__} vs {vlm.config.__dict__})")
+    state = torch.load(folder / WEIGHTS_FILE, map_location="cpu", weights_only=True)
+    vlm.load_vision_state_dict(state)
 
 
 def load_checkpoint(out: Path, vlm: StratagemVLM, optimizer, meta: dict, device: torch.device) -> int:
@@ -145,21 +169,49 @@ def load_checkpoint(out: Path, vlm: StratagemVLM, optimizer, meta: dict, device:
 
 
 @torch.no_grad()
-def evaluate(vlm: StratagemVLM, tokenizer: Any, held: ImageCaptionSource, device: torch.device,
-             precision, *, samples: int = 4, max_tokens: int = 160) -> tuple[float, float, list[tuple[str, str]]]:
-    """Held-out caption loss, word-overlap score, and a few example captions."""
-    vlm.eval()
+def caption_losses(vlm: StratagemVLM, tokenizer: Any, held: ImageCaptionSource, device: torch.device,
+                   precision, *, count: int = 64) -> tuple[float, float]:
+    """(loss per caption token, loss per caption byte) on the first ``count``
+    held-out pictures, each with its first caption.
+
+    The per-byte number means the same thing for every tokenizer (a caption's
+    closing end mark counts as one byte), so a letter-by-letter picture model
+    and a word-piece one can be compared. For the letter model both numbers
+    are the same.
+    """
     patches = vlm.config.num_patches
     context = vlm.language_model.config.context_length
-    losses = []
-    for start in range(0, min(len(held), 64), 16):
-        stop = min(start + 16, len(held))
-        examples = [encode_image_example(tokenizer, held.captions[i][0], patches, context) for i in range(start, stop)]
+    total_loss, tokens, letters = 0.0, 0, 0
+    for start in range(0, min(len(held), count), 16):
+        stop = min(start + 16, len(held), count)
+        captions = [held.captions[i][0] for i in range(start, stop)]
+        examples = [encode_image_example(tokenizer, caption, patches, context) for caption in captions]
         ids, mask, targets = collate(examples, tokenizer.pad_id)
         pixels = pixels_from_uint8(held.images[start:stop]).to(device)
         with autocast_context(device, precision):
-            _, loss = vlm(ids.to(device), mask.to(device), pixels, targets.to(device))
-        losses.append(float(loss))
+            logits, _ = vlm(ids.to(device), mask.to(device), pixels)
+        targets = targets.to(device)
+        total_loss += float(torch.nn.functional.cross_entropy(
+            logits.reshape(-1, logits.size(-1)).float(), targets.reshape(-1), ignore_index=-100, reduction="sum"))
+        tokens += int((targets != -100).sum())
+        # Count only the caption bytes that fitted in the context.
+        for example in examples:
+            kept = [t for t in example[2].tolist() if t != -100]
+            ended = bool(kept) and kept[-1] == tokenizer.eos_id
+            letters += len(tokenizer.decode(kept[:-1] if ended else kept).encode("utf-8")) + int(ended)
+    return total_loss / max(1, tokens), total_loss / max(1, letters)
+
+
+@torch.no_grad()
+def evaluate(vlm: StratagemVLM, tokenizer: Any, held: ImageCaptionSource, device: torch.device,
+             precision, *, samples: int = 4, max_tokens: int = 160
+             ) -> tuple[float, float, list[tuple[str, str]], float]:
+    """Held-out caption loss, word-overlap score, a few example captions and
+    the held-out loss per caption byte."""
+    vlm.eval()
+    patches = vlm.config.num_patches
+    context = vlm.language_model.config.context_length
+    held_loss, per_byte = caption_losses(vlm, tokenizer, held, device, precision)
     shown, scores = [], []
     for i in range(min(samples, len(held))):
         ids, mask, _ = encode_image_example(tokenizer, None, patches, context)
@@ -171,7 +223,7 @@ def evaluate(vlm: StratagemVLM, tokenizer: Any, held: ImageCaptionSource, device
         scores.append(max(caption_accuracy(text, c) for c in held.captions[i]))
         shown.append((held.captions[i][0], text))
     vlm.train()
-    return sum(losses) / len(losses), sum(scores) / max(1, len(scores)), shown
+    return held_loss, sum(scores) / max(1, len(scores)), shown, per_byte
 
 
 def run(args) -> dict:
@@ -182,7 +234,8 @@ def run(args) -> dict:
     train, held, data_description = load_source(args)
     meta = {"lm_sha256": lm_digest, "data": data_description, "vision_config": vlm.config.__dict__,
             "train_lm": not vlm.freeze_language_model,
-            "lm_checkpoint": None if args.tiny_lm else str(Path(args.lm_checkpoint).resolve())}
+            "lm_checkpoint": None if args.tiny_lm else str(Path(args.lm_checkpoint).resolve()),
+            "init_vision": str(Path(args.init_vision).resolve()) if args.init_vision else None}
     optimizer = torch.optim.AdamW(vlm.trainable_parameters(), lr=args.learning_rate, weight_decay=0.05,
                                   betas=(0.9, 0.98))
     schedule = LRSchedule(args.learning_rate, args.warmup_steps, args.total_steps)
@@ -191,6 +244,9 @@ def run(args) -> dict:
     if args.resume and (out / STATE_FILE).exists():
         step = load_checkpoint(out, vlm, optimizer, meta, device)
         print(f"Resumed at step {step}.")
+    elif args.init_vision:
+        init_vision(vlm, Path(args.init_vision))
+        print(f"Started the picture encoder from {args.init_vision} (fresh optimizer, step 0).")
     trainable = sum(p.numel() for p in vlm.trainable_parameters())
     print(f"Vision encoder {human_count(parameter_count(vlm.vision))} + projector "
           f"{human_count(parameter_count(vlm.projector))} parameters; training {human_count(trainable)} "
@@ -229,11 +285,13 @@ def run(args) -> dict:
         if args.checkpoint_every and step % args.checkpoint_every == 0:
             save_checkpoint(out, vlm, optimizer, step, meta)
     save_checkpoint(out, vlm, optimizer, step, meta)
-    held_loss, score, shown = evaluate(vlm, tokenizer, held, device, precision, samples=args.eval_samples)
-    print(f"Saved step {step} to {out}. Held-out caption loss {held_loss:.3f}, word match {score:.0%}.")
+    held_loss, score, shown, per_byte = evaluate(vlm, tokenizer, held, device, precision, samples=args.eval_samples)
+    print(f"Saved step {step} to {out}. Held-out caption loss {held_loss:.3f} "
+          f"({per_byte:.3f} per letter), word match {score:.0%}.")
     for expected, got in shown:
         print(f"  expected: {expected}\n  said:     {got}")
-    report = {"step": step, "train_loss": last_loss, "heldout_loss": held_loss, "word_match": score,
+    report = {"step": step, "train_loss": last_loss, "heldout_loss": held_loss, "heldout_loss_per_byte": per_byte,
+              "word_match": score, "reads": "letters" if tokenizer.vocab_size <= 259 else "word pieces",
               "examples": [{"expected": e, "said": g} for e, g in shown]}
     (out / "vision_report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     return report
@@ -250,6 +308,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-images", type=int, default=None)
     parser.add_argument("--out", required=True)
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--init-vision", help="Start the encoder from this picture model folder (new runs only)")
     parser.add_argument("--steps", type=int, default=1000, help="Most optimizer steps this session")
     parser.add_argument("--max-minutes", type=float, default=0, help="Stop the session after this many minutes")
     parser.add_argument("--batch-size", type=int, default=64)

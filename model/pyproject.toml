@@ -18,6 +18,7 @@ stratagem-train = "stratagem_model.train:main"
 stratagem-generate = "stratagem_model.generate:main"
 stratagem-serve = "stratagem_model.serve:main"
 stratagem-benchmark = "stratagem_model.benchmark:main"
+stratagem-speed-test = "stratagem_model.speed_test:main"
 stratagem-prepare-corpus = "stratagem_model.corpus:main"
 stratagem-sft = "stratagem_model.sft_train:main"
 stratagem-prepare-sft = "stratagem_model.dataset_prep:main"
@@ -26,12 +27,15 @@ stratagem-check-contamination = "stratagem_model.contamination:main"
 stratagem-fetch-public-corpus = "stratagem_model.public_corpus:main"
 stratagem-code-corpus = "stratagem_model.code_corpus:main"
 stratagem-evaluate = "stratagem_model.evaluation:main"
+stratagem-report-card = "stratagem_model.report_card:main"
 stratagem-code-evaluate = "stratagem_model.code_sandbox:main"
 stratagem-code-repair = "stratagem_model.code_repair:main"
 stratagem-curate-code-repairs = "stratagem_model.code_curation:main"
 stratagem-read-file = "stratagem_model.file_input:main"
 stratagem-vision-train = "stratagem_model.vision_train:main"
 stratagem-describe = "stratagem_model.describe:main"
+stratagem-picture-card = "stratagem_model.picture_card:main"
+stratagem-vision-plan = "stratagem_model.vision_plan:main"
 stratagem-fetch-coco = "stratagem_model.coco_fetch:main"
 stratagem-chat-data = "stratagem_model.chat_data:main"
 
@@ -40,7 +44,7 @@ where = ["."]
 include = ["stratagem_model*"]
 
 [tool.setuptools.package-data]
-stratagem_model = ["builtin_tools.json"]
+stratagem_model = ["builtin_tools.json", "eval/report_card.jsonl"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -45,7 +45,7 @@ try {
         "--result", $resultPath, "--log", $fineTuneLog, "--minutes", "$minutes")
     if ($env:STRATAGEM_TINY_MODEL -eq "1") {
         # Only for the CI check of this script on a CPU-only Windows machine.
-        $sessionArgs += @("--context", "128", "--batch-size", "2", "--grad-accum", "1", "--steps", "3", "--eval-every", "2", "--warmup-steps", "1")
+        $sessionArgs += @("--context", "128", "--batch-size", "2", "--grad-accum", "1", "--steps", "3", "--eval-every", "2", "--warmup-steps", "1", "--min-base-steps", "0")
         $examplesPerStep = 2
     } else {
         $examplesPerStep = 32
