@@ -7,7 +7,7 @@
 //! best few passages, each with the chat it came from and when.
 
 use crate::chat::{Attachment, Conversation};
-use std::collections::HashMap;
+use std::{collections::HashMap, fs, path::Path};
 
 pub const TOOL_NAME: &str = "search_memory";
 /// Passages the model gets back, and how long each may be.
@@ -83,10 +83,86 @@ fn split(text: &str) -> Vec<String> {
     passages
 }
 
-/// The text of an attached file, when it is text (pictures and PDFs are left out).
-fn file_text(file: &Attachment) -> Option<String> {
-    if file.is_image || file.mime == "application/pdf" {
+fn is_pdf(file: &Attachment) -> bool {
+    file.mime == "application/pdf" || file.name.to_lowercase().ends_with(".pdf")
+}
+
+/// A name for a file's saved text: from its contents, so the same PDF in two
+/// chats is read once.
+pub fn cache_key(file: &Attachment) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    file.data.hash(&mut hasher);
+    format!("{:016x}-{}", hasher.finish(), file.data.len())
+}
+
+/// The text read from a PDF earlier, if there is one.
+fn cached_text(file: &Attachment, cache: Option<&Path>) -> Option<String> {
+    let text = fs::read_to_string(cache?.join(format!("{}.txt", cache_key(file)))).ok()?;
+    (!text.trim().is_empty()).then_some(text)
+}
+
+/// PDFs in the chats whose text hasn't been read yet (each one once).
+pub fn unread_pdfs(chats: &[Conversation], cache: &Path) -> Vec<Attachment> {
+    let mut found: Vec<Attachment> = Vec::new();
+    for file in chats.iter().flat_map(|chat| chat.messages.iter()).flat_map(|message| message.attachments.iter()) {
+        let key = cache_key(file);
+        if is_pdf(file) && !cache.join(format!("{key}.txt")).exists() && !found.iter().any(|seen| cache_key(seen) == key) {
+            found.push(file.clone());
+        }
+    }
+    found
+}
+
+/// The text inside `stratagem-read-file`'s `<file ...>` wrapper.
+fn unwrap_file_text(output: &str) -> String {
+    let lines: Vec<&str> = output.lines().collect();
+    let start = usize::from(lines.first().is_some_and(|line| line.trim_start().starts_with("<file")));
+    let end = if lines.last().is_some_and(|line| line.trim() == "</file>") { lines.len() - 1 } else { lines.len() };
+    lines.get(start..end.max(start)).unwrap_or(&[]).join("\n").trim().to_owned()
+}
+
+/// Reads a PDF's text with Stratagem's own PDF reader (`stratagem_model.file_input`,
+/// the one the chat server uses) and saves it. A PDF it can't read is saved
+/// empty, so it isn't tried again.
+pub fn read_pdf(python: &str, model_dir: &Path, file: &Attachment, cache: &Path) -> Result<(), String> {
+    let bytes = crate::chat::base64_decode(&file.data).ok_or("the file couldn't be decoded")?;
+    let work = cache.join(".reading");
+    fs::create_dir_all(&work).map_err(|error| error.to_string())?;
+    let key = cache_key(file);
+    let temporary = work.join(format!("{key}.pdf"));
+    fs::write(&temporary, bytes).map_err(|error| error.to_string())?;
+    let mut command = std::process::Command::new(python);
+    command
+        // The reader uses only Python's standard library, so it runs as a plain
+        // script: no PyTorch to load, and nothing else of the user's on the path.
+        .arg("-I")
+        .arg(model_dir.join("stratagem_model").join("file_input.py"))
+        .args(["--max-chars", &MAX_FILE_CHARS.to_string()])
+        .arg(&temporary)
+        .current_dir(model_dir)
+        .env("PYTHONIOENCODING", "utf-8")
+        .stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    let output = command.output();
+    let _ = fs::remove_file(&temporary);
+    let output = output.map_err(|error| format!("couldn't start Python: {error}"))?;
+    let text = if output.status.success() { unwrap_file_text(&String::from_utf8_lossy(&output.stdout)) } else { String::new() };
+    let text = if text.starts_with(&temporary.to_string_lossy().to_string()) { String::new() } else { text };
+    fs::write(cache.join(format!("{key}.txt")), text).map_err(|error| error.to_string())
+}
+
+/// The text of an attached file, when it is text, or a PDF already read (pictures are left out).
+fn file_text(file: &Attachment, cache: Option<&Path>) -> Option<String> {
+    if file.is_image {
         return None;
+    }
+    if is_pdf(file) {
+        return cached_text(file, cache);
     }
     let bytes = crate::chat::base64_decode(&file.data)?;
     let text = String::from_utf8(bytes).ok()?;
@@ -97,7 +173,7 @@ fn file_text(file: &Attachment) -> Option<String> {
 
 /// Every passage Stratagem may look back at: the other chats, and the part
 /// of this chat that auto compact has already cut from what it sees.
-pub fn passages(chats: &[Conversation], current: Option<&str>, current_hidden_before: usize) -> Vec<Passage> {
+pub fn passages(chats: &[Conversation], current: Option<&str>, current_hidden_before: usize, pdf_text: Option<&Path>) -> Vec<Passage> {
     let mut found = Vec::new();
     for chat in chats {
         let limit = if Some(chat.id.as_str()) == current { current_hidden_before } else { chat.messages.len() };
@@ -110,7 +186,7 @@ pub fn passages(chats: &[Conversation], current: Option<&str>, current_hidden_be
                 found.push(Passage { chat: chat.title.clone(), when: chat.updated, from: from.to_owned(), text });
             }
             for file in &message.attachments {
-                if let Some(content) = file_text(file) {
+                if let Some(content) = file_text(file, pdf_text) {
                     for text in split(&content) {
                         found.push(Passage { chat: chat.title.clone(), when: chat.updated, from: format!("file {}", file.name), text });
                     }
@@ -240,7 +316,7 @@ mod tests {
     #[test]
     fn finds_old_chats_and_text_files_but_not_pictures() {
         let chats = chats();
-        let all = passages(&chats, Some("c"), 0);
+        let all = passages(&chats, Some("c"), 0, None);
         assert!(all.iter().all(|passage| passage.chat != "Now"), "what this chat still sees isn't searched");
         assert!(all.iter().any(|passage| passage.from == "file plan.txt"));
         assert!(all.iter().all(|passage| !passage.from.contains("cat.png")));
@@ -253,19 +329,79 @@ mod tests {
     #[test]
     fn messages_auto_compact_cut_from_this_chat_are_searched() {
         let chats = chats();
-        let hidden = passages(&chats, Some("c"), 2);
+        let hidden = passages(&chats, Some("c"), 2, None);
         assert_eq!(search("secret word", &hidden, 1)[0].text, "The secret word is pineapple.");
     }
 
     #[test]
     fn answer_is_short_and_says_where_it_came_from() {
         let chats = chats();
-        let all = passages(&chats, Some("c"), 0);
+        let all = passages(&chats, Some("c"), 0, None);
         let text = answer("salmon", &all);
         assert!(text.starts_with("- Stratagem in \"Dinner\" (") || text.starts_with("- you in \"Dinner\" ("), "{text}");
         assert_eq!(text.lines().count(), 2);
         assert_eq!(answer("zebra", &all), "Nothing about that in old chats.");
         assert_eq!(answer("  ", &all), "Error: say what to look for.");
+    }
+
+    #[test]
+    fn pdfs_are_searched_once_their_text_is_read() {
+        let pdf = Attachment::from_bytes("report.pdf", b"%PDF-1.4 fake").unwrap();
+        let chats = vec![chat("p", "Reports", 50, vec![ChatMessage::user("Here's the report.", vec![pdf.clone(), pdf.clone()])])];
+        let cache = std::env::temp_dir().join(format!("stratagem-pdf-text-{}", uuid::Uuid::new_v4().simple()));
+        fs::create_dir_all(&cache).unwrap();
+        assert_eq!(unread_pdfs(&chats, &cache).len(), 1, "the same PDF twice is read once");
+        assert!(search("quarterly budget", &passages(&chats, None, 0, Some(&cache)), 3).is_empty());
+        fs::write(cache.join(format!("{}.txt", cache_key(&pdf))), "The quarterly budget is 400 coins.").unwrap();
+        assert!(unread_pdfs(&chats, &cache).is_empty());
+        let all = passages(&chats, None, 0, Some(&cache));
+        let found = search("quarterly budget", &all, 3);
+        assert_eq!((found[0].from.as_str(), found[0].text.as_str()), ("file report.pdf", "The quarterly budget is 400 coins."));
+        fs::remove_dir_all(&cache).unwrap();
+    }
+
+    #[test]
+    fn read_file_output_is_unwrapped() {
+        assert_eq!(unwrap_file_text("<file name=\"a.pdf\" type=\"pdf\">\nHello\nthere\n</file>\n"), "Hello\nthere");
+        assert_eq!(unwrap_file_text("plain"), "plain");
+        assert_eq!(unwrap_file_text(""), "");
+    }
+
+    /// Reads a real PDF with the repository's own reader, where Python can run it.
+    #[test]
+    fn real_pdf_is_read_with_stratagems_reader() {
+        let model_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("model");
+        let python = ["python3", "python"].into_iter().find(|name| {
+            std::process::Command::new(name).arg("--version").output().is_ok_and(|output| output.status.success())
+        });
+        let Some(python) = python else { return };
+        let stream = "BT /F1 12 Tf 72 712 Td (Stratagem keeps a lighthouse in level four) Tj ET";
+        let mut body = String::from("%PDF-1.4\n");
+        let mut offsets = Vec::new();
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_owned(),
+            format!("<< /Length {} >>\nstream\n{stream}\nendstream", stream.len()),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+        ];
+        for (index, object) in objects.iter().enumerate() {
+            offsets.push(body.len());
+            body.push_str(&format!("{} 0 obj\n{object}\nendobj\n", index + 1));
+        }
+        let xref = body.len();
+        body.push_str(&format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1));
+        for offset in &offsets {
+            body.push_str(&format!("{offset:010} 00000 n \n"));
+        }
+        body.push_str(&format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1));
+        let pdf = Attachment::from_bytes("level.pdf", body.as_bytes()).unwrap();
+        let cache = std::env::temp_dir().join(format!("stratagem-pdf-real-{}", uuid::Uuid::new_v4().simple()));
+        fs::create_dir_all(&cache).unwrap();
+        read_pdf(python, &model_dir, &pdf, &cache).unwrap();
+        let text = fs::read_to_string(cache.join(format!("{}.txt", cache_key(&pdf)))).unwrap();
+        assert!(text.contains("lighthouse in level four"), "{text:?}");
+        fs::remove_dir_all(&cache).unwrap();
     }
 
     #[test]

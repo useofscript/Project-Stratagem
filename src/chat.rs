@@ -143,21 +143,25 @@ impl Conversation {
         }
     }
 
+    /// The name the app gives a chat on its own: the first thing the user asked.
+    pub fn auto_title(&self) -> Option<String> {
+        let first = self.messages.iter().find(|message| message.role == "user")?;
+        let source = if first.text.trim().is_empty() {
+            first.attachments.first().map(|file| file.name.as_str()).unwrap_or("")
+        } else {
+            first.text.as_str()
+        };
+        let title = make_title(source);
+        (!title.is_empty()).then_some(title)
+    }
+
     /// Names the chat after the first thing the user asked.
     pub fn refresh_title(&mut self) {
         if self.title != "New chat" {
             return;
         }
-        if let Some(first) = self.messages.iter().find(|message| message.role == "user") {
-            let source = if first.text.trim().is_empty() {
-                first.attachments.first().map(|file| file.name.as_str()).unwrap_or("")
-            } else {
-                first.text.as_str()
-            };
-            let title = make_title(source);
-            if !title.is_empty() {
-                self.title = title;
-            }
+        if let Some(title) = self.auto_title() {
+            self.title = title;
         }
     }
 }
@@ -1011,6 +1015,11 @@ mod tests {
         chat.messages.push(ChatMessage::user("Write a Luau script", vec![]));
         chat.refresh_title();
         assert_eq!(chat.title, "Write a Luau script");
+        assert_eq!(chat.auto_title().as_deref(), Some("Write a Luau script"));
+        chat.title = "My script".to_owned();
+        chat.refresh_title();
+        assert_eq!(chat.title, "My script", "a name given by hand stays");
+        assert_eq!(Conversation::new().auto_title(), None);
     }
 
     #[test]
