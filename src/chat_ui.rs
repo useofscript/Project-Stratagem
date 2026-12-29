@@ -81,6 +81,8 @@ pub(crate) struct ChatState {
     /// Whether Docker can run the sandbox (checked in the background).
     pub docker: Arc<Mutex<Option<crate::sandbox::DockerStatus>>>,
     pub docker_ready: Arc<AtomicBool>,
+    /// PDFs are being read for old-chat search.
+    pub pdf_reading: Arc<AtomicBool>,
 }
 
 impl ChatState {
@@ -108,6 +110,7 @@ impl ChatState {
             demo_send: if cfg!(debug_assertions) { std::env::var("STRATAGEM_DEMO_SEND").ok() } else { None },
             docker: Arc::new(Mutex::new(None)),
             docker_ready: Arc::new(AtomicBool::new(false)),
+            pdf_reading: Arc::new(AtomicBool::new(false)),
         };
         state.check_docker();
         state
@@ -158,10 +161,15 @@ impl StratagemApp {
     }
 
     fn save_chat(&mut self, id: &str) {
+        let mut has_pdf = false;
         if let Some(chat) = self.chat.chats.iter().find(|chat| chat.id == id) {
             if let Err(error) = self.chat.store.save(chat) {
                 self.log(format!("Could not save chat: {error}"));
             }
+            has_pdf = chat.messages.last().is_some_and(|message| message.attachments.iter().any(|file| file.name.to_lowercase().ends_with(".pdf")));
+        }
+        if has_pdf {
+            self.read_new_pdfs();
         }
     }
 
@@ -460,8 +468,37 @@ impl StratagemApp {
     fn search_memory(&self, chat_id: &str, call: &ToolCall) -> String {
         let query = call.arguments.get("query").and_then(serde_json::Value::as_str).unwrap_or("");
         let hidden = self.chat.compacted_from.get(chat_id).copied().unwrap_or(0);
-        let passages = crate::recall::passages(&self.chat.chats, Some(chat_id), hidden);
+        let cache = data_dir().join("file-text");
+        let passages = crate::recall::passages(&self.chat.chats, Some(chat_id), hidden, Some(&cache));
         crate::recall::answer(query, &passages)
+    }
+
+    /// Reads the text of PDFs in the chats, in the background and once each,
+    /// so `search_memory` can look in them too.
+    pub(crate) fn read_new_pdfs(&mut self) {
+        if !self.settings.chat_memory_search || self.chat.pdf_reading.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let cache = data_dir().join("file-text");
+        let _ = fs::create_dir_all(&cache);
+        let pdfs = crate::recall::unread_pdfs(&self.chat.chats, &cache);
+        let python = self.settings.native_python_path.trim().to_owned();
+        let model_dir = PathBuf::from(self.settings.native_model_dir.trim());
+        if pdfs.is_empty() || python.is_empty() || !model_dir.join("stratagem_model").is_dir() {
+            self.chat.pdf_reading.store(false, Ordering::Release);
+            return;
+        }
+        let busy = Arc::clone(&self.chat.pdf_reading);
+        let logs = Arc::clone(&self.logs);
+        let log_path = self.log_path.clone();
+        thread::spawn(move || {
+            for pdf in pdfs {
+                if let Err(error) = crate::recall::read_pdf(&python, &model_dir, &pdf, &cache) {
+                    push_log(&logs, &log_path, format!("Could not read {} for old-chat search: {error}", pdf.name));
+                }
+            }
+            busy.store(false, Ordering::Release);
+        });
     }
 
     /// Runs `run_python` or `run_shell` for the chat, off the UI thread: in a
