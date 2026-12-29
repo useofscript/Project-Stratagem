@@ -99,7 +99,7 @@ def test_load_tasks_rejects_tasks_without_scoring_criteria(tmp_path):
         "category": "reasoning",
         "prompt": "Solve this problem",
     }) + "\n", encoding="utf-8")
-    with pytest.raises(ValueError, match="needs expected_contains or expected_exact"):
+    with pytest.raises(ValueError, match="needs expected_contains, expected_exact, or expected_json"):
         load_tasks(path)
 
 
@@ -111,7 +111,7 @@ def test_load_tasks_accepts_expected_json_as_only_scoring_criterion(tmp_path):
         "category": "tool_format",
         "prompt": "Return a JSON object with a tool name and arguments.",
         "expected_json": {"name": "lookup", "arguments": {"query": "weather"}},
-    }) + "\\n", encoding="utf-8")
+    }) + "\n", encoding="utf-8")
 
     tasks, _ = load_tasks(path)
 
