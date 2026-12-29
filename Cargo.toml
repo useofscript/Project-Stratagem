@@ -21,6 +21,8 @@ uuid = { version = "1.18", features = ["v4"] }
 # Bundled symbol fonts so icons such as ● show instead of empty boxes.
 egui = { version = "0.37.0", default-features = false, features = ["monochrome_emoji_fonts"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
+# Already used by reqwest; named here to pin iDRAC's own certificate (src/idrac.rs).
+rustls = { version = "0.23", default-features = false, features = ["std", "aws_lc_rs", "tls12"] }
 
 [build-dependencies]
 winres = "0.1.8"

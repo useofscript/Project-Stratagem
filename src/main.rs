@@ -21,6 +21,7 @@ use std::{
 mod chat;
 mod chat_list;
 mod chat_ui;
+mod idrac;
 mod mcp;
 mod mcp_ui;
 mod model_watch;
@@ -99,6 +100,14 @@ struct Settings {
     /// Let Stratagem read this computer's stats (CPU, memory, disks, sensors).
     #[serde(default = "default_chat_tools")]
     server_stats: bool,
+    /// iDRAC on a Dell PowerEdge: address, user and the certificate the user
+    /// trusted. The password is kept apart (see `save_idrac_password`).
+    #[serde(default)]
+    idrac_address: String,
+    #[serde(default)]
+    idrac_user: String,
+    #[serde(default)]
+    idrac_fingerprint: String,
     /// Start Stratagem's model when the app opens.
     #[serde(default = "default_chat_tools")]
     native_model_autostart: bool,
@@ -131,6 +140,9 @@ impl Default for Settings {
             sandbox_permission: mcp::Permission::Ask,
             chat_memory_search: true,
             server_stats: true,
+            idrac_address: String::new(),
+            idrac_user: String::new(),
+            idrac_fingerprint: String::new(),
             native_model_autostart: true,
         }
     }
@@ -208,6 +220,8 @@ struct StratagemApp {
     chat: chat_ui::ChatState,
     mcp: mcp_ui::McpUiState,
     server_view: server_ui::ServerUiState,
+    /// iDRAC's password, loaded from its own protected file. Never logged.
+    idrac_password: String,
     training: training::TrainingView,
     model_watch: model_watch::ModelWatch,
     processes: HashMap<String, ManagedProcess>,
@@ -595,6 +609,36 @@ fn local_ollama_endpoint(raw: &str) -> Option<(String, u16)> {
     Some((host, url.port().unwrap_or(11434)))
 }
 
+/// iDRAC's password lives here, not in settings.json.
+const IDRAC_SECRET: &str = "idrac.secret";
+
+/// Saves iDRAC's password: encrypted for this Windows user (DPAPI), or on
+/// Linux in a file only this user can read. An empty password removes it.
+fn save_idrac_password(path: &Path, password: &str) -> Result<(), String> {
+    if password.is_empty() {
+        return match fs::remove_file(path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.to_string()),
+            _ => Ok(()),
+        };
+    }
+    if cfg!(windows) {
+        return protect_token(password).and_then(|encrypted| fs::write(path, encrypted).map_err(|error| error.to_string()));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mut file = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path).map_err(|error| error.to_string())?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(|error| error.to_string())?;
+        file.write_all(password.as_bytes()).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+fn load_idrac_password(path: &Path) -> Option<String> {
+    let bytes = fs::read(path).ok()?;
+    if cfg!(windows) { unprotect_token(&bytes).ok() } else { String::from_utf8(bytes).ok() }
+}
+
 #[cfg(windows)]
 fn protect_token(token: &str) -> Result<Vec<u8>, String> {
     use std::ffi::c_void;
@@ -757,6 +801,7 @@ impl StratagemApp {
             chat: chat_ui::ChatState::new(root.join("chats")),
             mcp: mcp_ui::McpUiState::default(),
             server_view: server_ui::ServerUiState::default(),
+            idrac_password: load_idrac_password(&root.join(IDRAC_SECRET)).unwrap_or_default(),
             training: training::TrainingView::default(),
             model_watch: model_watch::ModelWatch::default(),
             processes: HashMap::new(),
@@ -856,6 +901,16 @@ impl StratagemApp {
                 self.saved_message = format!("Could not save settings: {error}");
                 self.log(&self.saved_message);
             }
+        }
+    }
+
+    /// What the server stats need to read iDRAC (empty fields if it isn't set up).
+    fn idrac_config(&self) -> idrac::IdracConfig {
+        idrac::IdracConfig {
+            address: self.settings.idrac_address.clone(),
+            user: self.settings.idrac_user.clone(),
+            password: self.idrac_password.clone(),
+            fingerprint: self.settings.idrac_fingerprint.clone(),
         }
     }
 

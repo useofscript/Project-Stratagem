@@ -11,8 +11,16 @@ const REFRESH: Duration = Duration::from_secs(10);
 pub(crate) struct ServerUiState {
     pub stats: Option<Stats>,
     pub read_at: Option<Instant>,
-    pub pending: Option<mpsc::Receiver<Stats>>,
+    pub pending: Option<mpsc::Receiver<(Stats, Option<String>)>>,
     pub auto_refresh: bool,
+    /// Why iDRAC couldn't be read on the last look, if it couldn't.
+    pub idrac_error: Option<String>,
+    /// Typed into the iDRAC form; saved only with "Save".
+    pub password_draft: String,
+    pub fingerprint_check: Option<mpsc::Receiver<Result<String, String>>>,
+    /// The certificate iDRAC showed, waiting for the user to trust it.
+    pub fingerprint_seen: Option<Result<String, String>>,
+    pub idrac_message: String,
 }
 
 impl Default for ServerUiState {
@@ -22,6 +30,11 @@ impl Default for ServerUiState {
             read_at: None,
             pending: None,
             auto_refresh: true,
+            idrac_error: None,
+            password_draft: String::new(),
+            fingerprint_check: None,
+            fingerprint_seen: None,
+            idrac_message: String::new(),
         }
     }
 }
@@ -58,18 +71,135 @@ impl StratagemApp {
         }
         let (sender, receiver) = mpsc::channel();
         let wake = ctx.clone();
+        let idrac = self.idrac_config();
         thread::spawn(move || {
-            let _ = sender.send(server::read_local());
+            let _ = sender.send(server::read_all(&idrac));
             wake.request_repaint();
         });
         self.server_view.pending = Some(receiver);
     }
 
+    /// The iDRAC form: where it is, who to sign in as, and its certificate.
+    fn idrac_card(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if let Some(receiver) = &self.server_view.fingerprint_check {
+            if let Ok(found) = receiver.try_recv() {
+                self.server_view.fingerprint_seen = Some(found);
+                self.server_view.fingerprint_check = None;
+            }
+        }
+        egui::Frame::group(ui.style())
+            .fill(CARD)
+            .stroke(Stroke::new(1.0, BORDER))
+            .inner_margin(egui::Margin::same(14))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new("iDRAC (Dell PowerEdge)").size(15.0).strong().color(TEXT));
+                ui.label(RichText::new("iDRAC is the PowerEdge's own management chip. With it, Stratagem can also read temperatures, fans, power, the RAID controller and the server's health, even from another computer on your network. Use an iDRAC user that can only read if you like: reading is all this page does.").size(11.5).color(MUTED));
+                ui.add_space(4.0);
+                let mut changed = false;
+                egui::Grid::new("idrac-form").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+                    ui.label("Address");
+                    changed |= ui.add(egui::TextEdit::singleline(&mut self.settings.idrac_address).hint_text("192.168.1.120").desired_width(260.0)).changed();
+                    ui.end_row();
+                    ui.label("User name");
+                    changed |= ui.add(egui::TextEdit::singleline(&mut self.settings.idrac_user).hint_text("root").desired_width(260.0)).changed();
+                    ui.end_row();
+                    ui.label("Password");
+                    let hint = if self.idrac_password.is_empty() { "iDRAC password" } else { "saved (type to change)" };
+                    ui.add(egui::TextEdit::singleline(&mut self.server_view.password_draft).password(true).hint_text(hint).desired_width(260.0));
+                    ui.end_row();
+                });
+                if changed {
+                    // A new address needs its certificate checked again.
+                    self.settings.idrac_fingerprint.clear();
+                    self.server_view.fingerprint_seen = None;
+                }
+                ui.horizontal(|ui| {
+                    if ui.button("Save").clicked() {
+                        if !self.server_view.password_draft.is_empty() {
+                            let password = std::mem::take(&mut self.server_view.password_draft);
+                            match save_idrac_password(&data_dir().join(IDRAC_SECRET), &password) {
+                                Ok(()) => {
+                                    self.idrac_password = password;
+                                    self.server_view.idrac_message = "Saved. The password is kept in its own protected file, not in settings.json.".to_owned();
+                                    self.log("iDRAC password saved (not shown).");
+                                }
+                                Err(error) => self.server_view.idrac_message = format!("Couldn't save the password: {error}"),
+                            }
+                        } else {
+                            self.server_view.idrac_message = "Saved.".to_owned();
+                        }
+                        self.save_settings();
+                        self.refresh_server_stats(ctx);
+                    }
+                    let checking = self.server_view.fingerprint_check.is_some();
+                    if ui.add_enabled(!checking, egui::Button::new(if checking { "Checking..." } else { "Check certificate" })).clicked() {
+                        let (sender, receiver) = mpsc::channel();
+                        let config = self.idrac_config();
+                        let wake = ctx.clone();
+                        thread::spawn(move || {
+                            let _ = sender.send(crate::idrac::fetch_fingerprint(&config));
+                            wake.request_repaint();
+                        });
+                        self.server_view.fingerprint_check = Some(receiver);
+                    }
+                    if ui.button("Forget iDRAC").clicked() {
+                        let _ = save_idrac_password(&data_dir().join(IDRAC_SECRET), "");
+                        self.idrac_password.clear();
+                        self.settings.idrac_address.clear();
+                        self.settings.idrac_user.clear();
+                        self.settings.idrac_fingerprint.clear();
+                        self.server_view.fingerprint_seen = None;
+                        self.server_view.idrac_message = "iDRAC's address, user, password and certificate are forgotten.".to_owned();
+                        self.save_settings();
+                    }
+                });
+                match self.server_view.fingerprint_seen.clone() {
+                    Some(Ok(fingerprint)) if fingerprint != self.settings.idrac_fingerprint => {
+                        ui.label(RichText::new("iDRAC's certificate fingerprint (SHA-256):").color(TEXT));
+                        ui.label(RichText::new(&fingerprint).monospace().size(11.0).color(ACCENT));
+                        ui.label(RichText::new("Check it matches what iDRAC itself shows (in iDRAC's web page: iDRAC Settings > Services > Web Server > SSL certificate). Trusting it means the app talks only to this iDRAC and refuses any other.").size(11.5).color(MUTED));
+                        if ui.button("Trust this certificate").clicked() {
+                            self.settings.idrac_fingerprint = fingerprint;
+                            self.server_view.fingerprint_seen = None;
+                            self.server_view.idrac_message = "Certificate trusted.".to_owned();
+                            self.save_settings();
+                            self.refresh_server_stats(ctx);
+                        }
+                    }
+                    Some(Err(error)) => {
+                        ui.label(RichText::new(error).color(AMBER));
+                    }
+                    _ => {}
+                }
+                let config = self.idrac_config();
+                let (dot, line) = if config.is_set_up() {
+                    match (&self.server_view.idrac_error, &self.server_view.stats) {
+                        (Some(error), _) => (AMBER, format!("Couldn't read iDRAC: {error}")),
+                        (None, Some(stats)) if stats.hardware_from.starts_with("iDRAC") => (GREEN, format!("Reading {}.", stats.hardware_from)),
+                        _ => (MUTED, "Reading iDRAC...".to_owned()),
+                    }
+                } else if config.fingerprint.is_empty() && !config.address.trim().is_empty() {
+                    (MUTED, "Next: Check certificate, then trust it.".to_owned())
+                } else {
+                    (MUTED, "Not set up. Type the address, user name and password, Save, then Check certificate.".to_owned())
+                };
+                ui.horizontal_wrapped(|ui| {
+                    status_dot(ui, dot);
+                    ui.label(RichText::new(line).size(11.5).color(if dot == AMBER { AMBER } else { MUTED }));
+                });
+                if !self.server_view.idrac_message.is_empty() {
+                    ui.label(RichText::new(&self.server_view.idrac_message).size(11.0).color(MUTED));
+                }
+            });
+    }
+
     pub(crate) fn server_settings_page(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         if let Some(receiver) = &self.server_view.pending {
-            if let Ok(stats) = receiver.try_recv() {
+            if let Ok((stats, idrac_error)) = receiver.try_recv() {
                 self.server_view.stats = Some(stats);
+                self.server_view.idrac_error = idrac_error;
                 self.server_view.read_at = Some(Instant::now());
                 self.server_view.pending = None;
             }
@@ -90,7 +220,7 @@ impl StratagemApp {
             .stroke(Stroke::new(1.0, BORDER))
             .inner_margin(egui::Margin::same(14))
             .show(ui, |ui| {
-                ui.label(RichText::new("These are the stats of the computer this app runs on. Stratagem can read them in the chat too, with its server_stats tool. It only reads: nothing here changes the server, and nothing leaves this computer.").color(TEXT));
+                ui.label(RichText::new("These are the stats of the computer this app runs on, plus the server's hardware once iDRAC is set up below. Stratagem can read them in the chat too, with its server_stats tool. It only reads: nothing here changes the server, and nothing leaves this computer.").color(TEXT));
                 if ui.checkbox(&mut self.settings.server_stats, "Let Stratagem read these stats in the chat").changed() {
                     self.save_settings();
                 }
@@ -192,5 +322,7 @@ impl StratagemApp {
                     );
                 }
             });
+        ui.add_space(12.0);
+        self.idrac_card(ui, &ctx);
     }
 }

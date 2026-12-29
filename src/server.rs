@@ -1121,13 +1121,41 @@ pub fn read_local() -> Stats {
     }
 }
 
+/// One look at this computer and, when it's set up, at iDRAC too. The
+/// second value says why iDRAC couldn't be read.
+pub fn read_all(idrac: &crate::idrac::IdracConfig) -> (Stats, Option<String>) {
+    if !idrac.is_set_up() {
+        return (read_local(), None);
+    }
+    let remote = {
+        let idrac = idrac.clone();
+        thread::spawn(move || crate::idrac::read(&idrac))
+    };
+    let mut stats = read_local();
+    match remote
+        .join()
+        .unwrap_or_else(|_| Err("iDRAC reading stopped".to_owned()))
+    {
+        Ok(found) => {
+            crate::idrac::merge(&mut stats, found);
+            (stats, None)
+        }
+        Err(error) => (stats, Some(error)),
+    }
+}
+
 /// What the `server_stats` tool answers.
-pub fn run_stats_tool(arguments: &serde_json::Value) -> String {
+pub fn run_stats_tool(arguments: &serde_json::Value, idrac: &crate::idrac::IdracConfig) -> String {
     let part = arguments
         .get("part")
         .and_then(serde_json::Value::as_str)
         .unwrap_or("summary");
-    report(&read_local(), part)
+    let (stats, idrac_error) = read_all(idrac);
+    let text = report(&stats, part);
+    match idrac_error {
+        Some(error) => format!("{text}\niDRAC: couldn't read it ({error})."),
+        None => text,
+    }
 }
 
 #[cfg(test)]
@@ -1363,6 +1391,12 @@ unused devices: <none>\n";
             assert!(stats.memory_total_kb.unwrap_or(0) > 0);
             assert!(stats.cpu_threads > 0);
         }
-        assert!(!run_stats_tool(&serde_json::json!({})).is_empty());
+        assert!(
+            !run_stats_tool(
+                &serde_json::json!({}),
+                &crate::idrac::IdracConfig::default()
+            )
+            .is_empty()
+        );
     }
 }

@@ -2231,6 +2231,7 @@ dependencies = [
  "image",
  "reqwest",
  "rfd",
+ "rustls",
  "serde",
  "serde_json",
  "uuid",

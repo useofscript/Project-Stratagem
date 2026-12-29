@@ -30,6 +30,40 @@ RAID set, or any part the hardware calls unhealthy.
 CPU % for a program is like `top`: 100% is one whole core, so a busy program
 on a 64-thread server can show several hundred percent.
 
+## iDRAC (Dell PowerEdge hardware)
+
+A PowerEdge's iDRAC knows what the operating system can't see well. Set it up
+in **Settings > Server > iDRAC**: type its address, a user name and password,
+press **Save**, then **Check certificate**, compare the fingerprint with the
+one iDRAC's own web page shows (iDRAC Settings > Services > Web Server > SSL
+certificate) and press **Trust this certificate**.
+
+Then the stats also have, from iDRAC's Redfish API (HTTPS):
+
+| Part | Redfish path |
+| --- | --- |
+| Model, power state, overall health | `/redfish/v1/Systems/System.Embedded.1` |
+| Temperatures, fans | `/redfish/v1/Chassis/System.Embedded.1/Thermal` |
+| Watts in use, power supplies | `/redfish/v1/Chassis/System.Embedded.1/Power` |
+| PERC RAID controller and its drives | `/redfish/v1/Systems/System.Embedded.1/Storage` and each controller |
+
+iDRAC's sensors replace the operating system's ones (they're more complete).
+It works from any computer on the same network, so the app can stay on your
+PC and still read the server's hardware.
+
+How the login is kept safe:
+
+- **Pinned certificate.** iDRAC uses its own self-signed certificate, so
+  normal HTTPS checks fail. Instead of switching checks off, the app accepts
+  only the certificate you trusted. Any other one is refused during the
+  handshake, before the user name and password are sent. "Check
+  certificate" sends nothing but the handshake.
+- **Password kept apart.** Not in `settings.json`: on Windows it's encrypted
+  for your Windows account (DPAPI, like the bridge token), on Linux it's in
+  `idrac.secret`, which only your user can read. It's never written to the
+  log, the chat or the repository. **Forget iDRAC** removes it.
+- **Reading only.** An iDRAC user with only the Read-only role is enough.
+
 ## Safety
 
 It only reads. It runs without asking, changes nothing and sends nothing
@@ -46,5 +80,7 @@ against it. After changing the wording on purpose, regenerate it with
 ## Not tested on the real server yet
 
 Everything is tested with sample files and on Linux and Windows CI machines,
-not on the R740 itself. Hardware sensors on a PowerEdge mostly come through
-its iDRAC, which is the next step.
+not on the R740 itself. The iDRAC part is tested with sample Redfish answers
+in iDRAC 9's shape, and the certificate pinning against a real TLS server
+with a self-signed certificate (`real_tls_server_is_pinned`); it hasn't
+talked to a real iDRAC yet. Sensor names may need small fixes once it does.
