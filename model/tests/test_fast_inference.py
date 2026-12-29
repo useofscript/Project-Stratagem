@@ -97,7 +97,9 @@ def _chat(turns):
 
 def test_long_chat_drops_oldest_turns_and_leaves_room_for_the_answer():
     tokenizer = ByteTokenizer()
-    encode = lambda kept, chars, query: serve.encode_chat_prompt(kept, tokenizer, file_chars=chars, query=query)
+    def encode(kept, chars, query):
+        return serve.encode_chat_prompt(kept, tokenizer, file_chars=chars, query=query)
+
     ids = serve.fit_conversation(encode, _chat(20), 512, 100)
     text = tokenizer.decode(ids)
     assert len(ids) <= 512 - 100
@@ -109,7 +111,9 @@ def test_long_chat_drops_oldest_turns_and_leaves_room_for_the_answer():
 def test_short_chat_is_left_alone():
     tokenizer = ByteTokenizer()
     messages = _chat(1)
-    encode = lambda kept, chars, query: serve.encode_chat_prompt(kept, tokenizer, file_chars=chars, query=query)
+    def encode(kept, chars, query):
+        return serve.encode_chat_prompt(kept, tokenizer, file_chars=chars, query=query)
+
     assert serve.fit_conversation(encode, messages, 2048, 256) == serve.encode_chat_prompt(messages, tokenizer)
 
 

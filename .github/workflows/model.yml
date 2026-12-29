@@ -11,6 +11,24 @@ on:
       - ".github/workflows/model.yml"
 
 jobs:
+  python-checks:
+    # Quick style and mistake check of the Python code (ruff). Runs on GitHub's
+    # cloud machines only; nothing is installed on the training PC.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install the checker (version pinned in model/pyproject.toml)
+        run: |
+          ruff_pin=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["optional-dependencies"]["lint"][0])')
+          python -m pip install "$ruff_pin"
+        working-directory: model
+      - name: Check the Python code
+        run: ruff check --output-format=github .
+        working-directory: model
+
   model-tests:
     runs-on: ubuntu-latest
     steps:

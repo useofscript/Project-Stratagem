@@ -23,7 +23,7 @@ def test_chunks_end_at_newlines_and_cover_the_file(tmp_path):
     bounds = token_cache.chunk_bounds(corpus, chunk_bytes=1000)
     data = corpus.read_bytes()
     assert bounds[0][0] == 0 and bounds[-1][1] == len(data)
-    for (start, end), (next_start, _) in zip(bounds, bounds[1:]):
+    for (_start, end), (next_start, _) in zip(bounds, bounds[1:]):
         assert end == next_start and data[end - 1:end] == b"\n"
 
 
