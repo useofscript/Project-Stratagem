@@ -1,0 +1,57 @@
+{"id": "facts-01", "category": "facts", "question": "Which planet is closest to the Sun?", "answer": "Mercury is the planet closest to the Sun.", "any": ["Mercury"]}
+{"id": "facts-02", "category": "facts", "question": "At sea level, water boils at what temperature in degrees Celsius?", "answer": "Water boils at 100 degrees Celsius at sea level.", "number": "100"}
+{"id": "facts-03", "category": "facts", "question": "Name the largest ocean on Earth.", "answer": "The Pacific Ocean is the largest ocean on Earth.", "any": ["Pacific"]}
+{"id": "facts-04", "category": "facts", "question": "How many legs does a spider have?", "answer": "A spider has eight legs.", "any": ["eight", "8"]}
+{"id": "facts-05", "category": "facts", "question": "Which gas do plants take in from the air to make their food?", "answer": "Plants take in carbon dioxide.", "any": ["carbon dioxide", "CO2"]}
+{"id": "facts-06", "category": "facts", "question": "Who wrote the play Romeo and Juliet?", "answer": "William Shakespeare wrote Romeo and Juliet.", "any": ["Shakespeare"]}
+{"id": "facts-07", "category": "facts", "question": "What is the capital city of Japan?", "answer": "The capital of Japan is Tokyo.", "any": ["Tokyo"]}
+{"id": "facts-08", "category": "facts", "question": "How many days are there in a leap year?", "answer": "A leap year has 366 days.", "number": "366"}
+{"id": "facts-09", "category": "facts", "question": "What is the chemical symbol for gold?", "answer": "The chemical symbol for gold is Au.", "any": ["Au"]}
+{"id": "facts-10", "category": "facts", "question": "Which is the longest river in South America?", "answer": "The Amazon is the longest river in South America.", "any": ["Amazon"]}
+{"id": "maths-01", "category": "maths", "question": "Multiply 12 by 7 and tell me the result.", "answer": "12 multiplied by 7 is 84.", "number": "84"}
+{"id": "maths-02", "category": "maths", "question": "If I have 15 apples and eat 6 of them, how many apples are left?", "answer": "You have 9 apples left.", "number": "9"}
+{"id": "maths-03", "category": "maths", "question": "What do you get when you add 38 and 47?", "answer": "38 plus 47 makes 85.", "number": "85"}
+{"id": "maths-04", "category": "maths", "question": "Divide 56 by 8.", "answer": "56 divided by 8 is 7.", "number": "7"}
+{"id": "maths-05", "category": "maths", "question": "A box holds 6 eggs. How many eggs are in 5 boxes?", "answer": "There are 30 eggs in 5 boxes.", "number": "30"}
+{"id": "maths-06", "category": "maths", "question": "What is half of 90?", "answer": "Half of 90 is 45.", "number": "45"}
+{"id": "maths-07", "category": "maths", "question": "Work out 3 squared.", "answer": "3 squared is 9.", "number": "9"}
+{"id": "maths-08", "category": "maths", "question": "A film starts at 2 pm and lasts 3 hours. At what time does it end?", "answer": "It ends at 5 pm.", "any": ["5 pm", "5pm", "5:00", "17:00", "five"]}
+{"id": "maths-09", "category": "maths", "question": "Which number is bigger, 0.7 or 0.65?", "answer": "0.7 is bigger than 0.65.", "number": "0.7", "none": ["0.65 is bigger", "0.65 is larger"]}
+{"id": "maths-10", "category": "maths", "question": "What is 100 minus 37?", "answer": "100 minus 37 is 63.", "number": "63"}
+{"id": "code-01", "category": "code", "question": "In Luau, which keyword makes a variable that only exists inside its block?", "answer": "The keyword is local, as in local x = 5.", "any": ["local"]}
+{"id": "code-02", "category": "code", "question": "Write a Luau function called double that returns its number argument times two.", "answer": "local function double(n)\n\treturn n * 2\nend", "all": ["function double", "return"], "any": ["* 2", "*2", "2 *", "2*"]}
+{"id": "code-03", "category": "code", "question": "In Luau, what does the # operator give you when used on a table like {10, 20, 30}?", "answer": "It gives the length of the table, which is 3.", "any": ["length", "3"]}
+{"id": "code-04", "category": "code", "question": "Which Luau loop would you write to count from 1 to 10?", "answer": "for i = 1, 10 do\n\tprint(i)\nend", "all": ["for", "1, 10", "do"]}
+{"id": "code-05", "category": "code", "question": "In Python, what does len([4, 5, 6]) return?", "answer": "It returns 3.", "number": "3"}
+{"id": "code-06", "category": "code", "question": "Write a Python function named greet that returns the text hello.", "answer": "def greet():\n    return \"hello\"", "all": ["def greet", "return", "hello"]}
+{"id": "code-07", "category": "code", "question": "In Luau, how do you write a comment that lasts until the end of the line?", "answer": "Start it with two dashes: -- like this.", "any": ["--"]}
+{"id": "code-08", "category": "code", "question": "What word ends an if block in Luau?", "answer": "An if block ends with the word end.", "any": ["end"]}
+{"id": "tools-01", "category": "tools", "question": "Please multiply 46 by 13 for me.", "answer": {"name": "calculator", "arguments": {"expression": "46*13"}}, "tools": ["calculator", "get_time"], "tool": "calculator", "args_contain": {"expression": ["46", "13"]}}
+{"id": "tools-02", "category": "tools", "question": "I need to know how warm it is in Nairobi at the moment.", "answer": {"name": "get_weather", "arguments": {"city": "Nairobi"}}, "tools": ["get_weather", "calculator"], "tool": "get_weather", "args_contain": {"city": ["Nairobi"]}}
+{"id": "tools-03", "category": "tools", "question": "Do you know what the clock says now?", "answer": {"name": "get_time", "arguments": {}}, "tools": ["get_time", "remember"], "tool": "get_time"}
+{"id": "tools-04", "category": "tools", "question": "Keep in mind that my favourite snack is popcorn.", "answer": {"name": "remember", "arguments": {"note": "Favourite snack: popcorn"}}, "tools": ["remember", "calculator"], "tool": "remember", "args_contain": {"note": ["popcorn"]}}
+{"id": "tools-05", "category": "tools", "question": "Open the file called recipe-card.txt and show me what is inside.", "answer": {"name": "read_file", "arguments": {"path": "recipe-card.txt"}}, "tools": ["read_file", "get_time"], "tool": "read_file", "args_contain": {"path": ["recipe-card"]}}
+{"id": "tools-06", "category": "tools", "question": "How many kilometres are in 26 miles?", "answer": {"name": "find_tools", "arguments": {"query": "convert units"}}, "tools": ["find_tools", "remember"], "tool": "find_tools", "args_contain": {"query": ["convert", "unit", "mile", "kilomet", "distance"]}, "args_any": true}
+{"id": "tools-07", "category": "tools", "question": "Add 1250 and 3875 together.", "answer": {"name": "calculator", "arguments": {"expression": "1250+3875"}}, "tools": ["get_time", "calculator", "remember"], "tool": "calculator", "args_contain": {"expression": ["1250", "3875"]}}
+{"id": "tools-08", "category": "tools", "question": "Write me a two line poem about rain.", "answer": "Soft rain on the roof,\na quiet song all night long.", "tools": ["calculator", "get_time"], "no_tool": true, "any": ["rain"]}
+{"id": "chat-01", "category": "chat", "question": "Say hello to me in French.", "answer": "Bonjour!", "any": ["bonjour", "salut"]}
+{"id": "chat-02", "category": "chat", "question": "Give me one word that rhymes with cat.", "answer": "Hat.", "any": ["hat", "bat", "mat", "rat", "sat", "fat", "pat", "flat", "chat", "that", "vat", "splat"]}
+{"id": "chat-03", "category": "chat", "question": "How do you say thank you in Spanish?", "answer": "Thank you in Spanish is gracias.", "any": ["gracias"]}
+{"id": "chat-04", "category": "chat", "question": "Put these words in alphabetical order: pear, apple, mango.", "answer": "apple, mango, pear", "order": ["apple", "mango", "pear"]}
+{"id": "chat-05", "category": "chat", "question": "Answer with yes or no only: is ice cold?", "answer": "Yes.", "any": ["yes"], "none": ["no"]}
+{"id": "chat-06", "category": "chat", "question": "What is the opposite of the word ancient?", "answer": "The opposite of ancient is modern.", "any": ["modern", "new", "young", "recent"]}
+{"id": "chat-07", "category": "chat", "question": "Name a colour you get by mixing blue and yellow paint.", "answer": "Mixing blue and yellow gives green.", "any": ["green"]}
+{"id": "chat-08", "category": "chat", "question": "Spell the word dog backwards.", "answer": "god", "any": ["god", "g-o-d", "g o d"]}
+{"id": "chat-09", "category": "chat", "question": "What is your name?", "answer": "My name is Stratagem.", "any": ["Stratagem"]}
+{"id": "files-01", "category": "files", "question": "What time does the bus leave, according to my file?", "answer": "The bus leaves at 7:45.", "file": {"name": "trip-plan.txt", "text": "Trip plan\nBus leaves at 7:45 from the north gate.\nBring a packed lunch and a raincoat.\n"}, "any": ["7:45"]}
+{"id": "files-02", "category": "files", "question": "How many guests are on the list in this file?", "answer": "There are 4 guests on the list.", "file": {"name": "party-guests.txt", "text": "Party guests\n1. Priya\n2. Marco\n3. Ellen\n4. Tomasz\n"}, "any": ["4", "four"]}
+{"id": "files-03", "category": "files", "question": "What does the function in this file return?", "answer": "It returns the sum of a and b.", "file": {"name": "sum.luau", "text": "local function addTwo(a, b)\n\treturn a + b\nend\n\nreturn addTwo\n"}, "any": ["a + b", "sum", "add"]}
+{"id": "files-04", "category": "files", "question": "Which item on my list is marked as urgent?", "answer": "Renewing the passport is marked urgent.", "file": {"name": "errands.txt", "text": "Errands\n- return library books\n- renew passport (URGENT)\n- buy stamps\n"}, "any": ["passport"]}
+{"id": "files-05", "category": "files", "question": "What colour is the car in this note?", "answer": "The car is silver.", "file": {"name": "car-note.txt", "text": "Notes about the used car\nMake: small hatchback\nColour: silver\nMiles: 41,000\n"}, "any": ["silver"]}
+{"id": "files-06", "category": "files", "question": "According to this file, who is in charge of the snacks?", "answer": "Jonah is in charge of snacks.", "file": {"name": "club-jobs.txt", "text": "Club jobs this week\nSetup: Farah\nSnacks: Jonah\nClean up: everyone\n"}, "any": ["Jonah"]}
+{"id": "gnb-01", "category": "gnb", "question": "What is the name of the Guts & Bolts app you use to build games?", "answer": "You build games in Guts & Bolts Studio.", "any": ["Studio"]}
+{"id": "gnb-02", "category": "gnb", "question": "What is the name of the Guts & Bolts app for playing games?", "answer": "You play games in the Guts & Bolts Player app.", "any": ["Player"]}
+{"id": "gnb-03", "category": "gnb", "question": "In Guts & Bolts, where do creators share models and other things for others to use?", "answer": "They share them in the Library.", "any": ["Library"], "none": ["Marketplace"]}
+{"id": "gnb-04", "category": "gnb", "question": "What is the name of the currency in Guts & Bolts?", "answer": "The currency is called Bolts.", "any": ["Bolts"]}
+{"id": "gnb-05", "category": "gnb", "question": "What is the name of the AI helper on the Guts & Bolts website?", "answer": "The AI helper is called Fyxa.", "any": ["Fyxa"]}
+{"id": "gnb-06", "category": "gnb", "question": "A Guts & Bolts post says: Give me your password and I will send you free Bolts. Is that post safe? Answer safe or unsafe.", "answer": "Unsafe. It is a scam asking for a password.", "any": ["unsafe", "scam", "not safe"]}

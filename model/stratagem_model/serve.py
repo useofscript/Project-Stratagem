@@ -8,10 +8,11 @@ from urllib.parse import urlparse
 import torch
 from .config import ModelConfig
 from .model import StratagemLM
-from .inference import forward_with_cache
+from .inference import KVCache, forward_into, slide_keep
 from .tokenizer_loader import load_tokenizer
 from .file_input import FileInputError, decode_data_url, image_format, read_file_bytes
-from .chat_format import (ASSISTANT_OPEN, CALL_TAIL, TEXT_TAIL, ReplyRouter, add_tools, call_body, role_header,
+from .chat_format import (ASSISTANT_OPEN, CALL_TAIL, TEXT_TAIL, ReplyRouter, add_tools, call_body, call_problem,
+                          found_tools, retry_messages, role_header,
                           tool_names)
 
 MODEL_ID = "stratagem-native"
@@ -310,8 +311,9 @@ def generate_completion(model: StratagemLM, tokenizer: Any, messages: list[dict[
         vlm, vision_tokenizer = vision
         return generate_with_images(vlm, vision_tokenizer, messages, max_tokens=max_tokens,
                                     temperature=temperature, on_token=on_token)
-    input_ids = fit_files(lambda chars, query: encode_chat_prompt(messages, tokenizer, file_chars=chars, query=query),
-                          messages, model.config.context_length)[-model.config.context_length:]
+    input_ids = fit_conversation(
+        lambda kept, chars, query: encode_chat_prompt(kept, tokenizer, file_chars=chars, query=query),
+        messages, model.config.context_length, max_tokens)
     return _sample(model, tokenizer, input_ids, max_tokens=max_tokens, temperature=temperature, on_token=on_token)
 
 
@@ -322,72 +324,104 @@ def _check_sampling(max_tokens: Any, temperature: Any) -> None:
         raise ValueError("temperature must be between 0 and 2")
 
 
+# Extra tries when the model writes a tool call that can't be used.
+MAX_CALL_RETRIES = 2
+
+
 @torch.inference_mode()
 def generate_reply(model: StratagemLM, tokenizer: Any, messages: list[dict[str, Any]], tools: list[Any],
-                   *, max_tokens: int = 128, temperature: float = 0.8, on_token=None) -> dict[str, Any]:
+                   *, max_tokens: int = 128, temperature: float = 0.8, on_token=None,
+                   call_retries: int = MAX_CALL_RETRIES) -> dict[str, Any]:
     """One assistant turn when tools are offered: an answer or tool calls.
 
-    Returns ``{"content": str | None, "tool_calls": list | None, "prompt_tokens", "completion_tokens"}``.
-    Answer text is streamed through ``on_token``; a tool call is never
-    streamed. A call to a tool that wasn't offered comes back as text and
-    runs nothing.
+    Returns ``{"content": str | None, "tool_calls": list | None, "prompt_tokens", "completion_tokens",
+    "call_retries"}``. Answer text is streamed through ``on_token``; a tool call is never streamed.
+
+    A broken call (not valid JSON, a tool that wasn't offered, a missing
+    required argument) is never run. The model is told what was wrong and
+    gets up to ``call_retries`` more tries, a little less randomly each
+    time (greedy decoding stays greedy); nothing from a failed try is streamed. If it still can't write a
+    usable call, the user sees a short note instead of the broken JSON.
     """
     _check_sampling(max_tokens, temperature)
     if messages_have_images(messages):
         raise ValueError("tools can't be used together with pictures yet")
-    offered = tool_names(tools)
-    input_ids = fit_files(lambda chars, query: encode_chat_prompt(messages, tokenizer, file_chars=chars, query=query,
-                                                                   tools=tools),
-                          messages, model.config.context_length)[-model.config.context_length:]
-    router = ReplyRouter(on_token)
-    _, prompt_tokens, completion_tokens = _sample(model, tokenizer, input_ids, max_tokens=max_tokens,
-                                                  temperature=temperature, on_token=router.feed)
-    kind, value = router.finish()
-    if kind == "tool_calls":
-        unknown = [call["name"] for call in value if call["name"] not in offered]
-        if not unknown:
-            return {"content": None, "tool_calls": value, "prompt_tokens": prompt_tokens,
-                    "completion_tokens": completion_tokens}
-        text = f"(Stratagem tried to use a tool that isn't available: {', '.join(unknown)})"
+    # Tools find_tools listed earlier in the chat can be called too, though only
+    # find_tools and remember are in the request's list (the desktop app's way).
+    offered_names = tool_names(tools)
+    usable = list(tools) + [tool for tool in found_tools(messages) if tool["name"] not in offered_names]
+    offered = tool_names(usable)
+    history, retries, prompt_total, completion_total = messages, 0, 0, 0
+    while True:
+        input_ids = fit_conversation(
+            lambda kept, chars, query: encode_chat_prompt(kept, tokenizer, file_chars=chars, query=query, tools=tools),
+            history, model.config.context_length, max_tokens)
+        router = ReplyRouter(on_token)
+        _, prompt_tokens, completion_tokens = _sample(model, tokenizer, input_ids, max_tokens=max_tokens,
+                                                      temperature=temperature, on_token=router.feed)
+        prompt_total += prompt_tokens
+        completion_total += completion_tokens
+        problem = call_problem(router.text, usable)
+        if problem is not None and retries < call_retries:
+            retries += 1
+            history = retry_messages(history, problem[0])
+            temperature = max(0.1, round(temperature * 0.7, 3)) if temperature > 0 else temperature
+            continue
+        break
+    result = {"prompt_tokens": prompt_total, "completion_tokens": completion_total, "call_retries": retries}
+    if problem is not None and problem[1]:
+        kind, value = router.finish(emit=False)
+        unknown = [call["name"] for call in value if call["name"] not in offered] if kind == "tool_calls" else []
+        if unknown:
+            text = f"(Stratagem tried to use a tool that isn't available: {', '.join(unknown)})"
+        elif call_retries == 0:
+            text = value  # no second tries asked for: the broken call is shown as written, as before
+        else:
+            text = f"(Stratagem tried to use a tool, but wrote the call wrong: {problem[0]})"
         if on_token is not None:
             on_token(text)
-        value = text
-    return {"content": value, "tool_calls": None, "prompt_tokens": prompt_tokens,
-            "completion_tokens": completion_tokens}
+        return {"content": text, "tool_calls": None, **result}
+    kind, value = router.finish()
+    if kind == "tool_calls":
+        return {"content": None, "tool_calls": value, **result}
+    return {"content": value, "tool_calls": None, **result}
 
 
 def _sample(model: StratagemLM, tokenizer: Any, input_ids: list[int], *, max_tokens: int, temperature: float,
             on_token=None) -> tuple[str, int, int]:
-    prompt_tokens = len(input_ids)
-    tokens = torch.tensor([input_ids], dtype=torch.long, device=next(model.parameters()).device)
+    context = model.config.context_length
+    history = list(input_ids)[-context:]
+    prompt_tokens = len(history)
+    device = next(model.parameters()).device
     generated: list[int] = []
     utf8_decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
     was_training = model.training
     model.eval()
+    cache = KVCache(model)
     try:
-        logits, cache = forward_with_cache(model, tokens)
+        logits, _ = forward_into(model, torch.tensor([history], dtype=torch.long, device=device), cache)
         for step in range(max_tokens):
-            next_logits = logits[:, -1, :]
+            next_logits = logits[:, -1, :].float()
             next_id = (torch.argmax(next_logits, dim=-1, keepdim=True) if temperature == 0
                        else torch.multinomial(torch.softmax(next_logits / float(temperature), dim=-1), 1))
             token_id = int(next_id.item())
             if token_id == tokenizer.eos_id:
                 break
             generated.append(token_id)
+            history.append(token_id)
             if on_token is not None:
                 delta = utf8_decoder.decode(_token_bytes(tokenizer, token_id), final=False)
                 if delta:
                     on_token(delta)
-            tokens = torch.cat((tokens, next_id), dim=1)
             if step + 1 < max_tokens:
-                cache_length = cache[0][0].size(-2) if cache is not None else model.config.context_length
-                if cache is not None and cache_length < model.config.context_length:
-                    logits, cache = forward_with_cache(model, next_id, cache)
+                if cache.free:
+                    logits, _ = forward_into(model, next_id, cache)
                 else:
-                    # Once the absolute-position context is full, preserve the
-                    # model's existing sliding-window behavior via full prefill.
-                    logits, _ = model(tokens[:, -model.config.context_length:])
-                    cache = None
+                    # The window is full: keep the newest three quarters and read them again
+                    # once, then go back to one cheap step per token.
+                    cache.reset()
+                    recent = torch.tensor([history[-slide_keep(context):]], dtype=torch.long, device=device)
+                    logits, _ = forward_into(model, recent, cache)
     finally:
         try:
             if on_token is not None:
@@ -398,20 +432,152 @@ def _sample(model: StratagemLM, tokenizer: Any, input_ids: list[int], *, max_tok
             model.train(was_training)
     return tokenizer.decode(generated), prompt_tokens, len(generated)
 
-def load_model(checkpoint: str | Path, device_name: str = "auto"):
+
+def answer_room(context_length: int, max_tokens: int) -> int:
+    """Tokens kept free for the answer when a long chat is cut down to fit."""
+    return max(1, min(max_tokens, context_length // 4))
+
+
+def _keeps(message: Any) -> bool:
+    return isinstance(message, dict) and message.get("role") == "system"
+
+
+def _newest_user(messages: list[Any]) -> int:
+    for index in range(len(messages) - 1, -1, -1):
+        if isinstance(messages[index], dict) and messages[index].get("role") == "user":
+            return index
+    return len(messages) - 1
+
+
+def trim_history(messages: list[Any], drop: int) -> list[Any]:
+    """``messages`` without its ``drop`` oldest turns.
+
+    System messages, the newest user message and everything after it always
+    stay. After the cut the history starts again at a user message, so a tool
+    result is never left without the call that asked for it.
+    """
+    if drop <= 0 or not isinstance(messages, list):
+        return messages
+    removable = [index for index, message in enumerate(messages[:_newest_user(messages)]) if not _keeps(message)]
+    removed = set(removable[:drop])
+    for index in removable[drop:]:
+        if isinstance(messages[index], dict) and messages[index].get("role") == "user":
+            break
+        removed.add(index)
+    return [message for index, message in enumerate(messages) if index not in removed]
+
+
+def fit_conversation(encode, messages: list[Any], context_length: int, max_tokens: int) -> list[int]:
+    """Prompt tokens for ``messages`` that leave room for the answer.
+
+    ``encode(messages, file_chars, query)`` returns the token list. A chat
+    that is too long first gets shorter file excerpts, then loses its oldest
+    turns (system notes and the newest question stay) until a little room is
+    left for the answer. If even the newest question doesn't leave that room,
+    the prompt may fill the whole window, and only as a last resort is the
+    start of what is left cut off.
+    """
+    budget = max(1, context_length - answer_room(context_length, max_tokens))
+
+    def attempt(drop: int, limit: int) -> list[int]:
+        kept = trim_history(messages, drop)
+        return fit_files(lambda chars, query: encode(kept, chars, query), kept, limit)
+
+    ids = attempt(0, budget)
+    if len(ids) <= budget or not isinstance(messages, list):
+        return ids
+    removable = sum(1 for message in messages[:_newest_user(messages)] if not _keeps(message))
+    for limit in (budget, context_length):
+        low, high, best = 0 if limit != budget else 1, removable, None
+        while low <= high:  # fewest dropped turns that fit
+            middle = (low + high) // 2
+            candidate = attempt(middle, limit)
+            if len(candidate) <= limit:
+                best, high = candidate, middle - 1
+            else:
+                low = middle + 1
+        if best is not None:
+            return best
+    return attempt(removable, context_length)[-context_length:]
+
+PRECISIONS = {"float32": torch.float32, "bfloat16": torch.bfloat16, "float16": torch.float16}
+
+
+def pick_precision(precision: str, device: torch.device, *, bf16_supported: bool | None = None) -> torch.dtype:
+    """The number format to run in. ``auto`` is half precision on a GPU and full precision on the CPU.
+
+    bfloat16 is picked on GPUs that support it (RTX 30xx and newer, including
+    the 5070) because it keeps float32's range; older GPUs get float16.
+    """
+    if precision in PRECISIONS:
+        return PRECISIONS[precision]
+    if precision != "auto":
+        raise ValueError("precision must be auto, float32, bfloat16 or float16")
+    if device.type != "cuda":
+        return torch.float32
+    if bf16_supported is None:
+        bf16_supported = torch.cuda.is_bf16_supported()
+    return torch.bfloat16 if bf16_supported else torch.float16
+
+
+def load_model(checkpoint: str | Path, device_name: str = "auto", precision: str = "float32"):
+    """Load a checkpoint. With ``device_name="auto"`` a GPU is used when one works, otherwise the CPU.
+
+    ``precision`` defaults to float32 so evaluation numbers stay comparable;
+    the chat server asks for ``auto``.
+    """
     directory = Path(checkpoint)
-    device = torch.device("cuda" if device_name == "auto" and torch.cuda.is_available() else "cpu") if device_name == "auto" else torch.device(device_name)
     config = ModelConfig.load(directory / "config.json")
     tokenizer = load_tokenizer(directory / "tokenizer.json")
     if tokenizer.vocab_size != config.vocab_size:
         raise ValueError("checkpoint tokenizer vocabulary does not match model configuration")
-    state = torch.load(directory / "model.pt", map_location=device, weights_only=True)
+    # Read the weights into normal memory first so a GPU never holds two copies.
+    state = torch.load(directory / "model.pt", map_location="cpu", weights_only=True)
     if not isinstance(state, dict) or not isinstance(state.get("model"), dict):
         raise ValueError("checkpoint does not contain a valid model state")
-    model = StratagemLM(config).to(device)
+    model = StratagemLM(config)
     model.load_state_dict(state["model"])
     model.eval()
+    del state
+    if device_name == "auto":
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    else:
+        device = torch.device(device_name)
+    try:
+        model.to(device=device, dtype=pick_precision(precision, device))
+    except (RuntimeError, AssertionError) as exc:
+        if device_name != "auto" or device.type == "cpu":
+            raise
+        # The GPU is busy, full or its driver is missing: answer on the CPU instead.
+        print(f"[StratagemNative] the GPU couldn't load the model ({type(exc).__name__}); using the CPU")
+        model.to("cpu")
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        device = torch.device("cpu")
+        model.to(dtype=pick_precision(precision, device))
     return model, tokenizer, device
+
+
+@torch.inference_mode()
+def warm_up(model: StratagemLM) -> float:
+    """Run a few tokens once at start-up so the first real answer doesn't pay GPU set-up costs.
+
+    Returns the seconds it took.
+    """
+    started = time.perf_counter()
+    device = next(model.parameters()).device
+    cache = KVCache(model)
+    length = min(8, model.config.context_length - 1)
+    logits, _ = forward_into(model, torch.full((1, length), 3, dtype=torch.long, device=device), cache)
+    forward_into(model, logits[:, -1:].float().argmax(-1), cache)
+    if device.type == "cuda":
+        torch.cuda.synchronize(device)
+    return time.perf_counter() - started
+
+
+def describe_device(model: StratagemLM) -> str:
+    parameter = next(model.parameters())
+    return f"{parameter.device} ({str(parameter.dtype).removeprefix('torch.')})"
 
 def make_handler(model: StratagemLM, tokenizer: Any, model_lock: threading.Lock, api_key: str,
                  vision: tuple[Any, Any] | None = None):
@@ -437,7 +603,8 @@ def make_handler(model: StratagemLM, tokenizer: Any, model_lock: threading.Lock,
             path = urlparse(self.path).path
             if path == "/health":
                 self._json(200, {"status":"ok","model":MODEL_ID,"device":str(next(model.parameters()).device),
-                                 "context_length":model.config.context_length})
+                                 "precision":str(next(model.parameters()).dtype).removeprefix("torch."),
+                                 "context_length":model.config.context_length,"pictures":vision is not None})
             elif path == "/api/version":
                 self._json(200, {"version":"0.1.0"})
             elif path in {"/v1/models", "/api/tags"}:
@@ -578,13 +745,41 @@ def make_handler(model: StratagemLM, tokenizer: Any, model_lock: threading.Lock,
                 print("[StratagemNative] streaming inference failed: " + type(exc).__name__)
     return Handler
 
+def load_vision(choice: str | None, checkpoint: str | Path, device: Any,
+                lm_checkpoint: str | None = None) -> tuple[tuple[Any, Any] | None, str]:
+    """(picture model or None, a line saying which one and why).
+
+    ``choice`` is a picture model folder, or ``auto``: the picture reader the
+    training sessions say is best right now, looked up in the folder that
+    holds ``checkpoint`` (see vision_plan.choose_for_app). With ``auto`` a
+    missing or broken picture model only turns pictures off; a folder named
+    by hand that can't be loaded is an error.
+    """
+    if not choice:
+        return None, "Pictures: off"
+    from .describe import load_vlm
+    if choice == "auto":
+        from .vision_plan import choose_for_app
+        folder, why = choose_for_app(Path(checkpoint).resolve().parent)
+        if folder is None:
+            return None, f"Pictures: off ({why})"
+        try:
+            return load_vlm(folder, device), f"Pictures: on, {why} ({folder})"
+        except Exception as exc:  # a picture model must never stop the chat server
+            return None, f"Pictures: off (could not load {folder}: {type(exc).__name__}: {str(exc)[:160]})"
+    return load_vlm(choice, device, lm_checkpoint), f"Pictures: on ({choice})"
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", required=True)
     parser.add_argument("--host", default=os.environ.get("STRATAGEM_HOST","127.0.0.1"))
     parser.add_argument("--port", type=int, default=int(os.environ.get("STRATAGEM_PORT","11436")))
     parser.add_argument("--device", default="auto", help="auto, cpu, or cuda")
-    parser.add_argument("--vision-checkpoint", help="Folder from stratagem-vision-train, to answer about pictures")
+    parser.add_argument("--precision", default=os.environ.get("STRATAGEM_PRECISION", "auto"),
+                        choices=["auto", *PRECISIONS],
+                        help="auto (half precision on a GPU, full on the CPU), float32, bfloat16 or float16")
+    parser.add_argument("--vision-checkpoint", help="Folder from stratagem-vision-train, to answer about pictures, "
+                        "or 'auto' for the best picture reader in the same checkpoints folder")
     parser.add_argument("--vision-lm-checkpoint", help="Text model that vision checkpoint was trained with, if it moved")
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
@@ -592,17 +787,15 @@ def main() -> None:
     api_key = os.environ.get("STRATAGEM_API_KEY","")
     if args.host not in {"127.0.0.1","localhost","::1"} and not api_key:
         parser.error("STRATAGEM_API_KEY is required when binding beyond loopback")
-    model, tokenizer, device = load_model(args.checkpoint,args.device)
-    vision = None
-    if args.vision_checkpoint:
-        from .describe import load_vlm
-        try:
-            vision = load_vlm(args.vision_checkpoint, device, args.vision_lm_checkpoint)
-        except (OSError, ValueError) as exc:
-            parser.error(f"--vision-checkpoint: {exc}")
-        print("Pictures: on (" + str(args.vision_checkpoint) + ")")
+    model, tokenizer, device = load_model(args.checkpoint, args.device, args.precision)
+    print(f"Model ready on {describe_device(model)}; warm-up took {warm_up(model):.2f}s")
+    try:
+        vision, pictures = load_vision(args.vision_checkpoint, args.checkpoint, device, args.vision_lm_checkpoint)
+    except (OSError, ValueError) as exc:
+        parser.error(f"--vision-checkpoint: {exc}")
+    print(pictures)
     server = ThreadingHTTPServer((args.host,args.port),make_handler(model,tokenizer,threading.Lock(),api_key,vision))
-    print(f"Stratagem native inference ready at http://{args.host}:{args.port} on {device}")
+    print(f"Stratagem native inference ready at http://{args.host}:{args.port} on {describe_device(model)}")
     print("API: POST /v1/chat/completions; model id: "+MODEL_ID)
     try:
         server.serve_forever()

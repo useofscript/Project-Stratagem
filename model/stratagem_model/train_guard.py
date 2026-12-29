@@ -5,9 +5,10 @@ On Dec 25 2026 the book-and-code model's training loss climbed from about
 thousands) and it then wrote gibberish. The sessions after that kept
 training the broken weights. This module stops that from going unnoticed:
 
-``after``: once a text session has saved, compare its final loss with the
-usual loss of recent sessions. If it looks normal, keep a copy of the
-checkpoint in ``<checkpoint>-good``.
+``after``: once a text session has saved, compare its final loss with a
+stable baseline from the best 20 historical sessions. If it looks normal,
+keep a copy of the checkpoint in ``<checkpoint>-good``. The baseline does
+not drift upward when a long stretch of broken sessions accumulates.
 
 ``before``: at the start of a text session, if the latest session's loss is
 far above the usual (training has diverged), move the broken run aside to
@@ -30,15 +31,24 @@ from pathlib import Path
 from typing import Any
 
 MIN_HISTORY = 5
-WINDOW = 100
+BASELINE_BEST = 20
 MAX_BROKEN_COPIES = 3
 RATIO = 1.5
 MARGIN = 0.5
 GOOD_FILES = ("model.pt", "config.json", "tokenizer.json", "training_state.pt")
 
 
-def text_losses(history_path: Path) -> list[float]:
-    """Final losses of successful text sessions, oldest first."""
+LEGACY_MODEL = "stratagem-60m"
+
+
+def text_losses(history_path: Path, model: str | None = None) -> list[float]:
+    """Final losses of successful text sessions, oldest first.
+
+    With ``model``, only that run's sessions count: a run with another word
+    splitter measures its error score per word piece instead of per letter, so
+    the two runs' numbers can't be compared. Sessions saved before runs were
+    named belong to ``stratagem-60m``.
+    """
     if not history_path.exists():
         return []
     losses = []
@@ -48,6 +58,8 @@ def text_losses(history_path: Path) -> list[float]:
         except json.JSONDecodeError:
             continue
         if isinstance(row, dict) and row.get("kind") == "text" and row.get("status") == "success":
+            if model is not None and row.get("model", LEGACY_MODEL) != model:
+                continue
             try:
                 losses.append(float(row["end_loss"]))
             except (KeyError, TypeError, ValueError):
@@ -56,12 +68,17 @@ def text_losses(history_path: Path) -> list[float]:
 
 
 def usual_loss(losses: list[float]) -> float | None:
-    """A loss most recent sessions reached: the lower quartile of the last ones,
-    so a few broken sessions don't drag the baseline up with them."""
-    recent = losses[-WINDOW:]
-    if len(recent) < MIN_HISTORY:
+    """Stable baseline from the best observed sessions.
+
+    A rolling window can become entirely contaminated after a long divergence:
+    once enough bad sessions arrive, the broken loss becomes the new "usual"
+    loss and the guard starts saving broken checkpoints as good. Keeping the
+    lower quartile of the best 20 historical sessions prevents that drift.
+    """
+    if len(losses) < MIN_HISTORY:
         return None
-    return statistics.quantiles(recent, n=4)[0] if len(recent) >= 4 else min(recent)
+    best = sorted(losses)[:BASELINE_BEST]
+    return statistics.quantiles(best, n=4)[0] if len(best) >= 4 else min(best)
 
 
 def diverged(latest: float, usual: float | None) -> bool:
@@ -92,7 +109,7 @@ def _config(directory: Path) -> Any:
 
 def before(checkpoint: Path, history: Path, snapshot: Path | None = None) -> dict[str, Any]:
     """Decide how this session starts. Moves a broken run aside if needed."""
-    losses = text_losses(history)
+    losses = text_losses(history, checkpoint.name)
     usual = usual_loss(losses[:-1]) if losses else None
     latest = losses[-1] if losses else None
     if latest is None or not diverged(latest, usual) or not (checkpoint / "model.pt").exists():
@@ -127,7 +144,7 @@ def before(checkpoint: Path, history: Path, snapshot: Path | None = None) -> dic
 
 def after(checkpoint: Path, history: Path, loss: float) -> dict[str, Any]:
     """After a saved session: keep a good copy if the loss looks normal."""
-    usual = usual_loss(text_losses(history))
+    usual = usual_loss(text_losses(history, checkpoint.name))
     if diverged(loss, usual):
         return {"healthy": False, "loss": loss, "usual_loss": usual}
     _copy_dir(checkpoint, checkpoint.with_name(checkpoint.name + "-good"), GOOD_FILES)

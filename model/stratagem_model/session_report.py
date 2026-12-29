@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
@@ -101,7 +102,8 @@ def read_history(path: Path) -> list[dict]:
 def record(path: Path, entry: dict) -> None:
     """Append one session (without its long samples) to the history file."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    short = {key: value for key, value in entry.items() if key not in ("samples", "examples", "chat_samples")}
+    short = {key: value for key, value in entry.items()
+             if key not in ("samples", "examples", "chat_samples", "report_card")}
     with path.open("a", encoding="utf-8", newline="\n") as stream:
         stream.write(json.dumps(short, ensure_ascii=False) + "\n")
 
@@ -166,6 +168,10 @@ def render(entry: dict, history: list[dict], rows: int = HISTORY_ROWS) -> str:
                 said = _clean(str(example.get("said", "")), 120).replace("|", "/").replace("\n", " ")
                 lines.append(f"| {real} | {said or '(nothing)'} |")
             lines.append("")
+    if entry.get("report_card"):
+        lines += [entry["report_card"], ""]
+    elif entry.get("report_card_error"):
+        lines += [f"(No report card this time: {entry['report_card_error']}.)", ""]
     recent = history[-rows:]
     if recent:
         lines += [f"### Last {len(recent)} sessions", "",
@@ -208,14 +214,41 @@ def text_samples(checkpoint: Path, prompts=SAMPLE_PROMPTS, tokens: int = 200,
     return samples
 
 
+def card_checkpoint(entry: dict, history_path: Path, sample_from: Path | None) -> tuple[Path, str] | None:
+    """Which model this session's report card scores: the one the session trained."""
+    if entry.get("status") != "success":
+        return None
+    if entry.get("kind") == "text" and sample_from is not None:
+        return (sample_from, "book") if (sample_from / "model.pt").exists() else None
+    if entry.get("kind") == "chat":
+        chat = history_path.parent.parent / "checkpoints" / "stratagem-chat"
+        return (chat, "chat") if (chat / "model.pt").exists() else None
+    return None
+
+
+def report_card(root: Path, checkpoint: Path, model: str, step=None) -> str:
+    from .report_card import session_card
+
+    workspace = os.environ.get("GITHUB_WORKSPACE")
+    return session_card(root, checkpoint, model, step=step, workspace=Path(workspace) if workspace else None)
+
+
 def build(entry: dict, history_path: Path, *, sample_from: Path | None = None,
-          sampler: Callable[[Path], list[dict]] = text_samples) -> str:
-    """Add the samples, record the session and return its Markdown report."""
+          sampler: Callable[[Path], list[dict]] = text_samples,
+          grader: Callable[..., str] | None = report_card) -> str:
+    """Add the samples and the report card, record the session and return its Markdown report."""
     if sample_from is not None and entry.get("status") == "success":
         try:
             entry["samples"] = sampler(sample_from)
         except Exception as exc:  # a missing sample must never fail a session
             entry["sample_error"] = f"{type(exc).__name__}: {exc}"[:200]
+    target = card_checkpoint(entry, history_path, sample_from) if grader is not None else None
+    if target is not None and os.environ.get("STRATAGEM_REPORT_CARD") != "false":
+        try:
+            step = entry.get("end_step") if entry.get("kind") == "text" else None
+            entry["report_card"] = grader(history_path.parent.parent, *target, step)
+        except Exception as exc:  # nor may a missing report card
+            entry["report_card_error"] = f"{type(exc).__name__}: {exc}"[:200]
     record(history_path, entry)
     return render(entry, read_history(history_path))
 

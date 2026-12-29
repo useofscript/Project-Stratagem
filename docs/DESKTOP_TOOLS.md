@@ -13,6 +13,8 @@ Stratagem is offered only two tools up front, because its context is short
 
 - the built-in `calculator` (`+ - * / %` and brackets) and `get_time` (this
   computer's clock);
+- `server_stats` (this computer's CPU, memory, disks, sensors, services and
+  busiest programs; it only reads, see `docs/SERVER.md`);
 - every tool on an enabled server in **Settings > Tools (MCP)** that isn't set
   to "Never allow".
 
@@ -32,6 +34,27 @@ asks for an MCP tool:
 Built-in tools run without asking: they only do sums, read the clock or save
 a note in the chat. Each MCP call starts the server, runs one tool and stops
 it again; results are cut to 300 characters. **Stop** ends a tool run.
+
+### When Stratagem writes a tool call wrong
+
+A small model sometimes writes a tool call that can't be used: broken JSON, a
+tool it wasn't offered, or a call without a required argument. The chat
+server (`serve.generate_reply`) never runs such a call. It tells Stratagem
+what was wrong in a short system note ("That tool call couldn't be used: ...
+Write the call again as one line of JSON, or answer in words.") and lets it
+try again, up to 2 more times, each time a little less randomly. Nothing from
+a failed try shows in the chat. If the call is still broken, the chat shows a
+short note instead of the broken JSON. A call that is only missing an
+argument goes to the tool after the last try, and the tool's answer says
+what's missing. The report card turns these second tries off, so it keeps
+scoring the model's first answer.
+
+A call to a tool that `find_tools` listed earlier in the chat counts as
+offered, even though only `find_tools` and `remember` are in the list the app
+sends. Without this, every call to a found tool (the calculator, `run_python`,
+`search_memory`, MCP tools) was refused as "no tool called ...". Only lines
+from a `find_tools` result count, and the app still checks each call against
+its own tools and permissions before anything runs.
 
 ## Notes for each chat
 

@@ -494,3 +494,16 @@ can be gamed and does not establish correctness for open-ended answers. Build
 task-specific exact checks or independently reviewed reference answers for
 stronger coding and reasoning evaluation. Never treat a pass rate from a tiny
 smoke set as proof of general assistant capability.
+
+## Report card after every training session
+
+`model/stratagem_model/eval/report_card.jsonl` is a fixed, held-out set of test questions
+(facts, maths, code, tool picks, instructions, file reading, Guts & Bolts).
+Each training session on the PC scores the model it trained on them and adds
+the result to the session's page in the Actions tab, with the change since
+last time. Questions found in training text are left out of the score. See
+[docs/REPORT_CARD.md](../docs/REPORT_CARD.md).
+
+```powershell
+stratagem-report-card --checkpoint .\checkpoints\stratagem-chat --scan .\corpus.txt
+```

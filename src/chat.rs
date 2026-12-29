@@ -143,21 +143,25 @@ impl Conversation {
         }
     }
 
+    /// The name the app gives a chat on its own: the first thing the user asked.
+    pub fn auto_title(&self) -> Option<String> {
+        let first = self.messages.iter().find(|message| message.role == "user")?;
+        let source = if first.text.trim().is_empty() {
+            first.attachments.first().map(|file| file.name.as_str()).unwrap_or("")
+        } else {
+            first.text.as_str()
+        };
+        let title = make_title(source);
+        (!title.is_empty()).then_some(title)
+    }
+
     /// Names the chat after the first thing the user asked.
     pub fn refresh_title(&mut self) {
         if self.title != "New chat" {
             return;
         }
-        if let Some(first) = self.messages.iter().find(|message| message.role == "user") {
-            let source = if first.text.trim().is_empty() {
-                first.attachments.first().map(|file| file.name.as_str()).unwrap_or("")
-            } else {
-                first.text.as_str()
-            };
-            let title = make_title(source);
-            if !title.is_empty() {
-                self.title = title;
-            }
+        if let Some(title) = self.auto_title() {
+            self.title = title;
         }
     }
 }
@@ -175,6 +179,20 @@ pub fn make_title(text: &str) -> String {
         title = title.trim_end().to_owned() + "…";
     }
     title
+}
+
+/// Where the last answer starts: just after the user's last message, so
+/// "Try again" can drop that answer (with any tool steps in it) and ask anew.
+/// None when there is no answer after the user's last message to redo.
+pub fn last_answer_start(messages: &[ChatMessage]) -> Option<usize> {
+    let user = messages.iter().rposition(|message| message.role == "user")?;
+    (user + 1 < messages.len()).then_some(user + 1)
+}
+
+/// The user's last message, for "Edit": its position, so it and everything
+/// after it can be taken back into the message box.
+pub fn last_user_message(messages: &[ChatMessage]) -> Option<usize> {
+    messages.iter().rposition(|message| message.role == "user")
 }
 
 pub fn now_secs() -> u64 {
@@ -597,7 +615,6 @@ pub fn base64_encode(bytes: &[u8]) -> String {
     out
 }
 
-#[cfg(test)]
 pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(text.len() / 4 * 3);
     let mut acc = 0u32;
@@ -753,6 +770,26 @@ mod tests {
 
     fn options() -> GenerationOptions {
         GenerationOptions { max_tokens: 9999, temperature: 0.7, ..Default::default() }
+    }
+
+    #[test]
+    fn try_again_and_edit_find_the_last_turn() {
+        let call = ToolCall { id: "call_1".into(), name: "calculator".into(), arguments: json!({"expression": "6*7"}) };
+        let mut asked = ChatMessage::assistant("");
+        asked.tool_calls.push(call.clone());
+        let messages = vec![
+            ChatMessage::user("first", vec![]),
+            ChatMessage::assistant("one"),
+            ChatMessage::user("what is 6*7?", vec![]),
+            asked,
+            ChatMessage::tool_result(&call, "42"),
+            ChatMessage::assistant("It is 42."),
+        ];
+        assert_eq!(last_answer_start(&messages), Some(3), "the tool steps go with the answer");
+        assert_eq!(last_user_message(&messages), Some(2));
+        assert_eq!(last_answer_start(&messages[..3]), None, "nothing to redo before an answer exists");
+        assert_eq!(last_answer_start(&[]), None);
+        assert_eq!(last_user_message(&[ChatMessage::assistant("hello")]), None);
     }
 
     #[test]
@@ -978,6 +1015,11 @@ mod tests {
         chat.messages.push(ChatMessage::user("Write a Luau script", vec![]));
         chat.refresh_title();
         assert_eq!(chat.title, "Write a Luau script");
+        assert_eq!(chat.auto_title().as_deref(), Some("Write a Luau script"));
+        chat.title = "My script".to_owned();
+        chat.refresh_title();
+        assert_eq!(chat.title, "My script", "a name given by hand stays");
+        assert_eq!(Conversation::new().auto_title(), None);
     }
 
     #[test]

@@ -22,6 +22,7 @@ $cache = Join-Path $trainingRoot "gutenberg-cache"
 $books = Join-Path $trainingRoot "books.txt"
 $code = Join-Path $trainingRoot "code.txt"
 $threeD = Join-Path $trainingRoot "3d.txt"
+$maths = Join-Path $trainingRoot "maths.txt"
 
 # Openly licensed 3D modelling and animation code, downloaded once.
 if (Test-Path -LiteralPath $threeD -PathType Leaf) {
@@ -43,6 +44,13 @@ $parts = @($books)
 foreach ($extra in @($code, $threeD)) {
     if (Test-Path -LiteralPath $extra -PathType Leaf) { for ($i = 0; $i -lt $codeRepeat; $i++) { $parts += $extra } }
 }
+# Worked maths examples (generated, plus GSM8K's training split), included once.
+# scripts/add-maths-data.ps1 builds them; they are added here when they exist.
+if (Test-Path -LiteralPath $maths -PathType Leaf) { $parts += $maths }
+# Guts & Bolts know-how (scripts/add-gnb-knowledge.ps1), if it was added.
+$gnb = Join-Path $trainingRoot "gnb\gnb.txt"
+$gnbRepeat = if ($env:STRATAGEM_GNB_REPEAT) { [int]$env:STRATAGEM_GNB_REPEAT } else { 16 }
+if (Test-Path -LiteralPath $gnb -PathType Leaf) { for ($i = 0; $i -lt $gnbRepeat; $i++) { $parts += $gnb } }
 & $python (Join-Path $tools "code_corpus.py") combine --output $corpus @parts
 if ($LASTEXITCODE -ne 0) { throw "Combining the corpus failed with exit code $LASTEXITCODE." }
 

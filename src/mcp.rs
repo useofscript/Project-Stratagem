@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use std::{
     fs,
     io::{BufRead, BufReader, Write},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::mpsc,
     thread,
@@ -142,6 +142,9 @@ pub fn join_args(args: &[String]) -> String {
 
 /// Checks a new server before it's added to the list.
 pub fn validate_new(servers: &[McpServer], id: &str, command: &str) -> Result<(), String> {
+    if id.trim().is_empty() {
+        return Err("The Name box is empty. Type a short name for the server, for example files.".to_owned());
+    }
     if !valid_server_id(id) {
         return Err("Use a short name with letters, numbers, - or _ (no spaces).".to_owned());
     }
@@ -149,7 +152,7 @@ pub fn validate_new(servers: &[McpServer], id: &str, command: &str) -> Result<()
         return Err(format!("There's already a server called {id}."));
     }
     if command.trim().is_empty() {
-        return Err("Enter the program that starts the server, for example npx or python.".to_owned());
+        return Err("The Program box is empty. Type the program that starts the server, for example npx.".to_owned());
     }
     Ok(())
 }
@@ -225,6 +228,89 @@ pub fn parse_tools_page(result: &Value, tools: &mut Vec<FoundTool>) -> Result<Op
     Ok(result.get("nextCursor").and_then(Value::as_str).map(str::to_owned))
 }
 
+/// Programs that download a server the first time they run it, so the
+/// first start can take a minute or two.
+const DOWNLOADERS: [&str; 6] = ["npx", "uvx", "pipx", "bunx", "pnpm", "yarn"];
+/// Programs that come with Node.js.
+const NODE_PROGRAMS: [&str; 3] = ["npx", "npm", "node"];
+
+/// "npx" from "npx", "npx.cmd" or "C:\\Program Files\\nodejs\\npx.cmd" (on any system).
+fn program_stem(command: &str) -> String {
+    let name = command.trim().rsplit(['/', '\\']).next().unwrap_or("").to_lowercase();
+    match name.rsplit_once('.') {
+        Some((stem, _)) if !stem.is_empty() => stem.to_owned(),
+        _ => name,
+    }
+}
+
+/// How long to wait for a server to answer when checking it. A program that
+/// downloads the server first gets much longer.
+pub fn check_timeout(command: &str) -> Duration {
+    if DOWNLOADERS.contains(&program_stem(command).as_str()) { Duration::from_secs(180) } else { Duration::from_secs(30) }
+}
+
+/// True for programs like npx that download the server the first time.
+pub fn downloads_first(command: &str) -> bool {
+    DOWNLOADERS.contains(&program_stem(command).as_str())
+}
+
+/// Looks for `name` in `dirs`, trying each of `extensions` (Windows runs
+/// `npx` as `npx.cmd`). Returns the first file found.
+pub fn find_program(name: &str, dirs: &[PathBuf], extensions: &[&str]) -> Option<PathBuf> {
+    let path = Path::new(name);
+    if path.components().count() > 1 || path.is_absolute() {
+        return None; // a path the user typed: used as it is
+    }
+    for dir in dirs {
+        if path.extension().is_some() {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+        for extension in extensions {
+            let candidate = dir.join(format!("{name}{extension}"));
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// The program to start. On Windows, `npx` becomes the `npx.cmd` that Node.js
+/// installs, found on PATH or in Node's usual folders (so it also works when
+/// Node.js was installed after this app started).
+pub fn resolve_program(command: &str) -> String {
+    let command = command.trim();
+    if !cfg!(windows) {
+        return command.to_owned();
+    }
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|path| std::env::split_paths(&path).collect()).unwrap_or_default();
+    for key in ["ProgramFiles", "ProgramFiles(x86)"] {
+        if let Some(base) = std::env::var_os(key) {
+            dirs.push(PathBuf::from(base).join("nodejs"));
+        }
+    }
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        dirs.push(PathBuf::from(appdata).join("npm"));
+    }
+    find_program(command, &dirs, &[".exe", ".cmd", ".bat"])
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_else(|| command.to_owned())
+}
+
+/// What to tell the user when a program couldn't be started.
+pub fn start_error(command: &str, error: &std::io::Error) -> String {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        if NODE_PROGRAMS.contains(&program_stem(command).as_str()) {
+            return format!("Couldn't find {command}. It comes with Node.js: install the LTS version from nodejs.org, then close and reopen Stratagem.");
+        }
+        return format!("Couldn't find the program {command}. Check that it's installed and spelled right.");
+    }
+    format!("Couldn't start {command}: {error}")
+}
+
 /// One short conversation with an MCP server over stdio. The server is
 /// stopped when this is dropped.
 struct Session {
@@ -236,14 +322,14 @@ struct Session {
 
 impl Session {
     fn start(command: &str, args: &[String], timeout: Duration) -> Result<Self, String> {
-        let mut process = Command::new(command);
+        let mut process = Command::new(resolve_program(command));
         process.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             process.creation_flags(0x08000000);
         }
-        let mut child = process.spawn().map_err(|error| format!("Couldn't start {command}: {error}"))?;
+        let mut child = process.spawn().map_err(|error| start_error(command, &error))?;
         let stdin = child.stdin.take().ok_or("Couldn't talk to the server.")?;
         let stdout = child.stdout.take().ok_or("Couldn't read from the server.")?;
         let (lines_tx, lines) = mpsc::channel::<String>();
@@ -546,6 +632,50 @@ for line in sys.stdin:
     #[test]
     fn check_reports_a_missing_program() {
         let error = check_server("stratagem-no-such-program", &[], Duration::from_secs(5)).unwrap_err();
-        assert!(error.starts_with("Couldn't start"), "{error}");
+        assert!(error.starts_with("Couldn't find the program stratagem-no-such-program"), "{error}");
+    }
+
+    #[test]
+    fn missing_npx_points_to_nodejs() {
+        let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
+        assert!(start_error("npx", &missing).contains("It comes with Node.js"));
+        assert!(start_error("C:\\tools\\NPX.cmd", &missing).contains("Node.js"));
+        assert!(start_error("python", &missing).contains("Check that it's installed"));
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert!(start_error("npx", &denied).starts_with("Couldn't start npx:"));
+    }
+
+    #[test]
+    fn programs_are_found_with_windows_extensions() {
+        let root = std::env::temp_dir().join(format!("stratagem-mcp-find-{}", uuid::Uuid::new_v4().simple()));
+        let (first, node) = (root.join("first"), root.join("nodejs"));
+        fs::create_dir_all(&first).unwrap();
+        fs::create_dir_all(&node).unwrap();
+        fs::write(node.join("npx.cmd"), "").unwrap();
+        fs::write(node.join("node.exe"), "").unwrap();
+        let dirs = [first.clone(), node.clone()];
+        let exts = [".exe", ".cmd", ".bat"];
+        assert_eq!(find_program("npx", &dirs, &exts), Some(node.join("npx.cmd")));
+        assert_eq!(find_program("node", &dirs, &exts), Some(node.join("node.exe")));
+        assert_eq!(find_program("npx.cmd", &dirs, &exts), Some(node.join("npx.cmd")));
+        assert_eq!(find_program("uvx", &dirs, &exts), None);
+        assert_eq!(find_program("C:\\x\\npx", &dirs, &exts).filter(|_| cfg!(windows)), None);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn downloaders_get_a_long_first_check() {
+        assert_eq!(check_timeout("npx"), Duration::from_secs(180));
+        assert_eq!(check_timeout("C:\\Program Files\\nodejs\\npx.cmd"), Duration::from_secs(180));
+        assert_eq!(check_timeout("python"), Duration::from_secs(30));
+        assert!(downloads_first("uvx") && !downloads_first("node"));
+    }
+
+    #[test]
+    fn empty_boxes_are_named() {
+        assert!(validate_new(&[], "", "npx").unwrap_err().starts_with("The Name box is empty"));
+        assert!(validate_new(&[], "files", " ").unwrap_err().starts_with("The Program box is empty"));
+        assert!(validate_new(&[], "my files", "npx").unwrap_err().starts_with("Use a short name"));
+        assert!(validate_new(&[], "files", "npx").is_ok());
     }
 }

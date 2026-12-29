@@ -25,9 +25,30 @@ CUDA is selected automatically when PyTorch detects it; use --device cpu or
   discovery endpoints so the existing Stratagem bridge can inspect the native
   model and its context length.
 
-Both non-streaming JSON and Server-Sent Events are supported. For stream=true,
-the server currently computes the full completion first and then emits a
-valid SSE response. This is buffered SSE, not token-by-token streaming.
+Both non-streaming JSON and Server-Sent Events are supported. With
+stream=true each piece of the answer is sent as soon as it is written.
+
+## Speed and memory
+
+- Each request sets aside one key/value memory block for the whole window
+  (`inference.KVCache`), so every new token costs one small step and nothing
+  is copied again as the answer grows. For the 71M word-piece model (12
+  layers, 640 wide, 2048 window) that block is about 60 MB in bf16.
+- A chat that is too long for the window first gets shorter file excerpts,
+  then loses its oldest turns (system notes and the newest question stay) so
+  a quarter of the window, or max_tokens if smaller, is free for the answer.
+- If an answer still fills the window, the newest three quarters are read
+  again once and generation carries on cheaply, instead of re-reading the
+  whole window for every token.
+- `--precision auto` (the default) runs in bfloat16 on GPUs that support it
+  (float16 on older ones) and float32 on the CPU. If the GPU can't load the
+  model, the server says so and answers on the CPU. A short warm-up at start
+  means the first answer doesn't pay GPU set-up costs. Other tools that load
+  checkpoints (evaluation, report card) still use float32.
+- `stratagem-speed-test` times a short chat, a long chat and a full window
+  (time to first word, words per second). CI runs it on a small practice
+  model with the real 2048 window and adds the table to the job summary. On
+  the PC: `stratagem-speed-test --checkpoint <folder>`.
 
 ## Use with the existing bridge
 
@@ -49,10 +70,8 @@ is explicitly required and protected.
 
 The model still needs substantial pretraining and supervised fine-tuning.
 Exposing an API does not make an untrained checkpoint capable. The server has
-a request-local key/value (KV) cache for incremental decoding, avoiding
-repeated computation of the prompt and prior generated tokens. When the
-absolute-position context window fills, it falls back to the existing
-sliding-window recomputation behavior. It still has no batching, quantization,
+a request-local key/value (KV) cache for incremental decoding (see Speed and
+memory). It still has no batching, quantization,
 speculative decoding, or tool-call execution; requests are serialized to limit
 concurrent GPU memory pressure.
 
