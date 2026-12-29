@@ -55,12 +55,10 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(8);
 pub fn stats_spec() -> ToolSpec {
     ToolSpec {
         name: STATS_TOOL.to_owned(),
-        description: "Read this server's stats: CPU, memory, disks, temps, fans, power.".to_owned(),
+        description: "Read this server's stats: CPU, memory, disks, temps, fans.".to_owned(),
         arguments: vec!["part".to_owned()],
         source: Source::Server,
-        keywords: "server stats status health check cpu processor load memory ram disk disks storage drive raid \
-                   temperature temp temps heat hot fan fans power watt watts psu uptime network service services \
-                   process processes program programs running task tasks top usage"
+        keywords: "server stats status health check cpu processor load memory ram disk disks storage drive raid temperature temp temps heat hot fan fans power watt watts psu uptime network service services process processes program programs running task tasks top usage"
             .to_owned(),
         permission: Permission::Allow,
     }
