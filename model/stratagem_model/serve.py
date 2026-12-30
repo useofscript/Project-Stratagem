@@ -216,7 +216,10 @@ def generate_with_images(vlm: Any, tokenizer: Any, messages: list[dict[str, Any]
     """Answer a conversation that contains pictures, using a trained vision checkpoint."""
     sampling = sampling or Sampling(temperature=temperature)
     stop_filter = StopFilter(sampling.stop, on_token)
+    from .describe import repeat_window
     from .vision import pixels_from_uint8, trim_repeat
+
+    window = repeat_window(tokenizer)
     from .vision_data import load_image
 
     context = vlm.language_model.config.context_length
@@ -257,11 +260,11 @@ def generate_with_images(vlm: Any, tokenizer: Any, messages: list[dict[str, Any]
             if token_id == tokenizer.eos_id:
                 break
             generated.append(token_id)
-            generated, looped = trim_repeat(generated, REPEAT_WINDOW)
+            generated, looped = trim_repeat(generated, window)
             if looped:
                 break
             # Stream with a short delay so a loop that gets cut is never shown.
-            while streamed < len(generated) - REPEAT_WINDOW:
+            while streamed < len(generated) - window:
                 emit(generated[streamed])
                 streamed += 1
             if stop_filter.stopped:
