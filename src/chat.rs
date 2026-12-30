@@ -80,6 +80,10 @@ pub struct ChatMessage {
     pub call_id: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub tool_name: String,
+    /// On an assistant message: where the app looked things up before it
+    /// answered (files, chats, notes), shown under the answer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub looked_up: Vec<String>,
 }
 
 /// One tool Stratagem asked to use.
@@ -101,6 +105,7 @@ impl ChatMessage {
             tool_calls: Vec::new(),
             call_id: String::new(),
             tool_name: String::new(),
+            looked_up: Vec::new(),
         }
     }
 
@@ -268,6 +273,9 @@ pub struct GenerationOptions {
     /// Auto compact: short lines standing in for older messages that no
     /// longer fit, sent under "Earlier in this chat:".
     pub summary: Vec<String>,
+    /// What the app looked up before answering, sent under
+    /// "Found in your files and chats:" (one line per piece found).
+    pub lookup: Vec<String>,
 }
 
 /// Matches chat_format.SUMMARY_HEADER.
@@ -283,14 +291,18 @@ const CLIP_CHARS: usize = 60;
 /// Matches chat_format.MEMORY_HEADER.
 pub const MEMORY_HEADER: &str = "Notes for this chat:";
 
-/// The system message: the user's instructions, the chat's notes, then
-/// the auto-compact summary of older messages.
-pub fn system_text(prompt: &str, memory: &[String], summary: &[String]) -> String {
+/// The system message: the user's instructions, the chat's notes, what
+/// was looked up for this answer, then the auto-compact summary.
+pub fn system_text(options: &GenerationOptions) -> String {
     let mut parts = Vec::new();
-    if !prompt.trim().is_empty() {
-        parts.push(prompt.trim().to_owned());
+    if !options.system_prompt.trim().is_empty() {
+        parts.push(options.system_prompt.trim().to_owned());
     }
-    for (header, lines) in [(MEMORY_HEADER, memory), (SUMMARY_HEADER, summary)] {
+    for (header, lines) in [
+        (MEMORY_HEADER, &options.memory),
+        (crate::lookup::HEADER, &options.lookup),
+        (SUMMARY_HEADER, &options.summary),
+    ] {
         if !lines.is_empty() {
             let lines: Vec<String> = lines.iter().map(|line| format!("- {line}")).collect();
             parts.push(format!("{header}\n{}", lines.join("\n")));
@@ -344,7 +356,7 @@ pub fn prompt_cost(messages: &[ChatMessage], options: &GenerationOptions) -> usi
         "Tools you can call:".len()
             + options.tools.iter().map(|tool| crate::tools::line_for_json(tool).len() + 1).sum::<usize>()
     };
-    let system = system_text(&options.system_prompt, &options.memory, &options.summary);
+    let system = system_text(options);
     let mut cost = 1 + "\n<assistant>\n".len();
     if !system.is_empty() || tool_list > 0 {
         cost += "\n<system>\n".len() + system.len() + tool_list + 2;
@@ -391,7 +403,7 @@ pub fn compact(messages: &[ChatMessage], options: &GenerationOptions, context: u
 /// Builds an OpenAI-style chat request for the native Stratagem server.
 pub fn request_body(messages: &[ChatMessage], options: &GenerationOptions) -> Value {
     let mut payload = Vec::new();
-    let system = system_text(&options.system_prompt, &options.memory, &options.summary);
+    let system = system_text(options);
     if !system.is_empty() {
         payload.push(json!({"role": "system", "content": system}));
     }
@@ -832,6 +844,22 @@ mod tests {
         assert_eq!(sent[3], json!({"role": "tool", "tool_call_id": "call_1", "content": "42"}));
         assert_eq!(body["tools"][0]["function"]["name"], "find_tools");
         assert!(request_body(&messages, &options()).get("tools").is_none());
+    }
+
+    #[test]
+    fn looked_up_pieces_go_after_the_notes_and_before_the_summary() {
+        let mut opts = options();
+        opts.memory = vec!["User's dog is Rex.".into()];
+        opts.lookup = vec!["your file Game/plan.txt (Dec 28): Level 3 needs lava.".into()];
+        opts.summary = vec!["User said: hi".into()];
+        let body = request_body(&[ChatMessage::user("What does level 3 need?", vec![])], &opts);
+        assert_eq!(
+            body["messages"][0]["content"],
+            "Notes for this chat:\n- User's dog is Rex.\nFound in your files and chats:\n- your file Game/plan.txt (Dec 28): Level 3 needs lava.\nEarlier in this chat:\n- User said: hi"
+        );
+        // What was looked up counts towards what fits.
+        let without = GenerationOptions { lookup: Vec::new(), ..opts.clone() };
+        assert!(prompt_cost(&[], &opts) > prompt_cost(&[], &without));
     }
 
     #[test]

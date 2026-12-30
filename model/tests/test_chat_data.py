@@ -109,9 +109,10 @@ def test_prepare_chat_data_splits_and_trains(tmp_path):
     assert summary["tool_skills_practice"] <= 6  # 15% as many; most need a longer window than 512
     assert summary["server_practice"] <= 2  # 4% as many; most need a longer window than 512
     assert summary["game_planning_practice"] <= 2  # 5% as many; most need a longer window than 512
+    assert summary["lookup_practice"] == 2  # 5% as many
     assert (summary["train_records"] + summary["validation_records"]
             == 40 + summary["tool_practice"] + summary["tool_skills_practice"] + summary["server_practice"]
-            + summary["game_planning_practice"] + 6)
+            + summary["game_planning_practice"] + summary["lookup_practice"] + 6)
     assert summary["format"] == chat_data.DATA_FORMAT
     sources = json.loads((tmp_path / "out" / "SOURCES.json").read_text())
     assert sources["sources"][0]["license"] == "Apache-2.0"

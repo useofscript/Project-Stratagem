@@ -16,7 +16,7 @@ downloaded or made on the training PC.
 | Guts & Bolts code and docs | Book-and-code training and Guts & Bolts practice chats | The owner's own project, used with the owner's permission | Only the owner's own repository; files that look like secrets are left out |
 | OpenAssistant oasst2 conversations | Chat training | Apache-2.0 | The dataset card's licence is read before download and must be Apache-2.0 |
 | GSM8K grade-school maths problems (training split) | Chat training: worked maths answers | MIT | The file's SHA-256 must match the copy checked on 25 Dec 2026 |
-| Stratagem's own generated practice (maths, tool use, tool skills, server tools, game planning) | Book-and-code and chat training | Stratagem's own generated data | Made by code in this repository; nothing is downloaded |
+| Stratagem's own generated practice (maths, tool use, tool skills, server tools, game planning, lookup) | Book-and-code and chat training | Stratagem's own generated data | Made by code in this repository; nothing is downloaded |
 | FineWeb-Edu web pages (10-billion-token sample) | Book-and-code training: educational web pages in modern English | ODC-By 1.0 (Open Data Commons Attribution License), also subject to Common Crawl's terms of use | The dataset card's licence is read before every download and must be `odc-by`; each file's SHA-256 must match the one the site lists; pages holding a report card question are left out. Attribution: FineWeb-Edu by Hugging Face, built from Common Crawl |
 | COCO 2017 photos and captions | Picture training | Captions CC BY 4.0 (COCO Consortium); photos only under CC BY 2.0, Flickr Commons or United States Government Work | Each photo's licence is read from COCO's list; photos under any other licence are skipped |
 
