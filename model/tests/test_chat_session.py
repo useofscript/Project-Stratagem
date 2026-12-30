@@ -116,3 +116,41 @@ def test_chat_waits_for_the_word_piece_model_and_keeps_the_old_chat_model(tmp_pa
     kept = list(checkpoints.glob(chat_session.CHAT_NAME + "-before-*"))
     assert len(kept) == 1 and json.loads((kept[0] / "chat_session.json").read_text())["tokenizer_sha256"] == "letters"
     assert not (checkpoints / chat_session.PREVIOUS_NAME).exists()
+
+
+def test_session_practises_on_likes_and_runs_the_preference_step(tmp_path, monkeypatch):
+    from stratagem_model import preferences
+
+    monkeypatch.setattr(preferences, "MIN_LIKES", 3)
+    _base(tmp_path)
+    trees = tmp_path / "trees.jsonl.gz"
+    _trees(trees)
+    ratings = []
+    for i in range(4):
+        question = [{"role": "user", "content": f"Name colour number {i}"}]
+        ratings.append({"id": f"l{i}", "chat": "c", "liked": True, "messages": question, "answer": "Blue.", "when": 1})
+        ratings.append({"id": f"d{i}", "chat": "c", "liked": False, "messages": question, "answer": "Rock.", "when": 1})
+    path = tmp_path / "ratings.json"
+    path.write_text(json.dumps({"format": 1, "use_for_training": True, "ratings": ratings}), encoding="utf-8")
+
+    result = chat_session.run_session(tmp_path, minutes=5, steps=4, context=128, batch_size=2, grad_accum=1,
+                                      learning_rate=1e-3, warmup=1, eval_every=2, trees=trees,
+                                      log_path=tmp_path / "logs" / "chat.log", min_base_steps=0, ratings=path)
+    assert result["status"] == "success"
+    assert result["likes"]["status"] == "ready" and result["likes"]["pairs"] == 4
+    assert "Practised on 4 liked answers" in result["likes_note"]
+    train = (tmp_path / "chat-likes" / "train-with-likes.jsonl").read_text(encoding="utf-8")
+    assert train.count('"Blue."') == 4 * preferences.LIKE_COPIES and '"Rock."' not in train
+    step = result["preference_step"]
+    assert step is not None and "error" not in step and step["pairs"] == 4
+    assert "preference step" in (tmp_path / "logs" / "chat.log").read_text(encoding="utf-8")
+    meta = json.loads((tmp_path / "checkpoints" / chat_session.CHAT_NAME / "chat_session.json").read_text())
+    assert meta["liked_answers"] == 4
+
+
+def test_session_without_ratings_file_trains_as_before(tmp_path):
+    _base(tmp_path)
+    trees = tmp_path / "trees.jsonl.gz"
+    _trees(trees)
+    result = _session(tmp_path, trees)
+    assert result["likes"]["status"] == "missing" and result["preference_step"] is None
