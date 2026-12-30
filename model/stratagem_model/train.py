@@ -10,6 +10,7 @@ from typing import Any
 
 import torch
 
+from . import chat_priority
 from .config import ModelConfig
 from .model import StratagemLM
 from .optim import PRECISIONS, LRSchedule, resolve_precision, train_step
@@ -383,6 +384,7 @@ def main() -> None:
     parser.add_argument("--scaled-init", action="store_true",
                         help="start residual layers smaller, divided by sqrt(2 x layers) (new models only)")
     parser.add_argument("--resume", action="store_true", help="resume optimizer, RNG, and model state")
+    chat_priority.add_argument(parser)
     parser.add_argument(
         "--init-from",
         help="start a new run from the weights of an earlier checkpoint folder or model.pt (ignored with --resume)",
@@ -523,6 +525,7 @@ def main() -> None:
     deadline = process_started + args.max_minutes * 60 if args.max_minutes else None
     global_step = start_step
     spikes = SpikeGuard(args.skip_spike_factor)
+    chat = chat_priority.ChatYield(enabled=chat_priority.enabled_from(args), deadline=deadline)
     rewarm = args.rewarm_steps if (args.init_from and not args.resume and start_step > 0) else 0
     for local_step in range(1, args.steps + 1):
         global_step = start_step + local_step
@@ -531,7 +534,8 @@ def main() -> None:
             lr *= local_step / rewarm
         loss_value, grad_norm = train_step(
             model, optimizer, batches, lr=lr, grad_accum=args.grad_accum,
-            device=device, precision=precision, skip_above=spikes.limit(), z_loss=args.z_loss,
+            device=device, precision=precision, skip_above=spikes.limit(), before_micro_batch=chat.wait,
+            z_loss=args.z_loss,
         )
         spikes.record(grad_norm)
         out_of_time = deadline is not None and time.monotonic() >= deadline
@@ -561,6 +565,8 @@ def main() -> None:
 
     if spikes.skipped:
         print(f"Skipped {spikes.skipped} updates with unusually large gradients.")
+    if chat.summary():
+        print(chat.summary())
     print(f"Session complete. Global step: {global_step}. Checkpoint: {output.resolve()}")
 
 if __name__ == "__main__":
