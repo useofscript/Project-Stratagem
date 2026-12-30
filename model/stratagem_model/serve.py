@@ -616,6 +616,10 @@ def make_handler(model: StratagemLM, tokenizer: Any, model_lock: threading.Lock,
     vision_kwargs = {"vision": vision} if vision is not None else {}
     class Handler(BaseHTTPRequestHandler):
         server_version = "StratagemNative/0.1"
+        # Send each streamed word the moment it's written. With Nagle's
+        # algorithm on, a small write can sit waiting for the app to confirm
+        # the one before it (up to 200 ms on Windows), so words came in bursts.
+        disable_nagle_algorithm = True
         def end_headers(self) -> None:
             if share is not None:
                 allowed = cors_headers(self.headers.get("Origin"), share.cors_origins)

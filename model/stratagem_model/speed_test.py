@@ -18,8 +18,11 @@ clearly faster than the old way, never on raw speed, because CI machines vary.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
+import threading
 import time
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -36,13 +39,24 @@ class _Pieces:
     """Stands in for a tokenizer: never stops early and turns each piece into one letter."""
 
     eos_id = -1
+    bos_id = 1
+    pad_id = 0
 
     def __init__(self, vocab_size: int) -> None:
         self.vocab_size = vocab_size
         self.token_bytes = [b"a"] * vocab_size
 
+    def encode(self, text: str) -> list[int]:
+        return [3 + byte % (self.vocab_size - 3) for byte in text.encode("utf-8")]
+
     def decode(self, ids) -> str:
         return "a" * len(list(ids))
+
+
+class _ServerPieces(_Pieces):
+    """Like ``_Pieces``, with a real end-of-message id for the server's prompt format."""
+
+    eos_id = 2
 
 
 def _sync(device: torch.device) -> None:
@@ -79,7 +93,51 @@ def time_old_way(model: StratagemLM, prompt_tokens: int, answer_tokens: int) -> 
     return answer_tokens / (time.perf_counter() - started)
 
 
-def run(model: StratagemLM, *, answer_tokens: int = 128, old_way_tokens: int = 16) -> dict[str, Any]:
+def time_through_server(model: StratagemLM, answer_tokens: int, *, nodelay: bool = True,
+                        repeats: int = 3, tokenizer: Any = None) -> dict[str, float]:
+    """Time a streamed answer the way the app gets it: over HTTP from the chat server.
+
+    Measures from sending the request to the first word arriving, and the
+    longest gap between two words (a word stuck waiting shows up there).
+    ``nodelay=False`` is the server as it was before words were sent at once.
+    Reports the median of ``repeats`` answers.
+    """
+    tokenizer = tokenizer or _ServerPieces(model.config.vocab_size)
+    handler = serve.make_handler(model, tokenizer, threading.Lock(), "")
+    handler.disable_nagle_algorithm = nodelay
+    handler.log_message = lambda *args: None
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    body = json.dumps({"model": serve.MODEL_ID, "stream": True, "max_tokens": answer_tokens, "temperature": 0,
+                       "messages": [{"role": "user", "content": "Plan a small obby with three jumps."}]})
+    runs = []
+    try:
+        for _ in range(repeats + 1):  # the first one warms up
+            connection = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=120)
+            started = time.perf_counter()
+            connection.request("POST", "/v1/chat/completions", body, {"Content-Type": "application/json"})
+            response = connection.getresponse()
+            arrivals = []
+            for line in response:
+                if line.startswith(b"data: ") and b'"content"' in line:
+                    arrivals.append(time.perf_counter())
+            connection.close()
+            if not arrivals:
+                raise RuntimeError("the server streamed no words")
+            gaps = [later - earlier for earlier, later in zip(arrivals, arrivals[1:])]
+            runs.append({"first_word_seconds": arrivals[0] - started, "longest_gap_seconds": max(gaps, default=0.0),
+                         "words": len(arrivals)})
+    finally:
+        server.shutdown()
+        server.server_close()
+    runs = runs[1:]
+    middle = len(runs) // 2
+    return {key: sorted(run[key] for run in runs)[middle] for key in ("first_word_seconds", "longest_gap_seconds")}
+
+
+def run(model: StratagemLM, *, answer_tokens: int = 128, old_way_tokens: int = 16,
+        tokenizer: Any = None) -> dict[str, Any]:
     context = model.config.context_length
     serve.warm_up(model)
     room = serve.answer_room(context, 512)
@@ -100,6 +158,11 @@ def run(model: StratagemLM, *, answer_tokens: int = 128, old_way_tokens: int = 1
         "chats": chats,
         "full_window_old_way_tokens_per_second": old,
         "full_window_speedup": new / old,
+        "through_server": {
+            "words sent at once": time_through_server(model, min(answer_tokens, 64), tokenizer=tokenizer),
+            "old way (words could wait)": time_through_server(model, min(answer_tokens, 64), nodelay=False,
+                                                              tokenizer=tokenizer),
+        },
     }
 
 
@@ -118,6 +181,13 @@ def summary_markdown(report: dict[str, Any]) -> str:
                      f"{chat['tokens_per_second']:.1f} |")
     lines += ["", f"Full window the old way: {report['full_window_old_way_tokens_per_second']:.1f} words per "
               f"second, so the new way is **{report['full_window_speedup']:.1f}x** faster.", ""]
+    if report.get("through_server"):
+        lines += ["Through the chat server, as the app receives it (median of 3 answers):", "",
+                  "| Server | Time to first word | Longest wait between words |", "|---|---|---|"]
+        for name, timing in report["through_server"].items():
+            lines.append(f"| {name} | {timing['first_word_seconds'] * 1000:.0f} ms | "
+                         f"{timing['longest_gap_seconds'] * 1000:.0f} ms |")
+        lines.append("")
     return "\n".join(lines)
 
 
@@ -135,13 +205,14 @@ def main() -> None:
     if args.answer_tokens < 1:
         parser.error("--answer-tokens must be at least 1")
     if args.checkpoint:
-        model, _, _ = serve.load_model(args.checkpoint, args.device, args.precision)
+        model, tokenizer, _ = serve.load_model(args.checkpoint, args.device, args.precision)
     else:
         torch.manual_seed(0)
         device = torch.device("cuda" if args.device == "auto" and torch.cuda.is_available()
                               else ("cpu" if args.device == "auto" else args.device))
         model = StratagemLM(PRACTICE).eval().to(device=device, dtype=serve.pick_precision(args.precision, device))
-    report = run(model, answer_tokens=args.answer_tokens)
+        tokenizer = None
+    report = run(model, answer_tokens=args.answer_tokens, tokenizer=tokenizer)
     markdown = summary_markdown(report)
     print(markdown)
     if args.output:
