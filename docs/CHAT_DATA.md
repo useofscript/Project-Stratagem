@@ -52,6 +52,10 @@ Left out on purpose:
 
 - English only, not deleted, passed review, and not marked synthetic
   (written by a model).
+- Not flagged by most of OASST's raters as spam, rude, off-task, in the wrong
+  language, sexual, hateful or holding personal details, and not rated very
+  low quality (below 0.25 of 1). When the best-ranked answer is left out, the
+  next-best one is used instead. Messages without ratings are kept.
 - Answers that name another assistant ("Open Assistant", "ChatGPT", "as an
   AI language model", LAION, OpenAI) are left out, so Stratagem doesn't learn
   the wrong name.

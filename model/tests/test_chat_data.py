@@ -57,6 +57,33 @@ def test_build_records_keeps_human_english_and_drops_other_identities():
         assert chat_data.conversation_cost(record["messages"]) <= 513
 
 
+def labels(**scores):
+    return {"labels": {"name": list(scores), "value": list(scores.values()), "count": [3] * len(scores)}}
+
+
+def test_low_rated_messages_are_left_out():
+    assert chat_data.low_rated(node("assistant", "x", **labels(spam=0.67)))
+    assert chat_data.low_rated(node("assistant", "x", **labels(quality=0.1, spam=0.0)))
+    assert chat_data.low_rated(node("assistant", "x", labels={"fails_task": 0.5}))
+    assert not chat_data.low_rated(node("assistant", "x", **labels(spam=0.33, quality=0.75, humor=0.9)))
+    assert not chat_data.low_rated(node("assistant", "x")), "messages without labels are kept"
+
+    good = "Paris is the capital of France. It has been the capital for a very long time."
+    spammy = "Buy cheap watches at my shop today, the best deals anywhere on the internet for you."
+    trees = [
+        tree("q1", node("prompter", "What is the capital of France?", rank=None, replies=[
+            node("assistant", spammy, rank=0, **labels(spam=1.0)),
+            node("assistant", good, rank=1, **labels(quality=0.8)),
+        ])),
+        tree("q2", node("prompter", "Tell me my neighbour's phone number.", rank=None, **labels(pii=0.75),
+                        replies=[node("assistant", good)])),
+    ]
+    records, counts = chat_data.build_records(trees, context=512)
+    answers = [m["content"] for r in records for m in r["messages"] if m["role"] == "assistant"]
+    assert answers == [good], "the spam answer is dropped and the next-best answer takes its place"
+    assert counts["low_rated_messages"] == 2
+
+
 def test_fit_conversation_respects_small_context():
     turns = [{"role": "user", "content": "Tell me about rivers."},
              {"role": "assistant", "content": "Rivers carry water to the sea. " * 30}]

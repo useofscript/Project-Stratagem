@@ -9,7 +9,9 @@ What this module does:
 
 1. Downloads OASST2's "ready" message trees from Hugging Face, after checking
    that the dataset card still says Apache-2.0.
-2. Walks each English tree along the best-ranked replies and turns it into
+2. Leaves out messages most raters flagged (spam, rude, off-task, wrong
+   language, personal details) or rated very low quality (``low_rated``).
+   Walks each English tree along the best-ranked remaining replies and turns it into
    chat conversations in Stratagem's format
    (``{"messages": [...], "metadata": {...}}``).
 3. Fits every conversation into the model's context (512 bytes for the
@@ -54,7 +56,8 @@ DEFAULT_CONTEXT = 512
 # 4: practice for run_python, search_memory and second tries added (tool_skills.py).
 # 5: run_shell practice added (tool_skills.py).
 # 6: server_stats and server_job practice added (server_practice.py).
-DATA_FORMAT = 6
+# 7: messages that OASST's volunteers rated low quality, spam, rude or off-task left out.
+DATA_FORMAT = 7
 TOOL_PRACTICE_SHARE = 0.25  # generated tool conversations, per human-written one
 TOOL_SKILLS_SHARE = 0.15  # generated run_python / search_memory / second-try chats, per human-written one
 SERVER_PRACTICE_SHARE = 0.04  # generated server_stats / server_job chats, per human-written one
@@ -115,6 +118,38 @@ def trim_answer(text: str, budget: int, minimum: int = MIN_ANSWER_BYTES) -> str 
     return None
 
 
+# OASST volunteers labelled messages with scores from 0 to 1 (the share of
+# raters who ticked a flag, or an average rating). A message is left out when
+# most raters flagged it, or rated its quality very low. Messages without
+# labels are kept, as before.
+BAD_FLAGS = ("spam", "fails_task", "lang_mismatch", "pii", "not_appropriate", "hate_speech",
+             "sexual_content", "toxicity")
+FLAG_LIMIT = 0.5
+LOWEST_QUALITY = 0.25
+
+
+def label_scores(node: dict[str, Any]) -> dict[str, float]:
+    """A message's labels as {name: score}. OASST stores them as parallel lists."""
+    labels = node.get("labels")
+    if not isinstance(labels, dict):
+        return {}
+    names, values = labels.get("name"), labels.get("value")
+    if isinstance(names, list) and isinstance(values, list):
+        pairs = zip(names, values)
+    else:
+        pairs = labels.items()
+    return {str(name): float(value) for name, value in pairs
+            if isinstance(value, (int, float)) and not isinstance(value, bool)}
+
+
+def low_rated(node: dict[str, Any]) -> bool:
+    """True when OASST's raters flagged the message, or rated its quality very low."""
+    scores = label_scores(node)
+    if any(scores.get(flag, 0.0) >= FLAG_LIMIT for flag in BAD_FLAGS):
+        return True
+    return scores.get("quality", 1.0) < LOWEST_QUALITY
+
+
 def _usable(node: dict[str, Any]) -> bool:
     text = node.get("text")
     return (
@@ -123,7 +158,18 @@ def _usable(node: dict[str, Any]) -> bool:
         and not node.get("deleted")
         and not node.get("synthetic")
         and node.get("review_result", True) is not False
+        and not low_rated(node)
     )
+
+
+def count_low_rated(node: dict[str, Any]) -> int:
+    """How many messages in a tree (this one and every reply) are low rated."""
+    total, waiting = 0, [node]
+    while waiting:
+        current = waiting.pop()
+        total += low_rated(current)
+        waiting.extend(reply for reply in current.get("replies") or [] if isinstance(reply, dict))
+    return total
 
 
 def _ranked(replies: Iterable[dict[str, Any]], role: str) -> list[dict[str, Any]]:
@@ -194,12 +240,13 @@ def build_records(trees: Iterable[dict[str, Any]], context: int = DEFAULT_CONTEX
     rng = random.Random(seed)
     records: list[dict[str, Any]] = []
     counts = {"trees": 0, "english_trees": 0, "conversations": 0, "kept": 0,
-              "kept_whole": 0, "kept_cut": 0, "too_long": 0}
+              "kept_whole": 0, "kept_cut": 0, "too_long": 0, "low_rated_messages": 0}
     for tree in trees:
         counts["trees"] += 1
         if (tree.get("prompt") or {}).get("lang") != "en":
             continue
         counts["english_trees"] += 1
+        counts["low_rated_messages"] += count_low_rated(tree.get("prompt") or {})
         tree_id = str(tree.get("message_tree_id") or "unknown")
         for turns in tree_conversations(tree):
             counts["conversations"] += 1
