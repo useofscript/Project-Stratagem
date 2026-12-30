@@ -10,7 +10,7 @@ from stratagem_model import data_sources
 
 PACKAGE = Path(data_sources.__file__).resolve().parent
 DOCS = PACKAGE.parents[1] / "docs" / "DATA_SOURCES.md"
-URL = re.compile(r"https?://[^\s\"')]+")
+URL = re.compile(r"https?://[^\s\"')`]+")
 LICENCE_NAME = re.compile(r"^(?:[A-Z0-9]+_)*(?:SOURCE|LICEN[CS]E)$")
 
 
