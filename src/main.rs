@@ -31,6 +31,7 @@ mod sandbox;
 mod server;
 mod server_jobs;
 mod server_ui;
+mod share_ui;
 mod tools;
 mod training;
 
@@ -119,6 +120,9 @@ struct Settings {
     /// The load balancer's switch and the user's limits (off by default).
     #[serde(default)]
     balancer: balancer::BalancerSettings,
+    /// Letting other apps (roleplay front ends, sites) use the model (off by default).
+    #[serde(default)]
+    share: share_ui::ShareSettings,
 }
 
 impl Default for Settings {
@@ -154,6 +158,7 @@ impl Default for Settings {
             idrac_fingerprint: String::new(),
             native_model_autostart: true,
             balancer: balancer::BalancerSettings::default(),
+            share: share_ui::ShareSettings::default(),
         }
     }
 }
@@ -171,6 +176,7 @@ enum SettingsTab {
     Training,
     Tools,
     Server,
+    Share,
     Connectors,
     Intelligence,
     Advanced,
@@ -178,11 +184,12 @@ enum SettingsTab {
 }
 
 impl SettingsTab {
-    const ALL: [SettingsTab; 8] = [
+    const ALL: [SettingsTab; 9] = [
         SettingsTab::Model,
         SettingsTab::Training,
         SettingsTab::Tools,
         SettingsTab::Server,
+        SettingsTab::Share,
         SettingsTab::Connectors,
         SettingsTab::Intelligence,
         SettingsTab::Advanced,
@@ -195,6 +202,7 @@ impl SettingsTab {
             SettingsTab::Training => "Training",
             SettingsTab::Tools => "Tools (MCP)",
             SettingsTab::Server => "Server",
+            SettingsTab::Share => "Share with apps",
             SettingsTab::Connectors => "Connectors",
             SettingsTab::Intelligence => "Prompt helper",
             SettingsTab::Advanced => "Paths & tokens",
@@ -208,6 +216,7 @@ impl SettingsTab {
             SettingsTab::Training => "How Stratagem's training is going on this PC",
             SettingsTab::Tools => "Tool servers Stratagem may use, and what each one is allowed to do",
             SettingsTab::Server => "This computer's stats, which Stratagem can read and report",
+            SettingsTab::Share => "Let roleplay apps and sites use Stratagem as their model",
             SettingsTab::Connectors => "Ollama, the bridge, the Cloudflare tunnel and Clank World",
             SettingsTab::Intelligence => "The optional Ollama prompt optimizer in the bridge",
             SettingsTab::Advanced => "Program paths, gateway addresses and the bridge token",
@@ -225,6 +234,7 @@ struct StratagemApp {
     token: String,
     worker_api_key: String,
     show_token: bool,
+    share_show_key: bool,
     page: Page,
     settings_tab: SettingsTab,
     chat: chat_ui::ChatState,
@@ -803,6 +813,7 @@ impl StratagemApp {
             settings,
             token,
             worker_api_key: String::new(),
+            share_show_key: false,
             show_token: false,
             page: Page::Chat,
             settings_tab: SettingsTab::Model,
@@ -1059,7 +1070,7 @@ impl StratagemApp {
             self.log(format!("Port {} is occupied by a service that did not identify itself as the native Stratagem API. Startup cancelled.", self.settings.native_model_port));
             return false;
         }
-        let args = vec![
+        let mut args = vec![
             "-m".to_owned(), "stratagem_model.serve".to_owned(),
             "--checkpoint".to_owned(), checkpoint.to_string_lossy().into_owned(),
             "--host".to_owned(), "127.0.0.1".to_owned(),
@@ -1068,7 +1079,18 @@ impl StratagemApp {
             // made, found next to the checkpoint (off if there is none yet).
             "--vision-checkpoint".to_owned(), "auto".to_owned(),
         ];
-        self.launch("native-model", &python, &args, Some(&model_dir), None);
+        // Settings > Share with apps: a second, key-protected address for other apps.
+        let share = share_ui::launch_args(&self.settings.share, self.settings.native_model_port);
+        if self.settings.share.enabled && share.is_none()
+            && let Some(problem) = share_ui::problem(&self.settings.share, self.settings.native_model_port) {
+                self.log(format!("Sharing with other apps is on but can't start: {problem}"));
+            }
+        if let Some((extra, _)) = &share {
+            args.extend(extra.iter().cloned());
+            self.log(format!("Sharing with other apps at {} (key required).", share_ui::base_url(&self.settings.share)));
+        }
+        let share_key = share.as_ref().map(|(_, key)| ("STRATAGEM_SHARE_KEY", key.as_str()));
+        self.launch("native-model", &python, &args, Some(&model_dir), share_key);
         if self.process_running("native-model") {
             self.model_watch.started_with(&checkpoint);
             true
@@ -2243,6 +2265,7 @@ impl StratagemApp {
                 }
                 SettingsTab::Tools => self.tools_settings_page(ui),
                 SettingsTab::Server => self.server_settings_page(ui),
+                SettingsTab::Share => self.share_settings_page(ui),
                 SettingsTab::Connectors => self.dashboard(ui),
                 SettingsTab::Intelligence => self.intelligence_page(ui),
                 SettingsTab::Advanced => self.settings_page(ui),
