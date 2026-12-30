@@ -147,6 +147,17 @@ def run(model: StratagemLM, *, answer_tokens: int = 128, old_way_tokens: int = 1
         "long chat, cut to fit": time_answer(model, context - room, answer_tokens),
         "full window, answer keeps going": time_answer(model, context - 8, answer_tokens),
     }
+    int8 = None
+    if next(model.parameters()).device.type == "cpu" and next(model.parameters()).dtype == torch.float32:
+        from .quantize import int8_copy
+
+        try:
+            small = int8_copy(model)
+        except Exception as exc:  # 8-bit isn't in every PyTorch build
+            print(f"8-bit copy not timed: {type(exc).__name__}")
+        else:
+            serve.warm_up(small)
+            int8 = time_answer(small, min(100, context // 4), answer_tokens)
     old = time_old_way(model, context - 8, old_way_tokens)
     new = chats["full window, answer keeps going"]["tokens_per_second"]
     parameter = next(model.parameters())
@@ -159,6 +170,7 @@ def run(model: StratagemLM, *, answer_tokens: int = 128, old_way_tokens: int = 1
         "chats": chats,
         "full_window_old_way_tokens_per_second": old,
         "full_window_speedup": new / old,
+        "int8_short_chat": int8,
         "through_server": time_through_server(model, min(answer_tokens, 64), tokenizer=tokenizer),
     }
 
@@ -178,6 +190,12 @@ def summary_markdown(report: dict[str, Any]) -> str:
                      f"{chat['tokens_per_second']:.1f} |")
     lines += ["", f"Full window the old way: {report['full_window_old_way_tokens_per_second']:.1f} words per "
               f"second, so the new way is **{report['full_window_speedup']:.1f}x** faster.", ""]
+    if report.get("int8_short_chat"):
+        small, normal = report["int8_short_chat"], report["chats"]["short chat"]
+        lines += [f"8-bit copy on the CPU, short chat, this model: {small['tokens_per_second']:.1f} words per second "
+                  f"(normal copy {normal['tokens_per_second']:.1f}, so "
+                  f"**{small['tokens_per_second'] / normal['tokens_per_second']:.1f}x**). The server only uses "
+                  "it when it's faster.", ""]
     if report.get("through_server"):
         timing = report["through_server"]
         lines += [f"Through the chat server, as the app receives it (median of 3 answers): first word after "
