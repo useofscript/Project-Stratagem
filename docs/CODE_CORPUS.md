@@ -85,6 +85,31 @@ Left out on purpose: Blender itself and most Blender add-ons (GPL), the glTF
 tutorials (CC BY 4.0, which asks for credit the model can't give), and mesh
 model files, whose licenses vary model by model.
 
-Code and 3D files are a few percent of the corpus, so the corpus includes each
+## Whole games
+
+`code_corpus.py fetch --set games` builds `games.txt` from openly licensed code
+of whole small games and game frameworks, so the model sees how a game fits
+together: rounds, scoring, enemies, levels, menus. The **Stratagem add code
+data** workflow downloads it once (if it isn't there yet) and every corpus
+build mixes it in. Each license was read from the repository's LICENSE file
+when added, and is checked again at download time.
+
+| Repository | License when added | Files used | What it teaches |
+| --- | --- | --- | --- |
+| PacktPublishing/Coding-Roblox-Games-Made-Easy | MIT | .lua, .luau, .md | a book's Roblox games, step by step (obby, battle royale and more) |
+| Sleitnick/AeroGameFramework | MIT | .lua, .luau, .md | a Roblox game framework: services, controllers, modules |
+| nidorx/ecs-lua | MIT | .lua, .luau, .md | entity component system for Lua and Roblox games |
+| noooway/love2d_arkanoid_tutorial | MIT | .lua, .luau, .md | a breakout game built up in small steps, with the reasoning written down |
+| whyboris/Gravity-Wars | MIT | .lua, .luau, .md | a small artillery game in LOVE |
+| a327ex/SNKRX | MIT (code) | .lua, .luau, .md | a whole arcade game in LOVE: enemies, waves, shop, menus |
+
+About 3 MB of code. LOVE games use a different engine from Guts & Bolts, but
+the way a game is split up (states, update loops, collisions, scoring) is the
+same. Left out on purpose: libraries whose licence is only in the README (not
+found by GitHub's licence check), a newer edition of the Packt book (90 MB,
+mostly pictures, the same code), new repositories that look machine-written,
+and anything that cheats in other people's games.
+
+Code, 3D and game files are a few percent of the corpus, so the corpus includes each
 of them 4 times (`STRATAGEM_CODE_REPEAT`). Training picks random windows, so
 this makes the model see them 4 times as often without downloading more.

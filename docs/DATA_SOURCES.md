@@ -12,7 +12,7 @@ downloaded or made on the training PC.
 | Source | Used for | Licence | How the licence is checked |
 | --- | --- | --- | --- |
 | Project Gutenberg books | Book-and-code training: public-domain books, fiction and non-fiction | Public domain in the USA | Each book's title and language are checked; Project Gutenberg's header, footer and licence text are removed; each book's address, size and SHA-256 go into `corpus.txt.sources.json` |
-| Openly licensed code on GitHub (Luau, Roblox, 3D modelling and animation) | Book-and-code training | MIT, MIT-0, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unlicense, 0BSD or CC0-1.0 | Each repository's licence is read from GitHub before download, and any other licence is skipped. Vendored folders and files that look like secrets are left out |
+| Openly licensed code on GitHub (Luau, Roblox, 3D modelling and animation, small games) | Book-and-code training | MIT, MIT-0, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unlicense, 0BSD or CC0-1.0 | Each repository's licence is read from GitHub before download, and any other licence is skipped. Vendored folders and files that look like secrets are left out |
 | Guts & Bolts code and docs | Book-and-code training and Guts & Bolts practice chats | The owner's own project, used with the owner's permission | Only the owner's own repository; files that look like secrets are left out |
 | OpenAssistant oasst2 conversations | Chat training | Apache-2.0 | The dataset card's licence is read before download and must be Apache-2.0 |
 | GSM8K grade-school maths problems (training split) | Chat training: worked maths answers | MIT | The file's SHA-256 must match the copy checked on 25 Dec 2026 |

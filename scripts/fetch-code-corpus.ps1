@@ -31,6 +31,16 @@ if (Test-Path -LiteralPath $code -PathType Leaf) {
     if ($LASTEXITCODE -ne 0) { throw "Building the code corpus failed with exit code $LASTEXITCODE." }
 }
 
+# Whole small games and game frameworks (openly licensed), downloaded once.
+$games = Join-Path $trainingRoot "games.txt"
+if (Test-Path -LiteralPath $games -PathType Leaf) {
+    Write-Host "Game code already at '$games'."
+} else {
+    Write-Host "Downloading openly licensed game code to '$games'"
+    & $python $tool fetch --set games --output $games
+    if ($LASTEXITCODE -ne 0) { throw "Downloading the game code failed with exit code $LASTEXITCODE." }
+}
+
 . (Join-Path $PSScriptRoot "combine-corpus.ps1")
 $null = Build-StratagemCorpus -Python $python -TrainingRoot $trainingRoot -Corpus $corpus
 

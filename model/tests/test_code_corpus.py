@@ -1,6 +1,7 @@
 import io
 import json
 import zipfile
+from pathlib import Path
 
 import pytest
 
@@ -119,3 +120,20 @@ def test_3d_set_is_unique_licensed_and_separate_from_the_code_set():
     assert not set(names) & {repo.full_name.lower() for repo in REPOS}
     assert REPO_SETS["3d"] is REPOS_3D
     assert all(".md" in repo.extensions for repo in REPOS_3D)
+
+
+def test_games_set_is_unique_licensed_and_separate():
+    from stratagem_model.code_corpus import REPO_SETS, REPOS_3D, REPOS_GAMES
+    names = [repo.full_name.lower() for repo in REPOS_GAMES]
+    assert len(names) == len(set(names)) >= 5
+    assert not any(repo.owners_own for repo in REPOS_GAMES)
+    others = {repo.full_name.lower() for repo in REPOS + REPOS_3D}
+    assert not set(names) & others
+    assert REPO_SETS["games"] is REPOS_GAMES
+    assert all(".lua" in repo.extensions and repo.note for repo in REPOS_GAMES)
+
+
+def test_the_corpus_mixes_in_the_game_code():
+    scripts = Path(__file__).resolve().parents[2] / "scripts"
+    assert '"games.txt"' in (scripts / "combine-corpus.ps1").read_text(encoding="utf-8")
+    assert "fetch --set games" in (scripts / "fetch-code-corpus.ps1").read_text(encoding="utf-8")
