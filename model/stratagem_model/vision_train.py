@@ -26,6 +26,7 @@ from typing import Any
 
 import torch
 
+from . import chat_priority
 from .config import ModelConfig
 from .model import StratagemLM
 from .optim import PRECISIONS, LRSchedule, autocast_context, resolve_precision
@@ -252,10 +253,13 @@ def run(args) -> dict:
                             vlm.language_model.config.context_length, seed=args.seed + step)
     vlm.train()
     started = time.monotonic()
+    chat = chat_priority.ChatYield(enabled=chat_priority.enabled_from(args),
+                                   deadline=started + args.max_minutes * 60 if args.max_minutes else None)
     session_steps = 0
     last_loss = math.nan
     report: dict = {}
     while session_steps < args.steps:
+        chat.wait()
         if args.max_minutes and (time.monotonic() - started) / 60 >= args.max_minutes:
             print("Session time limit reached.")
             break
@@ -280,6 +284,8 @@ def run(args) -> dict:
             print(f"step {step} loss {last_loss:.3f} lr {lr:.2e}")
         if args.checkpoint_every and step % args.checkpoint_every == 0:
             save_checkpoint(out, vlm, optimizer, step, meta)
+    if chat.summary():
+        print(chat.summary())
     save_checkpoint(out, vlm, optimizer, step, meta)
     held_loss, score, shown, per_byte = evaluate(vlm, tokenizer, held, device, precision, samples=args.eval_samples)
     print(f"Saved step {step} to {out}. Held-out caption loss {held_loss:.3f} "
@@ -322,6 +328,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--log-every", type=int, default=50)
     parser.add_argument("--checkpoint-every", type=int, default=500)
     parser.add_argument("--eval-samples", type=int, default=4)
+    chat_priority.add_argument(parser)
     return parser
 
 
