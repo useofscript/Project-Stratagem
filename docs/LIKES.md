@@ -49,6 +49,7 @@ Notes you type after a dislike aren't trained on yet. They're kept so a later
 step can use them.
 
 The file format is:
+
 ```json
 {"format": 1, "use_for_training": true,
  "ratings": [{"id": "…", "chat": "…", "liked": false, "note": "too short",
