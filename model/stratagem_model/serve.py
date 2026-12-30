@@ -15,6 +15,7 @@ import torch
 from .config import ModelConfig
 from .model import StratagemLM
 from .inference import KVCache, forward_into, slide_keep
+from .sampling import SERVER_DEFAULTS, Sampling, StopFilter, from_request, pick_next
 from .tokenizer_loader import load_tokenizer
 from .file_input import FileInputError, decode_data_url, image_format, read_file_bytes
 from .chat_format import (ASSISTANT_OPEN, CALL_TAIL, TEXT_TAIL, ReplyRouter, add_tools, call_body, call_problem,
@@ -209,8 +210,11 @@ def _token_bytes(tokenizer: Any, token_id: int) -> bytes:
 
 @torch.inference_mode()
 def generate_with_images(vlm: Any, tokenizer: Any, messages: list[dict[str, Any]], *, max_tokens: int = 128,
-                         temperature: float = 0.8, on_token=None) -> tuple[str, int, int]:
+                         temperature: float = 0.8, on_token=None,
+                         sampling: Sampling | None = None) -> tuple[str, int, int]:
     """Answer a conversation that contains pictures, using a trained vision checkpoint."""
+    sampling = sampling or Sampling(temperature=temperature)
+    stop_filter = StopFilter(sampling.stop, on_token)
     from .vision import pixels_from_uint8, trim_repeat
     from .vision_data import load_image
 
@@ -236,10 +240,10 @@ def generate_with_images(vlm: Any, tokenizer: Any, messages: list[dict[str, Any]
     streamed = 0
 
     def emit(token_id: int) -> None:
-        if on_token is not None:
+        if on_token is not None or sampling.stop:
             delta = utf8_decoder.decode(_token_bytes(tokenizer, token_id), final=False)
             if delta:
-                on_token(delta)
+                stop_filter.feed(delta)
 
     vlm.eval()
     try:
@@ -247,9 +251,7 @@ def generate_with_images(vlm: Any, tokenizer: Any, messages: list[dict[str, Any]
             if tokens.size(1) >= context:
                 break
             logits, _ = vlm(tokens, image_mask, pixels)
-            next_logits = logits[:, -1, :].float()
-            next_id = (torch.argmax(next_logits, dim=-1, keepdim=True) if temperature == 0
-                       else torch.multinomial(torch.softmax(next_logits / float(temperature), dim=-1), 1))
+            next_id = pick_next(logits[:, -1, :], ids + generated, generated, sampling).to(tokens.device)
             token_id = int(next_id.item())
             if token_id == tokenizer.eos_id:
                 break
@@ -261,16 +263,20 @@ def generate_with_images(vlm: Any, tokenizer: Any, messages: list[dict[str, Any]
             while streamed < len(generated) - REPEAT_WINDOW:
                 emit(generated[streamed])
                 streamed += 1
+            if stop_filter.stopped:
+                break
             tokens = torch.cat((tokens, next_id), dim=1)
             image_mask = torch.cat((image_mask, torch.zeros_like(next_id, dtype=torch.bool)), dim=1)
     finally:
         for token_id in generated[streamed:]:
             emit(token_id)
-        if on_token is not None:
+        if on_token is not None or sampling.stop:
             tail = utf8_decoder.decode(b"", final=True)
             if tail:
-                on_token(tail)
-    return tokenizer.decode(generated), prompt_tokens, len(generated)
+                stop_filter.feed(tail)
+            stop_filter.finish()
+    text = stop_filter.text if sampling.stop else tokenizer.decode(generated)
+    return text, prompt_tokens, len(generated)
 
 def encode_chat_prompt(messages: list[dict[str, Any]], tokenizer: Any, *, file_chars: int | None = None,
                        query: str = "", tools: list[Any] | None = None) -> list[int]:
@@ -308,24 +314,36 @@ def encode_chat_prompt(messages: list[dict[str, Any]], tokenizer: Any, *, file_c
 @torch.inference_mode()
 def generate_completion(model: StratagemLM, tokenizer: Any, messages: list[dict[str, Any]],
                         *, max_tokens: int = 128, temperature: float = 0.8, on_token=None,
-                        vision: tuple[Any, Any] | None = None) -> tuple[str, int, int]:
-    """``vision`` is an optional (StratagemVLM, tokenizer) pair used for messages with pictures."""
-    _check_sampling(max_tokens, temperature)
+                        vision: tuple[Any, Any] | None = None,
+                        sampling: Sampling | None = None) -> tuple[str, int, int]:
+    """``vision`` is an optional (StratagemVLM, tokenizer) pair used for messages with pictures.
+
+    ``sampling`` sets top-p, penalties and stop words (see sampling.py); without
+    it only ``temperature`` is used, exactly as before.
+    """
+    sampling = sampling or Sampling(temperature=temperature)
+    _check_sampling(max_tokens, sampling.temperature)
     if messages_have_images(messages):
         if vision is None:
             raise ValueError(NO_VISION)
         vlm, vision_tokenizer = vision
         return generate_with_images(vlm, vision_tokenizer, messages, max_tokens=max_tokens,
-                                    temperature=temperature, on_token=on_token)
+                                    on_token=on_token, sampling=sampling)
     input_ids = fit_conversation(
         lambda kept, chars, query: encode_chat_prompt(kept, tokenizer, file_chars=chars, query=query),
         messages, model.config.context_length, max_tokens)
-    return _sample(model, tokenizer, input_ids, max_tokens=max_tokens, temperature=temperature, on_token=on_token)
+    return _sample(model, tokenizer, input_ids, max_tokens=max_tokens, temperature=sampling.temperature,
+                   on_token=on_token, sampling=sampling)
+
+
+# Longest answer a request may ask for (word pieces). Long answers slide the
+# model's window along, so this can be as large as the window itself.
+MAX_ANSWER_TOKENS = 2048
 
 
 def _check_sampling(max_tokens: Any, temperature: Any) -> None:
-    if not isinstance(max_tokens, int) or isinstance(max_tokens, bool) or not 1 <= max_tokens <= 512:
-        raise ValueError("max_tokens must be an integer from 1 to 512")
+    if not isinstance(max_tokens, int) or isinstance(max_tokens, bool) or not 1 <= max_tokens <= MAX_ANSWER_TOKENS:
+        raise ValueError(f"max_tokens must be an integer from 1 to {MAX_ANSWER_TOKENS}")
     if isinstance(temperature, bool) or not isinstance(temperature, (int, float)) or not 0 <= temperature <= 2:
         raise ValueError("temperature must be between 0 and 2")
 
@@ -337,7 +355,7 @@ MAX_CALL_RETRIES = 2
 @torch.inference_mode()
 def generate_reply(model: StratagemLM, tokenizer: Any, messages: list[dict[str, Any]], tools: list[Any],
                    *, max_tokens: int = 128, temperature: float = 0.8, on_token=None,
-                   call_retries: int = MAX_CALL_RETRIES) -> dict[str, Any]:
+                   call_retries: int = MAX_CALL_RETRIES, sampling: Sampling | None = None) -> dict[str, Any]:
     """One assistant turn when tools are offered: an answer or tool calls.
 
     Returns ``{"content": str | None, "tool_calls": list | None, "prompt_tokens", "completion_tokens",
@@ -349,7 +367,8 @@ def generate_reply(model: StratagemLM, tokenizer: Any, messages: list[dict[str, 
     time (greedy decoding stays greedy); nothing from a failed try is streamed. If it still can't write a
     usable call, the user sees a short note instead of the broken JSON.
     """
-    _check_sampling(max_tokens, temperature)
+    sampling = sampling or Sampling(temperature=temperature)
+    _check_sampling(max_tokens, sampling.temperature)
     if messages_have_images(messages):
         raise ValueError("tools can't be used together with pictures yet")
     # Tools find_tools listed earlier in the chat can be called too, though only
@@ -364,14 +383,16 @@ def generate_reply(model: StratagemLM, tokenizer: Any, messages: list[dict[str, 
             history, model.config.context_length, max_tokens)
         router = ReplyRouter(on_token)
         _, prompt_tokens, completion_tokens = _sample(model, tokenizer, input_ids, max_tokens=max_tokens,
-                                                      temperature=temperature, on_token=router.feed)
+                                                      temperature=sampling.temperature, on_token=router.feed,
+                                                      sampling=sampling)
         prompt_total += prompt_tokens
         completion_total += completion_tokens
         problem = call_problem(router.text, usable)
         if problem is not None and retries < call_retries:
             retries += 1
             history = retry_messages(history, problem[0])
-            temperature = max(0.1, round(temperature * 0.7, 3)) if temperature > 0 else temperature
+            if sampling.temperature > 0:
+                sampling = sampling.with_temperature(max(0.1, round(sampling.temperature * 0.7, 3)))
             continue
         break
     result = {"prompt_tokens": prompt_total, "completion_tokens": completion_total, "call_retries": retries}
@@ -393,8 +414,10 @@ def generate_reply(model: StratagemLM, tokenizer: Any, messages: list[dict[str, 
     return {"content": value, "tool_calls": None, **result}
 
 
-def _sample(model: StratagemLM, tokenizer: Any, input_ids: list[int], *, max_tokens: int, temperature: float,
-            on_token=None) -> tuple[str, int, int]:
+def _sample(model: StratagemLM, tokenizer: Any, input_ids: list[int], *, max_tokens: int,
+            temperature: float = 0.8, on_token=None, sampling: Sampling | None = None) -> tuple[str, int, int]:
+    sampling = sampling or Sampling(temperature=temperature)
+    stop_filter = StopFilter(sampling.stop, on_token)
     context = model.config.context_length
     history = list(input_ids)[-context:]
     prompt_tokens = len(history)
@@ -407,18 +430,16 @@ def _sample(model: StratagemLM, tokenizer: Any, input_ids: list[int], *, max_tok
     try:
         logits, _ = forward_into(model, torch.tensor([history], dtype=torch.long, device=device), cache)
         for step in range(max_tokens):
-            next_logits = logits[:, -1, :].float()
-            next_id = (torch.argmax(next_logits, dim=-1, keepdim=True) if temperature == 0
-                       else torch.multinomial(torch.softmax(next_logits / float(temperature), dim=-1), 1))
+            next_id = pick_next(logits[:, -1, :], history, generated, sampling).to(device)
             token_id = int(next_id.item())
             if token_id == tokenizer.eos_id:
                 break
             generated.append(token_id)
             history.append(token_id)
-            if on_token is not None:
+            if on_token is not None or sampling.stop:
                 delta = utf8_decoder.decode(_token_bytes(tokenizer, token_id), final=False)
-                if delta:
-                    on_token(delta)
+                if delta and stop_filter.feed(delta):
+                    break
             if step + 1 < max_tokens:
                 if cache.free:
                     logits, _ = forward_into(model, next_id, cache)
@@ -430,13 +451,15 @@ def _sample(model: StratagemLM, tokenizer: Any, input_ids: list[int], *, max_tok
                     logits, _ = forward_into(model, recent, cache)
     finally:
         try:
-            if on_token is not None:
+            if on_token is not None or sampling.stop:
                 tail = utf8_decoder.decode(b"", final=True)
                 if tail:
-                    on_token(tail)
+                    stop_filter.feed(tail)
+                stop_filter.finish()
         finally:
             model.train(was_training)
-    return tokenizer.decode(generated), prompt_tokens, len(generated)
+    text = stop_filter.text if stop_filter.stopped else tokenizer.decode(generated)
+    return text, prompt_tokens, len(generated)
 
 
 def answer_room(context_length: int, max_tokens: int) -> int:
@@ -660,10 +683,15 @@ def make_handler(model: StratagemLM, tokenizer: Any, model_lock: threading.Lock,
                     raise ValueError("tools must be an array")
                 if tools:
                     tool_names(tools)  # rejects malformed tool lists before any output
+                # Checked before any output, so a bad setting is a clear 400, not a broken stream.
+                sampling = from_request(payload)
+                if payload.get("max_tokens") is None:
+                    payload["max_tokens"] = 128
+                _check_sampling(payload["max_tokens"], sampling.temperature)
                 completion_id = "chatcmpl-" + uuid.uuid4().hex
                 created = int(time.time())
                 if tools:
-                    self._reply_with_tools(payload, tools, stream, completion_id, created)
+                    self._reply_with_tools(payload, tools, stream, completion_id, created, sampling)
                 elif stream:
                     self.send_response(200)
                     self.send_header("Content-Type","text/event-stream; charset=utf-8")
@@ -681,7 +709,7 @@ def make_handler(model: StratagemLM, tokenizer: Any, model_lock: threading.Lock,
                     try:
                         with model_lock:
                             generate_completion(model, tokenizer, payload.get("messages"),
-                                max_tokens=payload.get("max_tokens",128), temperature=payload.get("temperature",0.8),
+                                max_tokens=payload.get("max_tokens",128), sampling=sampling,
                                 on_token=lambda text: send_chunk({"content":text}), **vision_kwargs)
                         finish = {"id":completion_id,"object":"chat.completion.chunk","created":created,"model":MODEL_ID,
                                   "choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
@@ -694,7 +722,7 @@ def make_handler(model: StratagemLM, tokenizer: Any, model_lock: threading.Lock,
                     with model_lock:
                         content, prompt_tokens, completion_tokens = generate_completion(
                             model, tokenizer, payload.get("messages"),
-                            max_tokens=payload.get("max_tokens",128), temperature=payload.get("temperature",0.8),
+                            max_tokens=payload.get("max_tokens",128), sampling=sampling,
                             **vision_kwargs)
                     self._json(200, {
                         "id":completion_id,"object":"chat.completion","created":created,"model":MODEL_ID,
@@ -707,12 +735,12 @@ def make_handler(model: StratagemLM, tokenizer: Any, model_lock: threading.Lock,
                 print("[StratagemNative] inference failed: "+type(exc).__name__)
                 self._json(500, {"error":{"message":"Native inference failed","type":"server_error"}})
         def _reply_with_tools(self, payload: dict[str, Any], tools: list[Any], stream: bool,
-                              completion_id: str, created: int) -> None:
+                              completion_id: str, created: int, sampling: Sampling = SERVER_DEFAULTS) -> None:
             def openai_calls(calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 return [{"index": i, "id": "call_" + uuid.uuid4().hex[:12], "type": "function",
                          "function": {"name": c["name"], "arguments": json.dumps(c["arguments"], ensure_ascii=False)}}
                         for i, c in enumerate(calls)]
-            options = {"max_tokens": payload.get("max_tokens", 128), "temperature": payload.get("temperature", 0.8)}
+            options = {"max_tokens": payload.get("max_tokens", 128), "sampling": sampling}
             if not stream:
                 with model_lock:
                     reply = generate_reply(model, tokenizer, payload.get("messages"), tools, **options)
