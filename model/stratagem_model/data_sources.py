@@ -42,7 +42,7 @@ SOURCES: tuple[DataSource, ...] = (
     ),
     DataSource(
         key="open-code",
-        name="Openly licensed code on GitHub (Luau, Roblox, 3D modelling and animation)",
+        name="Openly licensed code on GitHub (Luau, Roblox, 3D modelling and animation, small games)",
         used_for="book-and-code training",
         licence="MIT, MIT-0, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unlicense, 0BSD or CC0-1.0",
         checked_by="each repository's licence read from GitHub before download; any other licence is skipped; "

@@ -2,7 +2,9 @@
 
 A second set, "3d", holds openly licensed 3D modelling and animation code:
 Blender Python add-ons and scripts, mesh-processing libraries, and Roblox
-motion, tween and CFrame libraries, with their documentation.
+motion, tween and CFrame libraries, with their documentation. A third set,
+"games", holds openly licensed code of whole small games and game frameworks
+(Roblox-style and LOVE games), so the model sees how games are put together.
 
 Each source is a public GitHub repository. Before any of its code is used,
 the downloader asks GitHub which license the repository declares and keeps
@@ -99,7 +101,23 @@ REPOS_3D: tuple[Repo, ...] = (
     Repo("isoopod", "Quaternion-RBLX", MOTION, note="Roblox rotations with quaternions and CFrames"),
     Repo("MrChickenRocket", "sdf-procedural-toolkit", MOTION, note="Roblox procedural mesh toolkit"),
 )
-REPO_SETS: dict[str, tuple[Repo, ...]] = {"code": REPOS, "3d": REPOS_3D}
+GAME_FILES = (".lua", ".luau", ".md")
+
+# Whole small games and game frameworks, for learning how a game fits together
+# (rounds, scoring, enemies, levels, menus). Licenses were read from each
+# repository's LICENSE file when added (30 Dec 2026), and are checked again at
+# download time like every other repository.
+REPOS_GAMES: tuple[Repo, ...] = (
+    Repo("PacktPublishing", "Coding-Roblox-Games-Made-Easy", GAME_FILES,
+         note="a book's Roblox games step by step: obby, battle royale, and more (MIT)"),
+    Repo("Sleitnick", "AeroGameFramework", GAME_FILES, note="a Roblox game framework: services, controllers, modules (MIT)"),
+    Repo("nidorx", "ecs-lua", GAME_FILES, note="entity component system for Lua and Roblox games (MIT)"),
+    Repo("noooway", "love2d_arkanoid_tutorial", GAME_FILES,
+         note="a breakout game built up in small steps, with the reasoning written down (MIT)"),
+    Repo("whyboris", "Gravity-Wars", GAME_FILES, note="a small artillery game in LOVE (MIT)"),
+    Repo("a327ex", "SNKRX", GAME_FILES, note="a whole arcade game in LOVE: enemies, waves, shop, menus (MIT code)"),
+)
+REPO_SETS: dict[str, tuple[Repo, ...]] = {"code": REPOS, "3d": REPOS_3D, "games": REPOS_GAMES}
 
 _EXCLUDED_PARTS = {
     "node_modules", "vendor", "vendored", "third_party", "third-party", "thirdparty",

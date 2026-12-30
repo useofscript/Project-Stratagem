@@ -3,7 +3,7 @@
 #     Build-StratagemCorpus -Python $python -TrainingRoot $trainingRoot -Corpus $corpus
 # Each part is used only if its file exists:
 # - books.txt (public-domain books), once
-# - code.txt and 3d.txt (openly licensed code), STRATAGEM_CODE_REPEAT times (4)
+# - code.txt, 3d.txt and games.txt (openly licensed code), STRATAGEM_CODE_REPEAT times (4)
 # - maths.txt (worked maths), once
 # - gnb\gnb.txt (Guts & Bolts know-how), STRATAGEM_GNB_REPEAT times (16)
 # - web.txt (FineWeb-Edu web pages, scripts/add-web-text.ps1), once
@@ -24,7 +24,7 @@ function Build-StratagemCorpus {
         throw "No book corpus at '$books'. Run 'Stratagem add more books' first."
     }
     $parts = @($books)
-    foreach ($extra in @((Join-Path $TrainingRoot "code.txt"), (Join-Path $TrainingRoot "3d.txt"))) {
+    foreach ($extra in @((Join-Path $TrainingRoot "code.txt"), (Join-Path $TrainingRoot "3d.txt"), (Join-Path $TrainingRoot "games.txt"))) {
         if (Test-Path -LiteralPath $extra -PathType Leaf) { for ($i = 0; $i -lt $codeRepeat; $i++) { $parts += $extra } }
     }
     $maths = Join-Path $TrainingRoot "maths.txt"
