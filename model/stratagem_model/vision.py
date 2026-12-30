@@ -232,8 +232,13 @@ class StratagemVLM(nn.Module):
 
     @torch.no_grad()
     def describe(self, input_ids: torch.Tensor, image_mask: torch.Tensor, pixels: torch.Tensor,
-                 *, max_new_tokens: int = 96, temperature: float = 0.0, eos_id: int | None = None) -> list[int]:
-        """Continue a single prompt that contains one or more images. Returns new token ids."""
+                 *, max_new_tokens: int = 96, temperature: float = 0.0, eos_id: int | None = None,
+                 stop_ids: set[int] | frozenset[int] | None = None, repeat_window: int = 40) -> list[int]:
+        """Continue a single prompt that contains one or more images. Returns new token ids.
+
+        Stops at ``eos_id``, after a token in ``stop_ids`` once something was
+        written, or when the text starts repeating (``repeat_window`` tokens).
+        """
         if input_ids.size(0) != 1:
             raise ValueError("describe works on one prompt at a time")
         was_training = self.training
@@ -255,8 +260,10 @@ class StratagemVLM(nn.Module):
                 if eos_id is not None and token == eos_id:
                     break
                 generated.append(token)
-                generated, looped = trim_repeat(generated)
+                generated, looped = trim_repeat(generated, repeat_window)
                 if looped:
+                    break
+                if stop_ids and token in stop_ids and len(generated) > 1:
                     break
                 ids = torch.cat((ids, next_id), dim=1)
                 mask = torch.cat((mask, torch.zeros_like(next_id, dtype=torch.bool)), dim=1)
