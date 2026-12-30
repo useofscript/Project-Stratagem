@@ -260,3 +260,12 @@ def test_checkpoints_write_a_progress_file(tmp_path):
     model = StratagemLM(config)
     save_checkpoint(tmp_path, model, make_optimizer(model, 1e-3, None), config, ByteTokenizer(), 42, "abc")
     assert json.loads((tmp_path / "progress.json").read_text())["step"] == 42
+
+
+def test_report_card_names_keep_sizes_apart():
+    from stratagem_model.session_report import book_card_name
+
+    assert book_card_name("stratagem-bpe") == "book"
+    assert book_card_name(None) == "book"
+    assert book_card_name("stratagem-bpe-155m") == "book-155m"
+    assert book_card_name("stratagem-bpe-155m-trial") == "book-155m-trial"
