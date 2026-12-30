@@ -24,8 +24,8 @@ def test_speed_test_times_answers_through_the_chat_server():
         timing = speed_test.time_through_server(model, 8, nodelay=nodelay, repeats=1)
         assert 0 <= timing["first_word_seconds"] < 30 and timing["longest_gap_seconds"] >= 0
     report = speed_test.run(model, answer_tokens=8, old_way_tokens=2)
-    assert "words sent at once" in report["through_server"]
-    assert "Longest wait between words" in speed_test.summary_markdown(report)
+    assert report["through_server"]["first_word_seconds"] >= 0
+    assert "longest wait between two words" in speed_test.summary_markdown(report)
 
 
 def test_chat_server_sends_each_word_at_once():

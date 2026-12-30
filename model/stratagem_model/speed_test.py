@@ -99,7 +99,8 @@ def time_through_server(model: StratagemLM, answer_tokens: int, *, nodelay: bool
 
     Measures from sending the request to the first word arriving, and the
     longest gap between two words (a word stuck waiting shows up there).
-    ``nodelay=False`` is the server as it was before words were sent at once.
+    ``nodelay=False`` is the server as it was before words were sent at once
+    (on Linux and Windows cloud machines the two timed the same).
     Reports the median of ``repeats`` answers.
     """
     tokenizer = tokenizer or _ServerPieces(model.config.vocab_size)
@@ -158,11 +159,7 @@ def run(model: StratagemLM, *, answer_tokens: int = 128, old_way_tokens: int = 1
         "chats": chats,
         "full_window_old_way_tokens_per_second": old,
         "full_window_speedup": new / old,
-        "through_server": {
-            "words sent at once": time_through_server(model, min(answer_tokens, 64), tokenizer=tokenizer),
-            "old way (words could wait)": time_through_server(model, min(answer_tokens, 64), nodelay=False,
-                                                              tokenizer=tokenizer),
-        },
+        "through_server": time_through_server(model, min(answer_tokens, 64), tokenizer=tokenizer),
     }
 
 
@@ -182,12 +179,10 @@ def summary_markdown(report: dict[str, Any]) -> str:
     lines += ["", f"Full window the old way: {report['full_window_old_way_tokens_per_second']:.1f} words per "
               f"second, so the new way is **{report['full_window_speedup']:.1f}x** faster.", ""]
     if report.get("through_server"):
-        lines += ["Through the chat server, as the app receives it (median of 3 answers):", "",
-                  "| Server | Time to first word | Longest wait between words |", "|---|---|---|"]
-        for name, timing in report["through_server"].items():
-            lines.append(f"| {name} | {timing['first_word_seconds'] * 1000:.0f} ms | "
-                         f"{timing['longest_gap_seconds'] * 1000:.0f} ms |")
-        lines.append("")
+        timing = report["through_server"]
+        lines += [f"Through the chat server, as the app receives it (median of 3 answers): first word after "
+                  f"**{timing['first_word_seconds'] * 1000:.0f} ms**, longest wait between two words "
+                  f"{timing['longest_gap_seconds'] * 1000:.0f} ms.", ""]
     return "\n".join(lines)
 
 
