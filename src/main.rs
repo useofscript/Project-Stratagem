@@ -26,6 +26,7 @@ mod idrac;
 mod mcp;
 mod mcp_ui;
 mod model_watch;
+mod ratings;
 mod recall;
 mod sandbox;
 mod server;
@@ -1994,6 +1995,22 @@ foreach ($ownerPid in $owners) {
                 ui.checkbox(&mut self.settings.server_stats, "Let Stratagem read this computer's stats");
                 ui.label(RichText::new("CPU, memory, disks, sensors and services, as on the Server page. It only reads; nothing leaves your PC.").size(11.0).color(MUTED));
                 ui.label(RichText::new("Stratagem can look up and use the calculator, the clock, its notes for each chat, and your MCP tools in Settings > Tools (MCP). Tools set to \"Ask me each time\" ask in the chat first; \"Never allow\" tools are hidden from it.").size(11.0).color(MUTED));
+                ui.add_space(6.0);
+                let mut learn = self.chat.ratings.use_for_training;
+                if ui.checkbox(&mut learn, "Learn from my likes and dislikes").changed() {
+                    self.chat.ratings.use_for_training = learn;
+                    self.save_ratings();
+                }
+                ui.label(RichText::new("Press Like or Dislike under an answer. Chat training on this PC practises on the answers you liked and learns to avoid the ones you disliked. Your ratings stay on this PC.").size(11.0).color(MUTED));
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(ratings::summary(&self.chat.ratings)).size(11.0).color(MUTED))
+                        .on_hover_text(format!("Saved in {}", self.chat.ratings.path().display()));
+                    if !self.chat.ratings.ratings.is_empty() && ui.small_button("Forget all ratings").clicked() {
+                        self.chat.ratings.clear();
+                        self.chat.rating_note = None;
+                        self.save_ratings();
+                    }
+                });
                 ui.add_space(6.0);
                 ui.label("Instructions sent at the start of every chat (optional)");
                 ui.add(egui::TextEdit::multiline(&mut self.settings.chat_system_prompt).desired_rows(3).desired_width(f32::INFINITY).hint_text("For example: You are Stratagem, a helpful assistant for Roblox game makers."));
