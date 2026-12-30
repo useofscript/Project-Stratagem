@@ -7,6 +7,10 @@ Called by ``scripts/chat-session.ps1``. Each session:
 2. fine-tunes a fresh copy of the newest book-and-code model
    (``checkpoints/stratagem-60m``) on the chat data for a bounded time, with
    the held-out chat check after every few hundred steps;
+   When the desktop app's "Learn from my likes and dislikes" is on and there
+   are enough likes (``preferences``), the liked answers are added to the
+   chat data, and pairs of liked and disliked answers get a short preference
+   step afterwards (``dpo_train``);
 3. keeps the result as ``checkpoints/stratagem-chat`` if it answers the
    held-out questions better than the chat model already there (or if there
    is none yet), keeping one earlier copy in ``stratagem-chat-previous``;
@@ -28,7 +32,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import chat_data, gnb_knowledge, math_data
+from . import chat_data, gnb_knowledge, math_data, preferences
 
 BASE_NAME = "stratagem-bpe"          # the model that reads word pieces (since Dec 2026)
 LEGACY_BASE_NAME = "stratagem-60m"   # the older letter-by-letter model, used until the new one exists
@@ -120,13 +124,38 @@ def base_steps(history: Path, name: str) -> int:
     return steps
 
 
+def _run_steps(folder: Path, history: Path | None, name: str) -> int:
+    """Steps of the run in ``folder``: from its progress.json (written at each
+    save since Dec 30 2026), else from the session history."""
+    progress = folder / "progress.json"
+    if progress.is_file():
+        try:
+            return int(json.loads(progress.read_text(encoding="utf-8"))["step"])
+        except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError):
+            pass
+    return base_steps(history, name) if history is not None else MIN_BASE_STEPS
+
+
 def pick_base(checkpoints: Path, history: Path | None = None, min_steps: int = MIN_BASE_STEPS) -> Path:
     """The book-and-code model to fine-tune: the word-piece model once it has
-    trained long enough to be worth chatting with, otherwise the older one."""
+    trained long enough to be worth chatting with, otherwise the older one.
+
+    When a bigger word-piece model has just started in ``stratagem-bpe``, the
+    smaller one it replaced is kept aside as ``stratagem-bpe-<size>``; chat
+    keeps fine-tuning that one until the new model has trained long enough."""
     base = checkpoints / BASE_NAME
-    ready = (base / "model.pt").is_file() and (
-        history is None or base_steps(history, BASE_NAME) >= min_steps)
-    return base if ready else checkpoints / LEGACY_BASE_NAME
+    if (base / "model.pt").is_file() and (history is None or _run_steps(base, history, BASE_NAME) >= min_steps):
+        return base
+    kept = []
+    for folder in checkpoints.glob(BASE_NAME + "-*"):
+        if any(part in folder.name for part in ("-good", "-trial", "-broken")) or not (folder / "model.pt").is_file():
+            continue
+        steps = _run_steps(folder, None, folder.name) if (folder / "progress.json").is_file() else 0
+        if steps >= min_steps:
+            kept.append((steps, folder.name, folder))
+    if kept:
+        return max(kept)[2]
+    return checkpoints / LEGACY_BASE_NAME
 
 
 def base_shape(base: Path) -> tuple[int | None, bool]:
@@ -242,10 +271,40 @@ def sample_answers(checkpoint: Path, validation: Path, *, max_tokens: int = 200,
     return samples
 
 
+def preference_step(work: Path, pairs: Path, validation: Path, *, context: int, minutes: float,
+                    python: str = sys.executable, log_path: Path | None = None) -> dict[str, Any]:
+    """Runs ``dpo_train`` on the fine-tuned weights in ``work``.
+
+    When the step keeps its change, the new weights replace those in
+    ``work``. A step that fails never fails the session: the fine-tuned
+    weights are kept as they were and the reason goes in the result.
+    """
+    out = work.parent / f"{work.name}-likes"
+    if out.exists():
+        shutil.rmtree(out)
+    command = [python, "-m", "stratagem_model.dpo_train", "--checkpoint", str(work), "--pairs", str(pairs),
+               "--validation-data", str(validation), "--out", str(out), "--context", str(context),
+               "--max-minutes", f"{max(minutes, 0.2):.2f}"]
+    process = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    log = process.stdout + process.stderr
+    print(log)
+    if log_path is not None:
+        with log_path.open("a", encoding="utf-8") as stream:
+            stream.write("\n--- preference step (likes and dislikes) ---\n" + log)
+    report_path = out / "dpo_report.json"
+    if process.returncode != 0 or not report_path.is_file():
+        return {"kept": False, "error": (log.strip().splitlines() or ["no output"])[-1][:200]}
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    if report.get("kept"):
+        shutil.copy2(out / "model.pt", work / "model.pt")
+    shutil.rmtree(out, ignore_errors=True)
+    return report
+
+
 def run_session(root: Path, *, minutes: float, steps: int, context: int | None, batch_size: int, grad_accum: int,
                 learning_rate: float, warmup: int, eval_every: int, trees: Path | None = None,
                 log_path: Path | None = None, python: str = sys.executable,
-                min_base_steps: int = MIN_BASE_STEPS) -> dict[str, Any]:
+                min_base_steps: int = MIN_BASE_STEPS, ratings: Path | None = None) -> dict[str, Any]:
     started = time.monotonic()
     checkpoints = root / "checkpoints"
     history = root / "logs" / "sessions.jsonl"
@@ -275,22 +334,36 @@ def run_session(root: Path, *, minutes: float, steps: int, context: int | None, 
                         "the next book session has gone back to a good copy."}
     data_dir = root / "chat"
     data = ensure_chat_data(data_dir, data_budget, trees)
+    likes_dir = root / "chat-likes"
+    likes = preferences.prepare(ratings, likes_dir)
+    train_file = data_dir / "train.jsonl"
+    if likes["status"] == "ready":
+        # The chat data plus the liked answers; rebuilt every session, so a
+        # like taken back in the app is gone from the next session.
+        train_file = likes_dir / "train-with-likes.jsonl"
+        with train_file.open("w", encoding="utf-8") as out:
+            for name in (data_dir / "train.jsonl", likes_dir / "likes.jsonl"):
+                with name.open(encoding="utf-8") as source:
+                    shutil.copyfileobj(source, out)
     remaining = minutes - (time.monotonic() - started) / 60
     if remaining < 1:
-        return {"status": "data-only", "steps_completed": 0, "data": data,
+        return {"status": "data-only", "steps_completed": 0, "data": data, "likes": likes,
                 "note": "Built the chat data; training starts next chat session."}
+    use_pairs = likes.get("pairs", 0) >= preferences.MIN_PAIRS
+    # The preference step gets a share of the time when there are pairs to learn from.
+    dpo_minutes = min(3.0, remaining * 0.2) if use_pairs else 0.0
 
     work = checkpoints / WORK_NAME
     if work.exists():
         shutil.rmtree(work)  # this session's own scratch folder from an earlier session
     command = [
         python, "-m", "stratagem_model.sft_train",
-        "--checkpoint", str(base), "--data", str(data_dir / "train.jsonl"),
+        "--checkpoint", str(base), "--data", str(train_file),
         "--validation-data", str(data_dir / "validation.jsonl"), "--out", str(work),
         "--steps", str(steps), "--batch-size", str(batch_size), "--grad-accum", str(grad_accum),
         "--context", str(context), "--learning-rate", str(learning_rate), "--warmup-steps", str(warmup),
         "--decay", "cosine", "--eval-every", str(eval_every), "--checkpoint-every", str(eval_every),
-        "--early-stop-patience", "3", "--max-minutes", f"{max(remaining - 1.5, 0.5):.2f}",
+        "--early-stop-patience", "3", "--max-minutes", f"{max(remaining - 1.5 - dpo_minutes, 0.5):.2f}",
     ]
     process = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace")
     log = process.stdout + process.stderr
@@ -303,6 +376,14 @@ def run_session(root: Path, *, minutes: float, steps: int, context: int | None, 
     report = _report(work)
     if report is None or not (work / "model.pt").is_file():
         raise RuntimeError("chat fine-tuning finished without a report or weights")
+    preference = None
+    if use_pairs:
+        preference = preference_step(work, likes_dir / "pairs.jsonl", data_dir / "validation.jsonl",
+                                     context=context, minutes=dpo_minutes, python=python, log_path=log_path)
+        if preference.get("kept") and preference.get("heldout_after") is not None:
+            # The kept weights changed, so their held-out score is the one after the step.
+            report["best_validation_loss"] = preference["heldout_after"]
+            (work / "sft_report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     history = report.get("history") or []
     first_loss, last_loss = train_losses(log)
     meta = {
@@ -311,6 +392,8 @@ def run_session(root: Path, *, minutes: float, steps: int, context: int | None, 
         "validation_sha256": data["validation_sha256"], "train_sha256": data["train_sha256"],
         "best_validation_loss": report.get("best_validation_loss"), "best_step": report.get("best_step"),
         "finished": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "liked_answers": likes.get("likes", 0) if likes["status"] == "ready" else 0,
+        "preference_pairs": preference.get("pairs", 0) if preference and preference.get("kept") else 0,
     }
     keep, reason = should_keep(report, checkpoints / CHAT_NAME, data["validation_sha256"], meta["tokenizer_sha256"])
     if keep:
@@ -335,6 +418,9 @@ def run_session(root: Path, *, minutes: float, steps: int, context: int | None, 
         "kept_reason": reason,
         "samples": samples,
         "sample_error": sample_error,
+        "likes": likes,
+        "likes_note": preferences.describe(likes),
+        "preference_step": preference,
         "data": data,
         "minutes": round((time.monotonic() - started) / 60, 1),
     }
@@ -357,6 +443,9 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--min-base-steps", type=int, default=MIN_BASE_STEPS,
                         help="steps the word-piece book model needs before chat training moves to it")
     parser.add_argument("--trees", help="local OASST trees file (tests); otherwise downloaded once")
+    parser.add_argument("--ratings", default="auto",
+                        help="the desktop app's ratings.json (likes and dislikes); 'auto' finds it on this PC, "
+                             "'none' leaves likes out")
     args = parser.parse_args(argv)
     result = run_session(
         Path(args.training_root), minutes=args.minutes, steps=args.steps, context=args.context,
@@ -364,6 +453,8 @@ def main(argv: list[str] | None = None) -> None:
         warmup=args.warmup_steps, eval_every=args.eval_every,
         trees=Path(args.trees) if args.trees else None, log_path=Path(args.log) if args.log else None,
         min_base_steps=args.min_base_steps,
+        ratings=(preferences.default_ratings_path() if args.ratings == "auto"
+                 else None if args.ratings == "none" else Path(args.ratings)),
     )
     Path(args.result).write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(json.dumps({k: v for k, v in result.items() if k != "samples"}, indent=2))

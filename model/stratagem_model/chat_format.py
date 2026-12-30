@@ -37,6 +37,8 @@ TOOLS_HEADER = "Tools you can call:"
 # System-message sections the desktop app adds (auto compact and chat memory).
 MEMORY_HEADER = "Notes for this chat:"
 SUMMARY_HEADER = "Earlier in this chat:"
+# What the app found in the user's folders, chats and notes before answering (lookup_practice.py).
+LOOKUP_HEADER = "Found in your files and chats:"
 BUILTIN_TOOLS_FILE = Path(__file__).with_name("builtin_tools.json")
 
 

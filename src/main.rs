@@ -24,9 +24,11 @@ mod chat_list;
 mod chat_ui;
 mod gnb_studio;
 mod idrac;
+mod lookup;
 mod mcp;
 mod mcp_ui;
 mod model_watch;
+mod ratings;
 mod recall;
 mod sandbox;
 mod server;
@@ -101,6 +103,12 @@ struct Settings {
     /// Let Stratagem search old chats and their files (on this PC only).
     #[serde(default = "default_chat_tools")]
     chat_memory_search: bool,
+    /// Look things up (chosen folders, notes, old chats) before each answer.
+    #[serde(default = "default_chat_tools")]
+    lookup_enabled: bool,
+    /// The folders the user chose for that. Nothing else is read.
+    #[serde(default)]
+    lookup_folders: Vec<String>,
     /// Let Stratagem read this computer's stats (CPU, memory, disks, sensors).
     #[serde(default = "default_chat_tools")]
     server_stats: bool,
@@ -152,6 +160,8 @@ impl Default for Settings {
             mcp_servers: Vec::new(),
             sandbox_permission: mcp::Permission::Ask,
             chat_memory_search: true,
+            lookup_enabled: true,
+            lookup_folders: Vec::new(),
             server_stats: true,
             server_jobs: true,
             idrac_address: String::new(),
@@ -1992,9 +2002,66 @@ foreach ($ownerPid in $owners) {
                 ui.checkbox(&mut self.settings.chat_tools, "Let Stratagem use tools");
                 ui.checkbox(&mut self.settings.chat_memory_search, "Let Stratagem search old chats and their files");
                 ui.label(RichText::new("It looks them up on this PC with a word search and reads back a few short pieces. Nothing leaves your PC.").size(11.0).color(MUTED));
+                ui.add_space(4.0);
+                ui.checkbox(&mut self.settings.lookup_enabled, "Look things up before answering");
+                ui.label(RichText::new("Before each answer, Stratagem searches your notes in other chats, your old chats (when the box above is ticked) and the folders below, then answers from what it finds and says where it came from. Only the folders you add here are read. It all stays on this PC.").size(11.0).color(MUTED));
+                if self.settings.lookup_enabled {
+                    let mut remove = None;
+                    for (position, folder) in self.settings.lookup_folders.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            if ui.small_button("Remove").clicked() {
+                                remove = Some(position);
+                            }
+                            ui.label(RichText::new(folder).size(12.0).monospace().color(TEXT));
+                        });
+                    }
+                    if let Some(position) = remove {
+                        self.settings.lookup_folders.remove(position);
+                        self.refresh_lookup_folders(true);
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("Add folder...").clicked()
+                            && let Some(path) = rfd::FileDialog::new().pick_folder() {
+                                let folder = path.to_string_lossy().into_owned();
+                                if !self.settings.lookup_folders.contains(&folder) {
+                                    self.settings.lookup_folders.push(folder);
+                                }
+                                self.refresh_lookup_folders(true);
+                            }
+                        if !self.settings.lookup_folders.is_empty() && ui.small_button("Read them again").clicked() {
+                            self.refresh_lookup_folders(true);
+                        }
+                        let status = if self.chat.lookup_reading.load(Ordering::Acquire) {
+                            "Reading the folders...".to_owned()
+                        } else if self.settings.lookup_folders.is_empty() {
+                            "No folders added, so no files are read.".to_owned()
+                        } else {
+                            let index = self.chat.lookup_index.lock().map(|index| (index.files, index.skipped)).unwrap_or((0, 0));
+                            format!("{} text files ready to search{}.", index.0, if index.1 > 0 { format!(" ({} left out: too big or not text)", index.1) } else { String::new() })
+                        };
+                        ui.label(RichText::new(status).size(11.0).color(MUTED));
+                    });
+                }
+                ui.add_space(4.0);
                 ui.checkbox(&mut self.settings.server_stats, "Let Stratagem read this computer's stats");
                 ui.label(RichText::new("CPU, memory, disks, sensors and services, as on the Server page. It only reads; nothing leaves your PC.").size(11.0).color(MUTED));
                 ui.label(RichText::new("Stratagem can look up and use the calculator, the clock, its notes for each chat, and your MCP tools in Settings > Tools (MCP). Tools set to \"Ask me each time\" ask in the chat first; \"Never allow\" tools are hidden from it.").size(11.0).color(MUTED));
+                ui.add_space(6.0);
+                let mut learn = self.chat.ratings.use_for_training;
+                if ui.checkbox(&mut learn, "Learn from my likes and dislikes").changed() {
+                    self.chat.ratings.use_for_training = learn;
+                    self.save_ratings();
+                }
+                ui.label(RichText::new("Press Like or Dislike under an answer. Chat training on this PC practises on the answers you liked and learns to avoid the ones you disliked. Your ratings stay on this PC.").size(11.0).color(MUTED));
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(ratings::summary(&self.chat.ratings)).size(11.0).color(MUTED))
+                        .on_hover_text(format!("Saved in {}", self.chat.ratings.path().display()));
+                    if !self.chat.ratings.ratings.is_empty() && ui.small_button("Forget all ratings").clicked() {
+                        self.chat.ratings.clear();
+                        self.chat.rating_note = None;
+                        self.save_ratings();
+                    }
+                });
                 ui.add_space(6.0);
                 ui.label("Instructions sent at the start of every chat (optional)");
                 ui.add(egui::TextEdit::multiline(&mut self.settings.chat_system_prompt).desired_rows(3).desired_width(f32::INFINITY).hint_text("For example: You are Stratagem, a helpful assistant for Roblox game makers."));
@@ -2282,6 +2349,7 @@ impl eframe::App for StratagemApp {
         self.update_status();
         self.balancer_tick(ui.ctx());
         self.update_chat_server_status();
+        self.refresh_lookup_folders(false);
         self.scan_models();
         self.poll_stream();
         self.process_tools(&ui.ctx().clone());

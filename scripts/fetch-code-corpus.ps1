@@ -31,20 +31,8 @@ if (Test-Path -LiteralPath $code -PathType Leaf) {
     if ($LASTEXITCODE -ne 0) { throw "Building the code corpus failed with exit code $LASTEXITCODE." }
 }
 
-# Keep the other extras in the corpus too, at the same weights as
-# add-more-books.ps1 and add-gnb-knowledge.ps1 use.
-$codeRepeat = if ($env:STRATAGEM_CODE_REPEAT) { [int]$env:STRATAGEM_CODE_REPEAT } else { 4 }
-$gnbRepeat = if ($env:STRATAGEM_GNB_REPEAT) { [int]$env:STRATAGEM_GNB_REPEAT } else { 16 }
-$parts = @($books)
-foreach ($extra in @($code, (Join-Path $trainingRoot "3d.txt"))) {
-    if (Test-Path -LiteralPath $extra -PathType Leaf) { for ($i = 0; $i -lt $codeRepeat; $i++) { $parts += $extra } }
-}
-$maths = Join-Path $trainingRoot "maths.txt"
-if (Test-Path -LiteralPath $maths -PathType Leaf) { $parts += $maths }
-$gnb = Join-Path $trainingRoot "gnb\gnb.txt"
-if (Test-Path -LiteralPath $gnb -PathType Leaf) { for ($i = 0; $i -lt $gnbRepeat; $i++) { $parts += $gnb } }
-& $python $tool combine --output $corpus @parts
-if ($LASTEXITCODE -ne 0) { throw "Combining the corpus failed with exit code $LASTEXITCODE." }
+. (Join-Path $PSScriptRoot "combine-corpus.ps1")
+$null = Build-StratagemCorpus -Python $python -TrainingRoot $trainingRoot -Corpus $corpus
 
 $sources = "$code.sources.json"
 if ($env:GITHUB_STEP_SUMMARY -and (Test-Path -LiteralPath $sources)) {

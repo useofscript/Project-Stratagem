@@ -82,15 +82,27 @@ SOURCES: tuple[DataSource, ...] = (
     ),
     DataSource(
         key="generated",
-        name="Stratagem's own generated practice (maths, tool use, tool skills, server tools, game planning, "
+        name="Stratagem's own generated practice (maths, tool use, tool skills, server tools, game planning, lookup, "
              "Guts & Bolts Studio tools)",
         used_for="book-and-code and chat training",
         licence="Project-Stratagem's own generated data",
         checked_by="made by code in this repository; nothing downloaded",
-        modules=("math_data", "tool_data", "tool_skills", "server_practice", "game_design", "studio_practice"),
+        modules=("math_data", "tool_data", "tool_skills", "server_practice", "game_design",
+                 "lookup_practice", "studio_practice"),
         licence_constants=(("math_data", "LICENSE"), ("tool_data", "LICENSE"),
                            ("tool_skills", "LICENSE"), ("server_practice", "LICENSE"),
-                           ("game_design", "LICENSE"), ("studio_practice", "LICENSE")),
+                           ("game_design", "LICENSE"), ("lookup_practice", "LICENSE"), ("studio_practice", "LICENSE")),
+    ),
+    DataSource(
+        key="fineweb-edu",
+        name="FineWeb-Edu web pages (10-billion-token sample)",
+        used_for="book-and-code training: educational web pages in modern English",
+        licence="ODC-By 1.0 (Open Data Commons Attribution License), also subject to Common Crawl's terms of use",
+        checked_by="the dataset card's licence is read before every download and must be odc-by; each file's "
+                   "SHA-256 must match the one the site lists; pages holding a report card question are left out",
+        modules=("web_text",),
+        hosts=("huggingface.co",),
+        licence_constants=(("web_text", "LICENSE"),),
     ),
     DataSource(
         key="coco",

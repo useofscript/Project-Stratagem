@@ -41,6 +41,8 @@ enum MessageAction {
     Copy(String),
     TryAgain,
     Edit,
+    /// Like (true) or dislike (false) an answer; pressing it again takes it back.
+    Rate(bool),
 }
 
 /// Most tool steps in a row after one message, so a confused model can't loop.
@@ -119,10 +121,20 @@ pub(crate) struct ChatState {
     pub pdf_reading: Arc<AtomicBool>,
     /// The second tick on a card for restarting or shutting down the server.
     pub server_job_confirmed: bool,
+    /// Likes and dislikes on answers, saved on this PC (ratings.json).
+    pub ratings: crate::ratings::RatingStore,
+    /// The answer whose "what was wrong?" box is open: chat, position, text typed.
+    pub rating_note: Option<(String, usize, String)>,
+    /// What was read from the folders chosen for "look things up first".
+    pub lookup_index: Arc<Mutex<crate::lookup::FolderIndex>>,
+    pub lookup_reading: Arc<AtomicBool>,
+    /// When the folders were last read (they're read again every few minutes).
+    pub lookup_read_at: Option<Instant>,
 }
 
 impl ChatState {
     pub fn new(dir: PathBuf) -> Self {
+        let ratings_path = dir.parent().unwrap_or(&dir).join(crate::ratings::FILE_NAME);
         let store = crate::chat::ChatStore::new(dir);
         let chats = store.load_all();
         let mut state = Self {
@@ -152,6 +164,11 @@ impl ChatState {
             docker_ready: Arc::new(AtomicBool::new(false)),
             pdf_reading: Arc::new(AtomicBool::new(false)),
             server_job_confirmed: false,
+            ratings: crate::ratings::RatingStore::load(ratings_path),
+            rating_note: None,
+            lookup_index: Arc::new(Mutex::new(crate::lookup::FolderIndex::default())),
+            lookup_reading: Arc::new(AtomicBool::new(false)),
+            lookup_read_at: None,
         };
         // Debug builds only: fill the search box or start renaming the newest
         // chat at start, for automated screenshots.
@@ -235,9 +252,98 @@ impl StratagemApp {
             return;
         }
         self.chat.chats.retain(|chat| chat.id != id);
+        // A deleted chat takes its likes and dislikes with it.
+        if self.chat.ratings.remove_chat(id) {
+            self.save_ratings();
+        }
+        if self.chat.rating_note.as_ref().is_some_and(|(chat, _, _)| chat == id) {
+            self.chat.rating_note = None;
+        }
         if self.chat.current.as_deref() == Some(id) {
             self.chat.current = None;
         }
+    }
+
+    pub(crate) fn save_ratings(&mut self) {
+        if let Err(error) = self.chat.ratings.save() {
+            self.log(format!("Could not save likes and dislikes: {error}"));
+        }
+    }
+
+    /// Likes or dislikes the answer at `position`. Pressing the same button
+    /// again takes the rating back. A dislike opens a box for what was wrong.
+    fn rate_answer(&mut self, chat_id: &str, position: usize, liked: bool) {
+        let Some(chat) = self.chat.chats.iter().find(|chat| chat.id == chat_id) else { return };
+        let existing = self.chat.ratings.find(chat, position).cloned();
+        match existing {
+            Some(old) if old.liked == liked => {
+                self.chat.ratings.remove(&old.id);
+                self.chat.rating_note = None;
+            }
+            _ => {
+                let Some(rating) = crate::ratings::rating_for(chat, position, liked, "", crate::chat::now_secs()) else { return };
+                self.chat.ratings.set(rating);
+                self.chat.rating_note = (!liked).then(|| (chat_id.to_owned(), position, String::new()));
+            }
+        }
+        self.save_ratings();
+    }
+
+    /// Saves what was typed in the "what was wrong?" box with the dislike.
+    fn save_rating_note(&mut self) {
+        let Some((chat_id, position, note)) = self.chat.rating_note.take() else { return };
+        let Some(chat) = self.chat.chats.iter().find(|chat| chat.id == chat_id) else { return };
+        let Some(old) = self.chat.ratings.find(chat, position).cloned() else { return };
+        if let Some(rating) = crate::ratings::rating_for(chat, position, false, &note, old.when) {
+            self.chat.ratings.set(rating);
+            self.save_ratings();
+        }
+    }
+
+    /// Reads the chosen folders again in the background when they changed,
+    /// or every 10 minutes so new and edited files are found.
+    pub(crate) fn refresh_lookup_folders(&mut self, force: bool) {
+        let folders: Vec<String> = if self.settings.lookup_enabled { self.settings.lookup_folders.clone() } else { Vec::new() };
+        let changed = self.chat.lookup_index.lock().map(|index| index.folders != folders).unwrap_or(true);
+        let stale = self.chat.lookup_read_at.is_none_or(|at| at.elapsed() > Duration::from_secs(600));
+        if !(force || changed || (stale && !folders.is_empty())) || self.chat.lookup_reading.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.chat.lookup_read_at = Some(Instant::now());
+        let index = Arc::clone(&self.chat.lookup_index);
+        let reading = Arc::clone(&self.chat.lookup_reading);
+        thread::spawn(move || {
+            let fresh = crate::lookup::index_folders(&folders);
+            if let Ok(mut slot) = index.lock() {
+                *slot = fresh;
+            }
+            reading.store(false, Ordering::Release);
+        });
+    }
+
+    /// Looks up the user's last question in what they allowed: the chosen
+    /// folders, notes in other chats, and old chats when old-chat search is on.
+    fn look_up(&self, chat_id: &str, context: usize) -> (Vec<String>, Vec<String>) {
+        if !self.settings.lookup_enabled {
+            return (Vec::new(), Vec::new());
+        }
+        let Some(chat) = self.chat.chats.iter().find(|chat| chat.id == chat_id) else { return (Vec::new(), Vec::new()) };
+        let Some(question) = chat.messages.iter().rev().find(|message| message.role == "user").map(|message| message.text.clone()) else {
+            return (Vec::new(), Vec::new());
+        };
+        let mut passages = crate::lookup::note_passages(&self.chat.chats, Some(chat_id));
+        if self.settings.chat_memory_search {
+            // Stratagem's own old answers are left out: a small model can be wrong,
+            // and reading its mistakes back would make it repeat them.
+            let old = crate::recall::passages(&self.chat.chats, Some(chat_id), 0, Some(&data_dir().join("file-text")));
+            // So are questions you asked before: they don't hold the answer.
+            passages.extend(old.into_iter().filter(|passage| passage.from != "Stratagem" && !passage.text.trim_end().ends_with('?')));
+        }
+        if let Ok(index) = self.chat.lookup_index.lock() {
+            passages.extend(index.passages.iter().cloned());
+        }
+        let (limit, chars) = crate::lookup::budget(context);
+        crate::lookup::find(&question, &passages, limit, chars)
     }
 
     /// Checks the chat server's /health every few seconds, off the UI thread.
@@ -357,6 +463,8 @@ impl StratagemApp {
     fn request_reply(&mut self, ctx: &egui::Context, chat_id: &str) {
         let url = crate::chat::completions_url(&self.chat_server_base());
         let offer_tools = self.settings.chat_tools;
+        let context = self.chat.context_length.load(Ordering::Acquire);
+        let (lookup, looked_in) = self.look_up(chat_id, context);
         let Some(chat) = self.chat.chats.iter_mut().find(|chat| chat.id == chat_id) else { return };
         let options = GenerationOptions {
             max_tokens: self.settings.chat_max_tokens,
@@ -365,8 +473,8 @@ impl StratagemApp {
             memory: chat.memory.clone(),
             tools: if offer_tools { tools::offered_tools() } else { Vec::new() },
             summary: Vec::new(),
+            lookup,
         };
-        let context = self.chat.context_length.load(Ordering::Acquire);
         let (start, summary) = crate::chat::compact(&chat.messages, &options, context);
         let options = GenerationOptions { summary, ..options };
         let body = request_body(&chat.messages[start..], &options);
@@ -375,7 +483,9 @@ impl StratagemApp {
         } else {
             self.chat.compacted_from.remove(chat_id);
         }
-        chat.messages.push(ChatMessage::assistant(""));
+        let mut answer = ChatMessage::assistant("");
+        answer.looked_up = looked_in;
+        chat.messages.push(answer);
         let cancel = Arc::new(AtomicBool::new(false));
         let wake_ctx = ctx.clone();
         let receiver = start_stream(url, body, Arc::clone(&cancel), move || wake_ctx.request_repaint());
@@ -1225,6 +1335,7 @@ impl StratagemApp {
                 let streaming_here = self.chat.stream.as_ref().is_some_and(|stream| stream.chat_id == self.chat.chats[index].id);
                 let busy = self.streaming();
                 let mut action = None;
+                let mut note_action = None;
                 egui::ScrollArea::vertical()
                     .stick_to_bottom(true)
                     .auto_shrink([false, false])
@@ -1252,18 +1363,30 @@ impl StratagemApp {
                                     let typing = streaming_here && position + 1 == count;
                                     let can_retry = !busy && answer_start.is_some() && position + 1 == count && message.role == "assistant";
                                     let can_edit = !busy && last_user == Some(position);
-                                    if let Some(pressed) = Self::message(ui, message, typing, can_retry, can_edit) {
-                                        action = Some(pressed);
+                                    let rated = self.chat.ratings.find(&self.chat.chats[index], position).map(|rating| rating.liked);
+                                    if let Some(pressed) = Self::message(ui, message, typing, can_retry, can_edit, rated) {
+                                        action = Some((position, pressed));
+                                    }
+                                    let noting = self.chat.rating_note.as_ref().is_some_and(|(chat, at, _)| *chat == self.chat.chats[index].id && *at == position);
+                                    if noting {
+                                        note_action = Self::rating_note_box(ui, &mut self.chat.rating_note);
                                     }
                                 });
                             });
                             ui.add_space(14.0);
                         }
                     });
+                let chat_id = self.chat.chats[index].id.clone();
                 match action {
-                    Some(MessageAction::Copy(text)) => ui.ctx().copy_text(text),
-                    Some(MessageAction::TryAgain) => self.try_again(&ctx),
-                    Some(MessageAction::Edit) => self.edit_last(),
+                    Some((_, MessageAction::Copy(text))) => ui.ctx().copy_text(text),
+                    Some((_, MessageAction::TryAgain)) => self.try_again(&ctx),
+                    Some((_, MessageAction::Edit)) => self.edit_last(),
+                    Some((position, MessageAction::Rate(liked))) => self.rate_answer(&chat_id, position, liked),
+                    None => {}
+                }
+                match note_action {
+                    Some(true) => self.save_rating_note(),
+                    Some(false) => self.chat.rating_note = None,
                     None => {}
                 }
             });
@@ -1326,9 +1449,48 @@ impl StratagemApp {
         });
     }
 
-    /// Draws one message. Returns what a button under it asked for: Copy on
-    /// answers, Try again on the last answer, Edit on the user's last message.
-    fn message(ui: &mut egui::Ui, message: &ChatMessage, typing: bool, can_retry: bool, can_edit: bool) -> Option<MessageAction> {
+    /// The small box under a disliked answer: what was wrong (optional).
+    /// Returns Some(true) to save the note, Some(false) to close without one.
+    fn rating_note_box(ui: &mut egui::Ui, note: &mut Option<(String, usize, String)>) -> Option<bool> {
+        let (_, _, draft) = note.as_mut()?;
+        let mut choice = None;
+        ui.horizontal(|ui| {
+            let response = ui.add(
+                egui::TextEdit::singleline(draft)
+                    .hint_text("What was wrong? (optional, stays on this PC)")
+                    .char_limit(crate::ratings::NOTE_CHARS)
+                    .desired_width(380.0),
+            );
+            if ui.small_button("Save").clicked() || (response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter))) {
+                choice = Some(true);
+            }
+            if ui.small_button("Skip").clicked() {
+                choice = Some(false);
+            }
+        });
+        choice
+    }
+
+    /// Like and Dislike under an answer. The chosen one is lit up.
+    fn rating_buttons(ui: &mut egui::Ui, rated: Option<bool>, action: &mut Option<MessageAction>) {
+        for (liked, label, done, hover) in [
+            (true, "Like", "Liked", "A good answer: training practises on answers you like"),
+            (false, "Dislike", "Disliked", "A bad answer: training learns to avoid answers like this"),
+        ] {
+            let chosen = rated == Some(liked);
+            let color = if !chosen { MUTED } else if liked { GREEN } else { AMBER };
+            let text = RichText::new(if chosen { done } else { label }).size(11.0).color(color);
+            let hover = if chosen { "Press again to take it back" } else { hover };
+            if ui.add(egui::Button::new(text).frame(false)).on_hover_text(hover).clicked() {
+                *action = Some(MessageAction::Rate(liked));
+            }
+        }
+    }
+
+    /// Draws one message. Returns what a button under it asked for: Copy, Like
+    /// and Dislike on answers, Try again on the last answer, Edit on the
+    /// user's last message.
+    fn message(ui: &mut egui::Ui, message: &ChatMessage, typing: bool, can_retry: bool, can_edit: bool, rated: Option<bool>) -> Option<MessageAction> {
         let mut action = None;
         if message.role == "user" {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
@@ -1368,6 +1530,11 @@ impl StratagemApp {
         } else {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("STRATAGEM").size(10.0).strong().color(ACCENT));
+                if !message.looked_up.is_empty() {
+                    let names = message.looked_up.join(", ");
+                    ui.label(RichText::new(format!("· looked in {}", crate::mcp::shorten(&names, 90))).size(10.5).color(MUTED))
+                        .on_hover_text(format!("Before answering, Stratagem looked these up on this PC:\n{}", message.looked_up.join("\n")));
+                }
             });
             for call in &message.tool_calls {
                 let arguments = crate::mcp::shorten(&call.arguments.to_string(), 160);
@@ -1395,6 +1562,7 @@ impl StratagemApp {
                         if can_retry && ui.add(retry).on_hover_text("Ask Stratagem for a new answer to your last message").clicked() {
                             action = Some(MessageAction::TryAgain);
                         }
+                        Self::rating_buttons(ui, rated, &mut action);
                     });
                 }
             }

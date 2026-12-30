@@ -39,7 +39,7 @@ pub struct Passage {
     pub text: String,
 }
 
-fn words(text: &str) -> Vec<String> {
+pub(crate) fn words(text: &str) -> Vec<String> {
     text.to_lowercase()
         .split(|char: char| !char.is_alphanumeric())
         .filter(|word| word.chars().count() > 1)
@@ -48,7 +48,7 @@ fn words(text: &str) -> Vec<String> {
 }
 
 /// Splits text at blank lines, then at sentence ends, into passages of about `PASSAGE_CHARS`.
-fn split(text: &str) -> Vec<String> {
+pub(crate) fn split(text: &str) -> Vec<String> {
     let mut passages = Vec::new();
     let mut current = String::new();
     for paragraph in text.split("\n\n").map(str::trim).filter(|paragraph| !paragraph.is_empty()) {
@@ -245,7 +245,7 @@ pub fn search<'a>(query: &str, passages: &'a [Passage], limit: usize) -> Vec<&'a
     scored.into_iter().take(limit).map(|(_, index)| &passages[index]).collect()
 }
 
-fn snippet(text: &str, query: &str) -> String {
+pub(crate) fn snippet(text: &str, query: &str) -> String {
     let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if flat.chars().count() <= SNIPPET_CHARS {
         return flat;
@@ -262,7 +262,7 @@ fn snippet(text: &str, query: &str) -> String {
     format!("{}{}...", if start > 0 { "..." } else { "" }, piece.trim())
 }
 
-fn date(seconds: u64) -> String {
+pub(crate) fn date(seconds: u64) -> String {
     chrono::DateTime::from_timestamp(seconds as i64, 0)
         .map(|when| when.with_timezone(&chrono::Local).format("%b %-d").to_string())
         .unwrap_or_else(|| "-".to_owned())

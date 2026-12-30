@@ -1,5 +1,7 @@
 """Small decoder-only Transformer language model implemented in PyTorch."""
 
+import math
+
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -16,6 +18,11 @@ class CausalSelfAttention(nn.Module):
         self.proj = nn.Linear(config.d_model, config.d_model, bias=config.bias)
         self.attn_dropout = config.dropout
         self.resid_dropout = nn.Dropout(config.dropout)
+        if config.qk_norm:
+            self.q_norm = nn.LayerNorm(self.head_dim, bias=False)
+            self.k_norm = nn.LayerNorm(self.head_dim, bias=False)
+        else:
+            self.q_norm = self.k_norm = None
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         batch, length, width = x.shape
@@ -24,6 +31,8 @@ class CausalSelfAttention(nn.Module):
         q = q.view(shape).transpose(1, 2)
         k = k.view(shape).transpose(1, 2)
         v = v.view(shape).transpose(1, 2)
+        if self.q_norm is not None:
+            q, k = self.q_norm(q), self.k_norm(k)
         y = F.scaled_dot_product_attention(
             q, k, v, dropout_p=self.attn_dropout if self.training else 0.0, is_causal=True
         )
@@ -73,6 +82,12 @@ class StratagemLM(nn.Module):
         self.lm_head = nn.Linear(config.d_model, config.vocab_size, bias=False)
         self.lm_head.weight = self.token_embedding.weight
         self.apply(self._init_weights)
+        if config.scaled_init:
+            # The two layers per block that add into the residual stream.
+            std = 0.02 / math.sqrt(2 * config.n_layers)
+            for block in self.blocks:
+                nn.init.normal_(block.attn.proj.weight, mean=0.0, std=std)
+                nn.init.normal_(block.mlp.net[2].weight, mean=0.0, std=std)
 
     @staticmethod
     def _init_weights(module: nn.Module) -> None:

@@ -141,4 +141,4 @@ The broken script in the syntax-error chat is marked `"train": false`, so the
 model sees it as context but is never taught to write it (`sft.py`).
 
 These chats are about 5% of the chat data and need the word-piece model's
-window. `DATA_FORMAT` 9 makes the PC rebuild its chat data.
+window. `DATA_FORMAT` 10 makes the PC rebuild its chat data.
