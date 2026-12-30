@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 import torch
+from .chat_priority import AnsweringLock, ChatSignal
 from .config import ModelConfig
 from .model import StratagemLM
 from .inference import KVCache, forward_into, slide_keep
@@ -843,6 +844,9 @@ def main() -> None:
                         help="Address the share port listens on (127.0.0.1 = this PC only)")
     parser.add_argument("--cors-origins", default=os.environ.get("STRATAGEM_CORS_ORIGINS", "*"),
                         help="Browser sites allowed to call the share port: * or a comma-separated list")
+    parser.add_argument("--no-chat-priority", action="store_true",
+                        default=os.environ.get("STRATAGEM_CHAT_PRIORITY", "1").strip().lower() in {"0", "off", "false", "no"},
+                        help="don't ask training sessions on this PC to wait while answering")
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("--port must be between 1 and 65535")
@@ -864,7 +868,12 @@ def main() -> None:
     except (OSError, ValueError) as exc:
         parser.error(f"--vision-checkpoint: {exc}")
     print(pictures)
-    model_lock = threading.Lock()  # one answer at a time, whichever address asked
+    # One answer at a time, whichever address asked. While answering, training
+    # sessions on the same GPU wait (see chat_priority) so the answer stays quick.
+    chat_signal = ChatSignal(enabled=not args.no_chat_priority)
+    model_lock = AnsweringLock(chat_signal)
+    if chat_signal.enabled:
+        print(f"Training on this PC waits while Stratagem answers (signal: {chat_signal.path})")
     server = ThreadingHTTPServer((args.host,args.port),make_handler(model,tokenizer,model_lock,api_key,vision))
     print(f"Stratagem native inference ready at http://{args.host}:{args.port} on {describe_device(model)}")
     print("API: POST /v1/chat/completions; model id: "+MODEL_ID)
