@@ -101,7 +101,7 @@ def test_http_stream_flushes_content_before_generation_finishes(monkeypatch):
     first_chunk_sent = threading.Event()
     allow_generation_to_finish = threading.Event()
 
-    def controlled_generation(model, tokenizer, messages, *, max_tokens=128, temperature=0.8, on_token=None):
+    def controlled_generation(model, tokenizer, messages, *, max_tokens=128, temperature=0.8, on_token=None, **_):
         on_token("first")
         first_chunk_sent.set()
         assert allow_generation_to_finish.wait(timeout=3)

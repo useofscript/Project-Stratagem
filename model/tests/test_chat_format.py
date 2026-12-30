@@ -72,7 +72,7 @@ def test_prompt_with_tools_lets_the_model_choose():
 
 
 def _fake_sampler(output):
-    def sample(model, tokenizer, input_ids, *, max_tokens, temperature, on_token=None):
+    def sample(model, tokenizer, input_ids, *, max_tokens, temperature, on_token=None, sampling=None):
         for char in output:
             if on_token:
                 on_token(char)
@@ -128,7 +128,7 @@ def _sequence_sampler(outputs, seen):
     """Answers with each output in turn and records each prompt and temperature."""
     queue = list(outputs)
 
-    def sample(model, tokenizer, input_ids, *, max_tokens, temperature, on_token=None):
+    def sample(model, tokenizer, input_ids, *, max_tokens, temperature, on_token=None, sampling=None):
         output = queue.pop(0) if len(queue) > 1 else queue[0]
         seen.append((tokenizer.decode(input_ids), temperature))
         for char in output:

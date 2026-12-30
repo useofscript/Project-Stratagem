@@ -19,11 +19,29 @@ CUDA is selected automatically when PyTorch detects it; use --device cpu or
 
 - GET /health: readiness and compute device.
 - GET /v1/models: OpenAI-compatible model list.
-- POST /v1/chat/completions: OpenAI-style messages, model, max_tokens (1-512),
-  temperature (>0 to 2), and stream.
+- POST /v1/chat/completions: OpenAI-style messages, model, max_tokens
+  (1-2048), stream, and the sampling settings below.
 - GET /api/version, GET /api/tags, POST /api/show: small Ollama-compatible
   discovery endpoints so the existing Stratagem bridge can inspect the native
   model and its context length.
+
+### Sampling settings
+
+All optional. A request that leaves one out gets the server default, which is
+tuned to stop the small model looping (`sampling.SERVER_DEFAULTS`).
+
+| Setting | Range | Server default | What it does |
+| --- | --- | --- | --- |
+| `temperature` | 0 to 2 | 0.8 | How adventurous the picks are; 0 always takes the likeliest piece |
+| `top_p` | 0.01 to 1 | 0.95 | Only pick from the likeliest pieces that add up to this share |
+| `top_k` | 0 to 1000 | 0 (off) | Only pick from this many likeliest pieces |
+| `repetition_penalty` (also `rep_pen`, `repeat_penalty`) | 1 to 2 | 1.1 | Makes pieces already in the last 512 less likely (never the end marker) |
+| `frequency_penalty` | -2 to 2 | 0 | OpenAI's: lower a piece by this much for each time it is in the answer |
+| `presence_penalty` | -2 to 2 | 0 | OpenAI's: lower a piece by this much once it is in the answer |
+| `stop` | string or up to 8 strings | none | The answer ends before the first of these, which is never sent |
+
+The report card and the chat session's sample answers call the generator
+with plain temperature, so their scores stay comparable with earlier ones.
 
 Both non-streaming JSON and Server-Sent Events are supported. With
 stream=true each piece of the answer is sent as soon as it is written.
