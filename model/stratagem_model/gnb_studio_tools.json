@@ -1,0 +1,627 @@
+{
+ "about": "Guts & Bolts Studio's MCP tools as its tools/list gives them (Studio 0.8.3): name, short title and argument names (sorted, as the desktop app stores them). The app shows the model the title, not Studio's long description (src/gnb_studio.rs).",
+ "server_name": "guts-and-bolts-studio",
+ "studio_version": "0.8.3",
+ "tools": [
+  {
+   "name": "get_engine_info",
+   "title": "Learn how Guts and Bolts works",
+   "arguments": [
+    "topic"
+   ],
+   "read_only": true
+  },
+  {
+   "name": "get_game_tree",
+   "title": "Show the game's object tree",
+   "arguments": [
+    "depth",
+    "root"
+   ],
+   "read_only": true
+  },
+  {
+   "name": "find_objects",
+   "title": "Search for objects",
+   "arguments": [
+    "class",
+    "limit",
+    "name",
+    "tag",
+    "under"
+   ],
+   "read_only": true
+  },
+  {
+   "name": "insert_object",
+   "title": "Create an object",
+   "arguments": [
+    "kind",
+    "name",
+    "parent"
+   ],
+   "read_only": false
+  },
+  {
+   "name": "delete_object",
+   "title": "Delete an object",
+   "arguments": [
+    "object"
+   ],
+   "read_only": false
+  },
+  {
+   "name": "get_object",
+   "title": "Read an object's properties",
+   "arguments": [
+    "object"
+   ],
+   "read_only": true
+  },
+  {
+   "name": "set_property",
+   "title": "Change one property",
+   "arguments": [
+    "object",
+    "property",
+    "value"
+   ],
+   "read_only": false
+  },
+  {
+   "name": "find_and_change",
+   "title": "Find many objects and change them all",
+   "arguments": [
+    "apply",
+    "change",
+    "has_tag",
+    "inside_selection",
+    "kind",
+    "name_contains",
+    "not_tag",
+    "where"
+   ],
+   "read_only": false
+  },
+  {
+   "name": "select",
+   "title": "Select objects in Studio",
+   "arguments": [
+    "objects"
+   ],
+   "read_only": false
+  },
+  {
+   "name": "create_script",
+   "title": "Create a script with code",
+   "arguments": [
+    "name",
+    "parent",
+    "source",
+    "type"
+   ],
+   "read_only": false
+  },
+  {
+   "name": "visual_script",
+   "title": "Make a script from blocks (Visual Scripting)",
+   "arguments": [
+    "action",
+    "graph",
+    "name",
+    "object",
+    "parent"
+   ],
+   "read_only": false
+  },
+  {
+   "name": "generate_level",
+   "title": "Make a level from a seed (dungeon or obby)",
+   "arguments": [
+    "at",
+    "coins",
+    "count",
+    "dry_run",
+    "props",
+    "replace",
+    "room_max",
+    "room_min",
+    "seed",
+    "style",
+    "tries",
+    "wall_height"
+   ],
+   "read_only": false
+  },
+  {
+   "name": "read_script",
+   "title": "Read a script's code",
+   "arguments": [
+    "object"
+   ],
+   "read_only": true
+  },
+  {
+   "name": "edit_script",
+   "title": "Change a script's code",
+   "arguments": [
+    "new",
+    "object",
+    "old",
+    "source"
+   ],
+   "read_only": false
+  },
+  {
+   "name": "run_lua",
+   "title": "Run Lua now (Command Bar)",
+   "arguments": [
+    "code",
+    "side",
+    "wait"
+   ],
+   "read_only": false
+  },
+  {
+   "name": "playtest",
+   "title": "Start or stop a playtest",
+   "arguments": [
+    "action"
+   ],
+   "read_only": false
+  },
+  {
+   "name": "script_history",
+   "title": "See what scripts changed during a playtest",
+   "arguments": [
+    "action",
+    "kind",
+    "limit",
+    "object",
+    "script"
+   ],
+   "read_only": false
+  },
+  {
+   "name": "compare_scenes",
+   "title": "Compare this game with another saved version, and merge",
+   "arguments": [
+    "action",
+    "base",
+    "changes",
+    "name",
+    "other"
+   ],
+   "read_only": false
+  },
+  {
+   "name": "export_model",
+   "title": "Export the game or objects as a 3D model or Roblox file",
+   "arguments": [
+    "folder",
+    "format",
+    "name",
+    "objects"
+   ],
+   "read_only": false
+  },
+  {
+   "name": "edit_mesh",
+   "title": "Shape a part's mesh (model it, like Modeling mode)",
+   "arguments": [
+    "object",
+    "steps"
+   ],
+   "read_only": false
+  },
+  {
+   "name": "texture_mesh",
+   "title": "Paint a texture for a mesh",
+   "arguments": [
+    "color",
+    "layers",
+    "object",
+    "size",
+    "unwrap"
+   ],
+   "read_only": false
+  },
+  {
+   "name": "make_accessory",
+   "title": "Make a part or model a hat (or other accessory)",
+   "arguments": [
+    "kind",
+    "name",
+    "object",
+    "offset"
+   ],
+   "read_only": false
+  },
+  {
+   "name": "build",
+   "title": "Build many parts at once (a map, a house, a bridge)",
+   "arguments": [
+    "at",
+    "into",
+    "model",
+    "parent",
+    "parts"
+   ],
+   "read_only": false
+  },
+  {
+   "name": "terrain",
+   "title": "Make and shape terrain (hills, valleys, paths, water)",
+   "arguments": [
+    "action",
+    "brush",
+    "height",
+    "hills",
+    "level",
+    "material",
+    "points",
+    "position",
+    "radius",
+    "seed",
+    "size",
+    "strength"
+   ],
+   "read_only": false
+  },
+  {
+   "name": "create_ui",
+   "title": "Make a whole screen UI in one go (menus, HUDs, shops)",
+   "arguments": [
+    "parent",
+    "ui"
+   ],
+   "read_only": false
+  },
+  {
+   "name": "add_game_system",
+   "title": "Add a ready-made game system (leaderboard, rounds, teams, shop...)",
+   "arguments": [
+    "amount",
+    "at",
+    "currency",
+    "intermission",
+    "items",
+    "map",
+    "min_players",
+    "mode",
+    "name",
+    "respawn",
+    "round_time",
+    "save",
+    "spawns",
+    "spread",
+    "stat",
+    "stats",
+    "system",
+    "teams",
+    "title"
+   ],
+   "read_only": false
+  },
+  {
+   "name": "set_atmosphere",
+   "title": "Set the time of day, sky mood, fog and weather",
+   "arguments": [
+    "ambient",
+    "brightness",
+    "clock_time",
+    "fog",
+    "fog_color",
+    "fog_density",
+    "preset",
+    "sun_color",
+    "weather",
+    "weather_intensity"
+   ],
+   "read_only": false
+  },
+  {
+   "name": "physics_replay",
+   "title": "Record the physics, look at any moment, save physics tests",
+   "arguments": [
+    "action",
+    "frame",
+    "name",
+    "seconds",
+    "test",
+    "time",
+    "tolerance"
+   ],
+   "read_only": false
+  },
+  {
+   "name": "playtest_input",
+   "title": "Press keys and click buttons in a playtest",
+   "arguments": [
+    "action",
+    "button",
+    "key",
+    "keys",
+    "part",
+    "seconds",
+    "text",
+    "wait"
+   ],
+   "read_only": false
+  },
+  {
+   "name": "save_game",
+   "title": "Save the game (File > Save / Save As)",
+   "arguments": [
+    "action",
+    "name",
+    "overwrite",
+    "path"
+   ],
+   "read_only": false
+  },
+  {
+   "name": "multiplayer_test",
+   "title": "Test with several players",
+   "arguments": [
+    "action",
+    "from",
+    "lines",
+    "players"
+   ],
+   "read_only": false
+  },
+  {
+   "name": "get_output",
+   "title": "Read the Output window",
+   "arguments": [
+    "lines",
+    "run"
+   ],
+   "read_only": true
+  },
+  {
+   "name": "phone_check",
+   "title": "Check the game against a phone's limits",
+   "arguments": [
+    "device"
+   ],
+   "read_only": true
+  },
+  {
+   "name": "network_sim",
+   "title": "Test multiplayer over a slow connection",
+   "arguments": [
+    "action",
+    "jitter_ms",
+    "kbps",
+    "latency_ms",
+    "loss_percent",
+    "preset"
+   ],
+   "read_only": false
+  },
+  {
+   "name": "stress_test",
+   "title": "Stress test the game on a weaker device",
+   "arguments": [
+    "background",
+    "crates",
+    "device",
+    "seconds"
+   ],
+   "read_only": true
+  },
+  {
+   "name": "make_animation",
+   "title": "Make an animation from words",
+   "arguments": [
+    "keyframes",
+    "loop",
+    "name",
+    "prompt",
+    "rig"
+   ],
+   "read_only": false
+  },
+  {
+   "name": "get_errors",
+   "title": "Read errors and warnings",
+   "arguments": [
+    "include_warnings",
+    "lines",
+    "run"
+   ],
+   "read_only": true
+  },
+  {
+   "name": "diagnose_object",
+   "title": "Find problems with an object",
+   "arguments": [
+    "object",
+    "recursive"
+   ],
+   "read_only": true
+  },
+  {
+   "name": "analyze_scene_performance",
+   "title": "Audit likely scene performance hotspots",
+   "arguments": [],
+   "read_only": true
+  },
+  {
+   "name": "analyze_script_dependencies",
+   "title": "Map script and ModuleScript dependencies",
+   "arguments": [],
+   "read_only": true
+  },
+  {
+   "name": "lua_debugger",
+   "title": "Pause scripts at breakpoints and step",
+   "arguments": [
+    "action",
+    "line",
+    "object"
+   ],
+   "read_only": false
+  },
+  {
+   "name": "validate_scene",
+   "title": "Check the whole game for problems",
+   "arguments": [
+    "include_info",
+    "limit"
+   ],
+   "read_only": true
+  },
+  {
+   "name": "create_physical_object",
+   "title": "Create a physics object in one step",
+   "arguments": [
+    "anchored",
+    "can_collide",
+    "color",
+    "density",
+    "elasticity",
+    "friction",
+    "material",
+    "name",
+    "parent",
+    "position",
+    "shape",
+    "size"
+   ],
+   "read_only": false
+  },
+  {
+   "name": "spawn_explosion",
+   "title": "Set off an explosion now",
+   "arguments": [
+    "destroy",
+    "fire",
+    "hurts",
+    "position",
+    "power",
+    "radius",
+    "visible"
+   ],
+   "read_only": false
+  },
+  {
+   "name": "bake_navmesh",
+   "title": "Bake the navigation mesh",
+   "arguments": [
+    "show"
+   ],
+   "read_only": false
+  },
+  {
+   "name": "find_path",
+   "title": "Find a walking route",
+   "arguments": [
+    "agent_height",
+    "agent_radius",
+    "can_jump",
+    "from",
+    "to"
+   ],
+   "read_only": true
+  },
+  {
+   "name": "walk_character_to",
+   "title": "Make a character walk somewhere",
+   "arguments": [
+    "character",
+    "to"
+   ],
+   "read_only": false
+  },
+  {
+   "name": "get_runtime_state",
+   "title": "See the running game's state",
+   "arguments": [
+    "moving_limit"
+   ],
+   "read_only": true
+  },
+  {
+   "name": "ai_activity",
+   "title": "See everything you changed",
+   "arguments": [
+    "action",
+    "limit"
+   ],
+   "read_only": false
+  },
+  {
+   "name": "checkpoint",
+   "title": "Save or restore a save point",
+   "arguments": [
+    "action",
+    "name"
+   ],
+   "read_only": false
+  },
+  {
+   "name": "redo",
+   "title": "Redo what was undone",
+   "arguments": [],
+   "read_only": false
+  },
+  {
+   "name": "screenshot",
+   "title": "Take a picture of the game (with its UI) or from any angle",
+   "arguments": [
+    "camera",
+    "height",
+    "ui",
+    "width"
+   ],
+   "read_only": true
+  },
+  {
+   "name": "camera",
+   "title": "See or move Studio's camera",
+   "arguments": [
+    "action",
+    "field_of_view",
+    "look_at",
+    "object",
+    "position"
+   ],
+   "read_only": false
+  },
+  {
+   "name": "publish_game",
+   "title": "Publish the game to Guts&Bolts",
+   "arguments": [
+    "action",
+    "confirm",
+    "description",
+    "mode",
+    "name"
+   ],
+   "read_only": false
+  },
+  {
+   "name": "manage_game",
+   "title": "Look after the published game on Guts&Bolts",
+   "arguments": [
+    "action",
+    "fields",
+    "game",
+    "job",
+    "pass"
+   ],
+   "read_only": false
+  },
+  {
+   "name": "undo",
+   "title": "Undo the last change",
+   "arguments": [
+    "steps"
+   ],
+   "read_only": false
+  }
+ ]
+}

@@ -58,11 +58,14 @@ DEFAULT_CONTEXT = 512
 # 6: server_stats and server_job practice added (server_practice.py).
 # 7: messages that OASST's volunteers rated low quality, spam, rude or off-task left out.
 # 8: Guts & Bolts game planning practice added (game_design.py).
-DATA_FORMAT = 8
+# 9: building, testing and fixing games with Guts & Bolts Studio's tools (studio_practice.py);
+#    every game is now one Model the build tool makes.
+DATA_FORMAT = 9
 TOOL_PRACTICE_SHARE = 0.25  # generated tool conversations, per human-written one
 TOOL_SKILLS_SHARE = 0.15  # generated run_python / search_memory / second-try chats, per human-written one
 SERVER_PRACTICE_SHARE = 0.04  # generated server_stats / server_job chats, per human-written one
 GAME_PLANNING_SHARE = 0.05  # generated Guts & Bolts game plans, per human-written one
+STUDIO_PRACTICE_SHARE = 0.05  # generated Guts & Bolts Studio build / test / fix chats, per human-written one
 TOOL_LIST_SHARE = 0.2  # human-written conversations also shown with a tool list
 # Maths, per human-written conversation: generated worked examples and
 # calculator calls, and GSM8K's human-written word problems (training split).
@@ -343,7 +346,7 @@ def prepare_chat_data(out_dir: Path, trees_path: Path, source: dict[str, Any], *
     records, counts = build_records(read_trees(trees_path), context=context, seed=seed)
     if not records:
         raise ChatDataError("no chat conversations fit the model's context")
-    from . import game_design, math_data, server_practice, tool_data, tool_skills  # torch-free parts only
+    from . import game_design, math_data, server_practice, studio_practice, tool_data, tool_skills  # torch-free
 
     rng = random.Random(seed + 1)
     shown_with_tools = 0
@@ -371,7 +374,10 @@ def prepare_chat_data(out_dir: Path, trees_path: Path, source: dict[str, Any], *
     # Planning small Guts & Bolts games step by step (docs/GAME_BUILDING.md).
     games = game_design.generate(max(1, int(human * GAME_PLANNING_SHARE)), context=context, seed=seed,
                                  is_held_out=math_data.is_held_out)
-    records += practice + skills + server + games + maths
+    # Building, testing and fixing them with Guts & Bolts Studio's tools.
+    studio = studio_practice.generate(max(1, int(human * STUDIO_PRACTICE_SHARE)), context=context, seed=seed,
+                                      is_held_out=math_data.is_held_out)
+    records += practice + skills + server + games + studio + maths
     from . import gnb_knowledge
 
     gnb = gnb_knowledge.pack_records(gnb_dir, context) if gnb_dir is not None else None
@@ -386,6 +392,7 @@ def prepare_chat_data(out_dir: Path, trees_path: Path, source: dict[str, Any], *
     counts["tool_skills_practice"] = len(skills)
     counts["server_practice"] = len(server)
     counts["game_planning_practice"] = len(games)
+    counts["studio_practice"] = len(studio)
     counts.update(maths_counts)
     if gnb is not None:
         counts["gnb_practice"] = len(gnb["records"])
@@ -407,6 +414,8 @@ def prepare_chat_data(out_dir: Path, trees_path: Path, source: dict[str, Any], *
                                "written_by": "templates and made-up servers in server_practice.py, in the app's own wording"})
     sources["sources"].append({"name": game_design.SOURCE, "license": game_design.LICENSE, "count": len(games),
                                "written_by": "templates in game_design.py; scripts written for Guts & Bolts' own API"})
+    sources["sources"].append({"name": studio_practice.SOURCE, "license": studio_practice.LICENSE, "count": len(studio),
+                               "written_by": "templates in studio_practice.py; Studio's own tool list and error wording"})
     if maths_counts["maths_gsm8k"]:
         sources["sources"].append({"name": math_data.GSM8K_NAME, "url": math_data.GSM8K_URL,
                                    "file": math_data.GSM8K_TRAIN_URL, "license": math_data.GSM8K_LICENSE,

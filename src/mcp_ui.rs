@@ -10,6 +10,7 @@ pub(crate) struct McpUiState {
     pub new_command: String,
     pub new_args: String,
     pub form_error: String,
+    pub form_hint: String,
     pub checks: HashMap<String, mpsc::Receiver<Result<CheckResult, String>>>,
     pub status: HashMap<String, String>,
 }
@@ -58,7 +59,10 @@ impl StratagemApp {
                     let count = found.tools.len();
                     let name = if found.server_name.is_empty() { String::new() } else { format!(" ({})", found.server_name) };
                     if let Some(server) = self.settings.mcp_servers.iter_mut().find(|server| server.id == id) {
-                        server.tools = mcp::merge_tools(&server.tools, found.tools);
+                        let studio = crate::gnb_studio::is_studio(server) || found.server_name == crate::gnb_studio::SERVER_NAME;
+                        let tools = if studio { crate::gnb_studio::short_descriptions(found.tools) } else { found.tools };
+                        server.tools = mcp::merge_tools(&server.tools, tools);
+                        crate::gnb_studio::apply_starting_permissions(server);
                     }
                     self.mcp.status.insert(id.clone(), format!("Started fine{name} and offers {count} tool{}. Save to keep the list.", if count == 1 { "" } else { "s" }));
                     self.log(format!("MCP server {id} checked: {count} tools."));
@@ -109,6 +113,7 @@ impl StratagemApp {
                 self.mcp.new_command.clear();
                 self.mcp.new_args.clear();
                 self.mcp.form_error.clear();
+                self.mcp.form_hint.clear();
                 self.save_settings();
             }
             Err(error) => self.mcp.form_error = error,
@@ -203,6 +208,10 @@ impl StratagemApp {
                     if let Some(status) = self.mcp.status.get(&server.id) {
                         ui.label(RichText::new(status).size(12.0).color(AMBER));
                     }
+                    let studio = crate::gnb_studio::is_studio(server);
+                    if studio {
+                        ui.label(RichText::new("Guts & Bolts Studio: it must be open, with \"Let AI apps use Studio (MCP)\" switched on in its Assistant tab.").size(11.5).color(MUTED));
+                    }
                     if !server.tools.is_empty() {
                         ui.add_space(4.0);
                         ui.label(RichText::new(format!("TOOLS ({})", server.tools.len())).size(10.0).strong().color(MUTED));
@@ -217,6 +226,10 @@ impl StratagemApp {
                                         ui.add(egui::Label::new(RichText::new(short).size(11.0).color(MUTED)).wrap());
                                     }
                                 });
+                                if studio && crate::gnb_studio::ALWAYS_ASK.contains(&tool.name.as_str()) {
+                                    ui.label(RichText::new("Always asks").size(11.0).color(AMBER))
+                                        .on_hover_text("Saving can write over a game file on this PC, so it asks every time.");
+                                }
                                 let before = tool.permission;
                                 tool_picker(ui, ("mcp-tool", index, tool_index), &mut tool.permission);
                                 changed |= before != tool.permission;
@@ -264,9 +277,27 @@ impl StratagemApp {
                         self.mcp.new_command = "npx".to_owned();
                         self.mcp.new_args = mcp::join_args(&["-y".to_owned(), "@modelcontextprotocol/server-filesystem".to_owned(), documents.to_string_lossy().into_owned()]);
                         self.mcp.form_error.clear();
+                        self.mcp.form_hint.clear();
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    let hover = "Lets Stratagem build and test games in Guts & Bolts Studio. Studio must be open with \"Let AI apps use Studio (MCP)\" switched on in its Assistant tab.";
+                    if ui.small_button("Fill in Guts & Bolts Studio").on_hover_text(hover).clicked() {
+                        let found = crate::gnb_studio::find_program();
+                        self.mcp.new_id = crate::gnb_studio::SERVER_ID.to_owned();
+                        self.mcp.new_command = found
+                            .as_ref()
+                            .map(|path| path.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        self.mcp.new_args = crate::gnb_studio::BRIDGE_ARG.to_owned();
+                        self.mcp.form_error.clear();
+                        self.mcp.form_hint = if found.is_some() { String::new() } else { crate::gnb_studio::WHERE_IS_IT.to_owned() };
                     }
                 });
                 ui.label(RichText::new("Put quotes around anything with spaces in it. Adding a server doesn't start it; Check & list tools starts it for a moment, asks for its tool list, then closes it.").size(11.0).color(MUTED));
+                if !self.mcp.form_hint.is_empty() {
+                    ui.label(RichText::new(&self.mcp.form_hint).size(11.5).color(AMBER));
+                }
                 if !self.mcp.form_error.is_empty() {
                     ui.label(RichText::new(&self.mcp.form_error).color(RED));
                 }

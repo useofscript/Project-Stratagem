@@ -105,7 +105,7 @@ pub fn catalog(servers: &[McpServer]) -> Vec<ToolSpec> {
                 description: tool.description.clone(),
                 arguments: tool.arguments.clone(),
                 source: Source::Mcp { server: server.id.clone() },
-                keywords: String::new(),
+                keywords: if crate::gnb_studio::is_studio(server) { crate::gnb_studio::keywords(&tool.name).to_owned() } else { String::new() },
                 permission,
             });
         }

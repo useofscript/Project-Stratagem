@@ -1,0 +1,727 @@
+{
+ "about": "Short answers the desktop app gives Stratagem for Guts & Bolts Studio tools (src/gnb_studio.rs answer) and the practice chats write (studio_practice.answer). The structured results come from a real Studio 0.8.3 run, plus a few written by hand.",
+ "test_game": [
+  {
+   "seconds": 5,
+   "errors": {
+    "current_run": 11,
+    "error_count": 7,
+    "errors": [
+     {
+      "run": 11,
+      "text": "Workspace.ServerScriptService.Broken:2: ')' expected near <eof>",
+      "time": "20:33:39"
+     },
+     {
+      "run": 11,
+      "text": "Workspace.ServerScriptService.E_missing_end:6: unexpected symbol near ')'",
+      "time": "20:33:39"
+     },
+     {
+      "run": 11,
+      "text": "Workspace.ServerScriptService.E_wrong_name:2: attempt to index a nil value (local 'door')",
+      "time": "20:33:39"
+     },
+     {
+      "run": 11,
+      "text": "Workspace.ServerScriptService.E_typo_gui:1: attempt to call a nil value (field 'Lable')",
+      "time": "20:33:39"
+     },
+     {
+      "run": 11,
+      "text": "Workspace.ServerScriptService.E_bad_prop:2: 'Colour' can't be set on Part \"Part\"",
+      "time": "20:33:39"
+     },
+     {
+      "run": 11,
+      "text": "Workspace.ServerScriptService.E_number_concat:2: attempt to concatenate a nil value (local 'found')",
+      "time": "20:33:39"
+     },
+     {
+      "run": 11,
+      "text": "Workspace.ServerScriptService.E_call_nil:2: attempt to index a nil value (local 'pad')",
+      "time": "20:33:39"
+     }
+    ],
+    "latest_run": 11,
+    "operation": "get_errors",
+    "playing": true,
+    "run": 11,
+    "success": true,
+    "warning_count": 0,
+    "warnings": []
+   },
+   "answer": "Played the game for 5 seconds. 7 errors:\n- Workspace.ServerScriptService.Broken:2: ')' expected near <eof>\n- Workspace.ServerScriptService.E_missing_end:6: unexpected symbol near ')'\n- Workspace.ServerScriptService.E_wrong_name:2: attempt to index a nil value (local 'door')\n- and 4 more"
+  },
+  {
+   "seconds": 8,
+   "errors": {
+    "current_run": 1,
+    "error_count": 0,
+    "errors": [],
+    "latest_run": 1,
+    "operation": "get_errors",
+    "playing": true,
+    "run": 1,
+    "success": true,
+    "warning_count": 0,
+    "warnings": []
+   },
+   "answer": "Played the game for 8 seconds. No errors."
+  },
+  {
+   "seconds": 1,
+   "errors": {
+    "success": false,
+    "error": {
+     "message": "Studio is busy."
+    }
+   },
+   "answer": "Played the game for 1 second. Couldn't read the errors. Error: Studio is busy."
+  }
+ ],
+ "cases": [
+  {
+   "name": "create_bad_syntax",
+   "tool": "create_script",
+   "structured": {
+    "class": "Script",
+    "name": "Broken",
+    "object_id": "#1170",
+    "operation": "create_script",
+    "parent_id": "#265",
+    "path": "ServerScriptService.Broken",
+    "resulting_state": {
+     "Enabled": true,
+     "class": "Script",
+     "lines": 2,
+     "name": "Broken",
+     "object_id": "#1170",
+     "parent_id": "#265",
+     "path": "ServerScriptService.Broken"
+    },
+    "success": true,
+    "syntax": {
+     "error": "Broken:2: ')' expected near <eof>",
+     "ok": false
+    },
+    "warnings": [
+     "The script has a syntax error and won't run until it's fixed."
+    ]
+   },
+   "answer": "Made Script Broken (#1170) in ServerScriptService. Syntax error: Broken:2: ')' expected near <eof>"
+  },
+  {
+   "name": "create_runtime_err",
+   "tool": "create_script",
+   "structured": {
+    "class": "Script",
+    "name": "Oops",
+    "object_id": "#1171",
+    "operation": "create_script",
+    "parent_id": "#265",
+    "path": "ServerScriptService.Oops",
+    "resulting_state": {
+     "Enabled": true,
+     "class": "Script",
+     "lines": 3,
+     "name": "Oops",
+     "object_id": "#1171",
+     "parent_id": "#265",
+     "path": "ServerScriptService.Oops"
+    },
+    "success": true,
+    "syntax": {
+     "ok": true
+    }
+   },
+   "answer": "Made Script Oops (#1171) in ServerScriptService. No syntax errors."
+  },
+  {
+   "name": "playtest_start",
+   "tool": "playtest",
+   "structured": {
+    "mode": "play",
+    "note": "Scripts and physics are running. Check get_errors, get_runtime_state, get_object and screenshot, then stop.",
+    "operation": "playtest",
+    "paused": false,
+    "playing": true,
+    "success": true
+   },
+   "answer": "Playtest running."
+  },
+  {
+   "name": "get_errors",
+   "tool": "get_errors",
+   "structured": {
+    "current_run": 10,
+    "error_count": 2,
+    "errors": [
+     {
+      "run": 10,
+      "text": "Workspace.ServerScriptService.Broken:2: ')' expected near <eof>",
+      "time": "20:31:32"
+     },
+     {
+      "run": 10,
+      "text": "Workspace.ServerScriptService.Oops:2: attempt to index a nil value (local 'door')",
+      "time": "20:31:32"
+     }
+    ],
+    "latest_run": 10,
+    "operation": "get_errors",
+    "playing": true,
+    "run": 10,
+    "success": true,
+    "warning_count": 0,
+    "warnings": []
+   },
+   "answer": "2 errors:\n- Workspace.ServerScriptService.Broken:2: ')' expected near <eof>\n- Workspace.ServerScriptService.Oops:2: attempt to index a nil value (local 'door')"
+  },
+  {
+   "name": "playtest_stop",
+   "tool": "playtest",
+   "structured": {
+    "mode": "editing",
+    "note": "Stopped. The game is back exactly how it was before Play.",
+    "operation": "playtest",
+    "paused": false,
+    "playing": false,
+    "success": true
+   },
+   "answer": "Playtest stopped. The game is back how it was before Play."
+  },
+  {
+   "name": "read_script",
+   "tool": "read_script",
+   "structured": {
+    "class": "Script",
+    "lines": 3,
+    "object_id": "#1171",
+    "operation": "read_script",
+    "source": "local door = workspace:FindFirstChild('Gate')\ndoor.Transparency = 1\n",
+    "success": true
+   },
+   "answer": "#1171 (3 lines):\nlocal door = workspace:FindFirstChild('Gate')\ndoor.Transparency = 1"
+  },
+  {
+   "name": "edit_script",
+   "tool": "edit_script",
+   "structured": {
+    "object_id": "#1171",
+    "operation": "edit_script",
+    "resulting_state": {
+     "Enabled": true,
+     "class": "Script",
+     "lines": 3,
+     "name": "Oops",
+     "object_id": "#1171",
+     "parent_id": "#265",
+     "path": "ServerScriptService.Oops"
+    },
+    "success": true,
+    "syntax": {
+     "ok": true
+    }
+   },
+   "answer": "Changed ServerScriptService.Oops (#1171). No syntax errors."
+  },
+  {
+   "name": "edit_bad_old",
+   "tool": "edit_script",
+   "structured": {
+    "error": {
+     "code": "TEXT_NOT_FOUND",
+     "message": "`old` isn't in the script.",
+     "recoverable": true,
+     "suggested_action": "read_script and copy the text exactly (spaces and line breaks matter)."
+    },
+    "operation": "edit_script",
+    "success": false
+   },
+   "answer": "Error: `old` isn't in the script. read_script and copy the text exactly (spaces and line breaks matter)."
+  },
+  {
+   "name": "not_found",
+   "tool": "get_object",
+   "structured": {
+    "error": {
+     "code": "OBJECT_NOT_FOUND",
+     "message": "No object Workspace.Nope exists.",
+     "recoverable": true,
+     "suggested_action": "Search with find_objects or get_game_tree and use the object_id it returns."
+    },
+    "operation": "get_object",
+    "success": false
+   },
+   "answer": "Error: No object Workspace.Nope exists. Search with find_objects or get_game_tree and use the object_id it returns."
+  },
+  {
+   "name": "save_status",
+   "tool": "save_game",
+   "structured": {
+    "file": "",
+    "games_folder": "/home/claude/guts-bolts/guts-bolts/build/games",
+    "operation": "save_game",
+    "published_id": "",
+    "saved": false,
+    "success": true,
+    "unsaved_changes": true
+   },
+   "answer": "Not saved to a file yet."
+  },
+  {
+   "name": "validate",
+   "tool": "validate_scene",
+   "structured": {
+    "error_count": 1,
+    "findings": [
+     {
+      "code": "SYNTAX_ERROR",
+      "fix": "read_script, then fix it with edit_script.",
+      "message": "Lua syntax error: Broken:2: ')' expected near <eof>. It won't run at all.",
+      "name": "Broken",
+      "object_id": "#1170",
+      "severity": "error"
+     }
+    ],
+    "object_count": 89,
+    "ok": false,
+    "operation": "validate_scene",
+    "recent_output_errors": 3,
+    "script_count": 14,
+    "success": true,
+    "warning_count": 0,
+    "warnings": [
+     "The Output has recent errors: read them with get_errors."
+    ]
+   },
+   "answer": "1 problem:\n- Lua syntax error: Broken:2: ')' expected near <eof>. It won't run at all."
+  },
+  {
+   "name": "insert",
+   "tool": "insert_object",
+   "structured": {
+    "error": {
+     "code": "INVALID_INPUT",
+     "message": "`kind` is missing.",
+     "recoverable": true,
+     "suggested_action": "Give a class like Part, Model, Script or PointLight."
+    },
+    "operation": "insert_object",
+    "success": false
+   },
+   "answer": "Error: `kind` is missing. Give a class like Part, Model, Script or PointLight."
+  },
+  {
+   "name": "get_output",
+   "tool": "get_output",
+   "structured": {
+    "current_run": 0,
+    "latest_run": 10,
+    "lines": [
+     {
+      "level": "studio",
+      "run": 10,
+      "text": "Game started (run 10).",
+      "time": "20:31:32"
+     },
+     {
+      "level": "info",
+      "run": 10,
+      "text": "Hello world! The game has started.",
+      "time": "20:31:32"
+     },
+     {
+      "level": "error",
+      "run": 10,
+      "text": "Workspace.ServerScriptService.Broken:2: ')' expected near <eof>",
+      "time": "20:31:32"
+     },
+     {
+      "level": "error",
+      "run": 10,
+      "text": "Workspace.ServerScriptService.Oops:2: attempt to index a nil value (local 'door')",
+      "time": "20:31:32"
+     },
+     {
+      "level": "studio",
+      "run": 10,
+      "text": "Game stopped - everything is back to how it was.",
+      "time": "20:31:36"
+     }
+    ],
+    "operation": "get_output",
+    "playing": false,
+    "run": "all",
+    "success": true
+   },
+   "answer": "Game started (run 10).\nHello world! The game has started.\nWorkspace.ServerScriptService.Broken:2: ')' expected near <eof>\nWorkspace.ServerScriptService.Oops:2: attempt to index a nil value (local 'door')\nGame stopped - everything is back to how it was."
+  },
+  {
+   "name": "build_bad",
+   "tool": "build",
+   "structured": {
+    "error": {
+     "code": "INVALID_ENUM_VALUE",
+     "message": "Part 0: \"Cheese\" isn't a material.",
+     "part_index": 0,
+     "recoverable": true,
+     "suggested_action": "Use one of valid_choices. Nothing was built.",
+     "valid_choices": [
+      "Plastic",
+      "Metal",
+      "Neon",
+      "Wood",
+      "Glass",
+      "Concrete",
+      "Ice",
+      "Sand",
+      "Grass",
+      "Brick",
+      "Fabric",
+      "Slate",
+      "Granite",
+      "Marble",
+      "Cobblestone",
+      "Foil",
+      "DiamondPlate",
+      "SmoothPlastic"
+     ]
+    },
+    "operation": "build",
+    "success": false
+   },
+   "answer": "Error: Part 0: \"Cheese\" isn't a material. Use one of valid_choices. Nothing was built. Choices: Plastic, Metal, Neon, Wood, Glass, Concrete, Ice, Sand."
+  },
+  {
+   "name": "build",
+   "tool": "build",
+   "structured": {
+    "bounds": {
+     "max": [
+      20.0,
+      5.5,
+      10.0
+     ],
+     "min": [
+      -20.0,
+      -0.5,
+      -70.0
+     ]
+    },
+    "count": 8,
+    "object_id": "#63",
+    "operation": "build",
+    "parts": [
+     {
+      "name": "Lava",
+      "object_id": "#64"
+     },
+     {
+      "name": "Platform1",
+      "object_id": "#65"
+     },
+     {
+      "name": "Platform2",
+      "object_id": "#66"
+     },
+     {
+      "name": "Platform3",
+      "object_id": "#67"
+     },
+     {
+      "name": "Platform4",
+      "object_id": "#68"
+     },
+     {
+      "name": "Platform5",
+      "object_id": "#69"
+     },
+     {
+      "name": "Platform6",
+      "object_id": "#70"
+     },
+     {
+      "name": "FinishPad",
+      "object_id": "#71"
+     }
+    ],
+    "path": "Workspace.Obby",
+    "success": true
+   },
+   "answer": "Built 8 parts in Workspace.Obby (#63)."
+  },
+  {
+   "name": "errors_none",
+   "tool": "get_errors",
+   "structured": {
+    "current_run": 1,
+    "error_count": 0,
+    "errors": [],
+    "latest_run": 1,
+    "operation": "get_errors",
+    "playing": true,
+    "run": 1,
+    "success": true,
+    "warning_count": 0,
+    "warnings": []
+   },
+   "answer": "No errors."
+  },
+  {
+   "name": "errors_many",
+   "tool": "get_errors",
+   "structured": {
+    "current_run": 11,
+    "error_count": 7,
+    "errors": [
+     {
+      "run": 11,
+      "text": "Workspace.ServerScriptService.Broken:2: ')' expected near <eof>",
+      "time": "20:33:39"
+     },
+     {
+      "run": 11,
+      "text": "Workspace.ServerScriptService.E_missing_end:6: unexpected symbol near ')'",
+      "time": "20:33:39"
+     },
+     {
+      "run": 11,
+      "text": "Workspace.ServerScriptService.E_wrong_name:2: attempt to index a nil value (local 'door')",
+      "time": "20:33:39"
+     },
+     {
+      "run": 11,
+      "text": "Workspace.ServerScriptService.E_typo_gui:1: attempt to call a nil value (field 'Lable')",
+      "time": "20:33:39"
+     },
+     {
+      "run": 11,
+      "text": "Workspace.ServerScriptService.E_bad_prop:2: 'Colour' can't be set on Part \"Part\"",
+      "time": "20:33:39"
+     },
+     {
+      "run": 11,
+      "text": "Workspace.ServerScriptService.E_number_concat:2: attempt to concatenate a nil value (local 'found')",
+      "time": "20:33:39"
+     },
+     {
+      "run": 11,
+      "text": "Workspace.ServerScriptService.E_call_nil:2: attempt to index a nil value (local 'pad')",
+      "time": "20:33:39"
+     }
+    ],
+    "latest_run": 11,
+    "operation": "get_errors",
+    "playing": true,
+    "run": 11,
+    "success": true,
+    "warning_count": 0,
+    "warnings": []
+   },
+   "answer": "7 errors:\n- Workspace.ServerScriptService.Broken:2: ')' expected near <eof>\n- Workspace.ServerScriptService.E_missing_end:6: unexpected symbol near ')'\n- Workspace.ServerScriptService.E_wrong_name:2: attempt to index a nil value (local 'door')\n- and 4 more"
+  },
+  {
+   "name": "tree",
+   "tool": "get_game_tree",
+   "structured": {
+    "object_count": 13,
+    "object_id": "#3",
+    "operation": "get_game_tree",
+    "path": "Workspace",
+    "success": true,
+    "tree": "Workspace (Workspace) #3\n  Baseplate (Part) #4\n  SpawnLocation (Part) #5\n  Cube (Part) #6\n  WelcomeScript (Script) #7\n  CandyObby (Model) #63\n    ... 12 more inside\n  SpaceField (Model) #255\n    ... 4 more inside\n  CandyFloor (Model) #262\n    ... 65 more inside\n  HauntedRace (Model) #331\n    ... 6 more inside\n  LavaPuzzle (Model) #339\n    ... 6 more inside\n  ToxicHill (Model) #348\n    ... 6 more inside\n  HauntedTower (Model) #356\n    ... 10 more inside\n  SpaceRamp (Model) #370\n    ... 3 more inside\n",
+    "truncated": false
+   },
+   "answer": "Workspace (Workspace) #3\n  Baseplate (Part) #4\n  SpawnLocation (Part) #5\n  Cube (Part) #6\n  WelcomeScript (Script) #7\n  CandyObby (Model) #63\n    ... 12 more inside\n  SpaceField (Model) #255\n    ... 4 more inside\n  CandyFloor (Model) #262\n    ... 65 more inside\n  HauntedRace (Model) #331\n    ... 6 more inside\n  LavaPuzzle (Model) #339\n    ... 6 more inside\n  ToxicHill (Model) #348\n    ... 6 more inside\n  HauntedTower (Model) #356\n    ... 10 more inside\n  SpaceRamp (Model) #370\n    ... 3 more inside"
+  },
+  {
+   "name": "validate_clean_or_not",
+   "tool": "validate_scene",
+   "structured": {
+    "error_count": 0,
+    "findings": [],
+    "object_count": 191,
+    "ok": true,
+    "operation": "validate_scene",
+    "recent_output_errors": 0,
+    "script_count": 17,
+    "success": true,
+    "warning_count": 0
+   },
+   "answer": "No problems found."
+  },
+  {
+   "name": "insert_ok",
+   "tool": "insert_object",
+   "structured": {
+    "affected_ids": [
+     "#589"
+    ],
+    "class": "Part",
+    "name": "Spawn2",
+    "object_id": "#589",
+    "operation": "insert_object",
+    "parent_id": "#3",
+    "path": "Workspace.Spawn2",
+    "resulting_state": {
+     "Anchored": true,
+     "CanCollide": true,
+     "Color": [
+      0.25,
+      0.6000000238418579,
+      1.0
+     ],
+     "Material": "Plastic",
+     "Orientation": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "Position": [
+      0.0,
+      1.0,
+      0.0
+     ],
+     "Size": [
+      3.0,
+      0.20000000298023224,
+      3.0
+     ],
+     "Transparency": 0.0,
+     "class": "Part",
+     "name": "Spawn2",
+     "object_id": "#589",
+     "parent_id": "#3",
+     "path": "Workspace.Spawn2"
+    },
+    "success": true
+   },
+   "answer": "Made Part Spawn2 (#589) in Workspace."
+  },
+  {
+   "name": "build_warning",
+   "tool": "build",
+   "structured": {
+    "bounds": {
+     "max": [
+      1.0,
+      -29.0,
+      1.0
+     ],
+     "min": [
+      -1.0,
+      -31.0,
+      -1.0
+     ]
+    },
+    "count": 1,
+    "object_id": "#590",
+    "operation": "build",
+    "parts": [
+     {
+      "name": "A",
+      "object_id": "#591"
+     }
+    ],
+    "path": "Workspace.Sunk",
+    "success": true
+   },
+   "answer": "Built 1 part in Workspace.Sunk (#590)."
+  },
+  {
+   "name": "save_as",
+   "tool": "save_game",
+   "structured": {
+    "success": true,
+    "operation": "save_game",
+    "saved": true,
+    "file": "C:\\Users\\you\\Documents\\GutsAndBolts\\games\\Lava Run.gbscene",
+    "unsaved_changes": false
+   },
+   "answer": "Saved to C:\\Users\\you\\Documents\\GutsAndBolts\\games\\Lava Run.gbscene."
+  },
+  {
+   "name": "save_unsaved",
+   "tool": "save_game",
+   "structured": {
+    "success": true,
+    "operation": "save_game",
+    "saved": false,
+    "file": "/home/you/games/Run.gbscene",
+    "unsaved_changes": true
+   },
+   "answer": "/home/you/games/Run.gbscene has unsaved changes."
+  },
+  {
+   "name": "save_up_to_date",
+   "tool": "save_game",
+   "structured": {
+    "success": true,
+    "operation": "save_game",
+    "saved": false,
+    "file": "/home/you/games/Run.gbscene",
+    "unsaved_changes": false
+   },
+   "answer": "/home/you/games/Run.gbscene is up to date."
+  },
+  {
+   "name": "edit_syntax_error",
+   "tool": "edit_script",
+   "structured": {
+    "success": true,
+    "operation": "edit_script",
+    "object_id": "#9",
+    "resulting_state": {
+     "path": "ServerScriptService.Coins"
+    },
+    "syntax": {
+     "ok": false,
+     "error": "Coins:4: 'end' expected near <eof>"
+    }
+   },
+   "answer": "Changed ServerScriptService.Coins (#9). Syntax error: Coins:4: 'end' expected near <eof>"
+  },
+  {
+   "name": "long_source",
+   "tool": "read_script",
+   "structured": {
+    "success": true,
+    "operation": "read_script",
+    "object_id": "#5",
+    "lines": 200,
+    "source": "print('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\n"
+   },
+   "answer": "#5 (200 lines):\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\nprint('x')\npr…"
+  },
+  {
+   "name": "output_empty",
+   "tool": "get_output",
+   "structured": {
+    "success": true,
+    "operation": "get_output",
+    "lines": []
+   },
+   "answer": "The Output is empty."
+  },
+  {
+   "name": "unknown_tool",
+   "tool": "undo",
+   "structured": {
+    "success": true,
+    "operation": "undo"
+   },
+   "answer": null
+  },
+  {
+   "name": "not_an_object",
+   "tool": "build",
+   "structured": [
+    1,
+    2
+   ],
+   "answer": null
+  }
+ ]
+}

@@ -22,6 +22,7 @@ mod balancer;
 mod chat;
 mod chat_list;
 mod chat_ui;
+mod gnb_studio;
 mod idrac;
 mod mcp;
 mod mcp_ui;

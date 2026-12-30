@@ -73,8 +73,11 @@ def encode_messages(
                 text = TEXT_TAIL + content
             body = tokenizer.encode(text)
             token_ids.extend(body)
-            supervised.extend([True] * len(body))
-            assistant_turns += 1
+            # "train": false keeps a message in the chat as context without
+            # teaching it, like a deliberate mistake the next message fixes.
+            learn = message.get("train", True) is not False
+            supervised.extend([learn] * len(body))
+            assistant_turns += learn
         else:
             if not isinstance(content, str) or not content.strip():
                 raise ValueError(f"message {index} content must be a non-empty string")
@@ -88,7 +91,7 @@ def encode_messages(
             supervised.extend([False] * len(body))
 
         token_ids.append(tokenizer.eos_id)
-        supervised.append(role == "assistant")
+        supervised.append(role == "assistant" and message.get("train", True) is not False)
 
     if assistant_turns == 0:
         raise ValueError("conversation must contain at least one assistant message")

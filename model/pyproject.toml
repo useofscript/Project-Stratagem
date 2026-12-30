@@ -45,7 +45,7 @@ where = ["."]
 include = ["stratagem_model*"]
 
 [tool.setuptools.package-data]
-stratagem_model = ["builtin_tools.json", "eval/report_card.jsonl"]
+stratagem_model = ["builtin_tools.json", "gnb_studio_tools.json", "eval/report_card.jsonl"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

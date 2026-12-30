@@ -52,31 +52,72 @@ class Part:
     note: str = ""
     repeat: int = 1
     step: tuple[float, float, float] = (0, 0, 0)
+    rows: int = 1  # rows of the repeated line, each moved by row_step
+    row_step: tuple[float, float, float] = (0, 0, 0)
+    orientation: tuple[float, float, float] | None = None
 
     def line(self) -> str:
         size = " x ".join(_num(v) for v in self.size)
         where = ", ".join(_num(v) for v in self.position)
         text = f"- {self.name}: {self.shape}, {size}, {self.color} {self.material}, at ({where})"
+        if self.orientation:
+            text += ", turned (" + ", ".join(_num(v) for v in self.orientation) + ") degrees"
         if self.repeat > 1:
             step = ", ".join(_num(v) for v in self.step)
             text += f", {self.repeat} of them, each moved by ({step})"
+        if self.rows > 1:
+            row = ", ".join(_num(v) for v in self.row_step)
+            text += f", in {self.rows} rows, each row moved by ({row})"
         if self.note:
             text += f". {self.note}"
         return text
+
+    def build(self) -> list[dict[str, Any]]:
+        """This part as the build tool's ``parts`` entries (one per row)."""
+        entries = []
+        for row in range(self.rows):
+            position = [_n(p + row * d) for p, d in zip(self.position, self.row_step)]
+            entry: dict[str, Any] = {"name": self.name}
+            if self.shape != "Block":
+                entry["shape"] = self.shape
+            entry.update(position=position, size=[_n(v) for v in self.size], color=self.color)
+            if self.material != "Plastic":
+                entry["material"] = self.material
+            if self.orientation:
+                entry["orientation"] = [_n(v) for v in self.orientation]
+            if self.repeat > 1:
+                entry["repeat"] = {"count": self.repeat, "step": [_n(v) for v in self.step]}
+            entries.append(entry)
+        return entries
+
+    @property
+    def count(self) -> int:
+        return self.repeat * self.rows
 
 
 @dataclass
 class Script:
     name: str
-    parent: str  # where it goes, in words the build tools understand
+    parent: str  # "ServerScriptService", or the name of the part the script goes inside
     what: str  # one line: what it does
     source: str
+
+    def where(self) -> str:
+        return self.parent if self.parent == SERVICE else f"the {self.parent} part"
+
+    def path(self, model: str) -> str:
+        """Where create_script puts it: a service, or a part inside the game's Model."""
+        return self.parent if self.parent == SERVICE else f"Workspace.{model}.{self.parent}"
+
+
+SERVICE = "ServerScriptService"
 
 
 @dataclass
 class Game:
     kind: str
     title: str
+    model: str  # every part goes in one Model with this name
     idea: str
     rules: list[str]
     parts: list[Part]
@@ -87,10 +128,10 @@ class Game:
     def plan(self, code: bool = True) -> str:
         lines = [f"Here's a plan for {self.title}.", "", f"**Idea:** {self.idea}", "", "**Rules:**"]
         lines += [f"{i}. {rule}" for i, rule in enumerate(self.rules, 1)]
-        lines += ["", "**Parts:**"] + [part.line() for part in self.parts]
+        lines += ["", f"**Parts** (all in a Model called {self.model}):"] + [part.line() for part in self.parts]
         lines += ["", "**Scripts:**"]
         for i, script in enumerate(self.scripts, 1):
-            lines.append(f"{i}. {script.name} (a Script in {script.parent}): {script.what}")
+            lines.append(f"{i}. {script.name} (a Script in {script.where()}): {script.what}")
             if code:
                 lines += ["```lua", script.source.strip(), "```"]
         lines += ["", "**Test plan:**"] + [f"{i}. {test}" for i, test in enumerate(self.tests, 1)]
@@ -101,9 +142,20 @@ class Game:
         lines += [f"{i}. {step}" for i, step in enumerate(self.steps, 1)]
         return "\n".join(lines)
 
+    def build_parts(self) -> list[dict[str, Any]]:
+        return [entry for part in self.parts for entry in part.build()]
+
+    def part_count(self) -> int:
+        return sum(part.count for part in self.parts)
+
 
 def _num(value: float) -> str:
     return str(int(value)) if float(value).is_integer() else f"{value:g}"
+
+
+def _n(value: float) -> float | int:
+    """A number as the build tool gets it: whole numbers without ".0"."""
+    return int(value) if float(value).is_integer() else round(float(value), 2)
 
 
 def _secs(value: float) -> str:
@@ -118,7 +170,7 @@ def _secs(value: float) -> str:
 THEMES = (
     ("lava", "grey", "orange", "lava"), ("ice", "white", "cyan", "freezing water"),
     ("candy", "pink", "purple", "sticky goo"), ("space", "dark grey", "black", "the void"),
-    ("jungle", "green", "brown", "the swamp"), ("toxic", "yellow", "lime green", "toxic slime"),
+    ("jungle", "green", "brown", "the swamp"), ("toxic", "yellow", "lime", "toxic slime"),
     ("ocean", "sand", "blue", "the deep water"), ("haunted", "dark green", "red", "the cursed floor"),
 )
 WIN_WORDS = ("You win!", "You made it!", "Winner!", "Well done, you finished!")
@@ -132,6 +184,8 @@ def _theme(rng: random.Random) -> tuple[str, str, str, str]:
 # --------------------------------------------------------------------------
 # Script templates (every one is listed in SCRIPTS at the bottom)
 # --------------------------------------------------------------------------
+# Scripts inside a part use script.Parent. Scripts in ServerScriptService find
+# the game's parts inside its Model: workspace:WaitForChild(model).
 
 
 def kill_script(danger: str) -> str:
@@ -198,10 +252,10 @@ end
 
 def falling_tiles_script(model: str, delay: float) -> str:
     return f"""-- Each tile in {model} falls {_secs(delay)} after someone steps on it.
-local tiles = workspace:WaitForChild("{model}")
+local map = workspace:WaitForChild("{model}")
 
-for _, tile in ipairs(tiles:GetChildren()) do
-    if tile:IsA("BasePart") then
+for _, tile in ipairs(map:GetChildren()) do
+    if tile.Name:sub(1, 4) == "Tile" then
         local falling = false
         tile.Touched:Connect(function(hit)
             if falling or not hit.Parent:FindFirstChild("Humanoid") then return end
@@ -227,11 +281,12 @@ Gui.Message("Time's up! Everyone still standing wins.", 5)
 """
 
 
-def race_timer_script() -> str:
-    return """-- Starts a clock when you leave the start pad and stops it at the finish.
-local start = workspace:WaitForChild("StartPad")
-local finish = workspace:WaitForChild("FinishPad")
-local started = {}
+def race_timer_script(model: str) -> str:
+    return f"""-- Starts a clock when you touch the start pad and stops it at the finish.
+local map = workspace:WaitForChild("{model}")
+local start = map:WaitForChild("StartPad")
+local finish = map:WaitForChild("FinishPad")
+local started = {{}}
 
 start.Touched:Connect(function(hit)
     local character = hit.Parent
@@ -254,10 +309,11 @@ end)
 """
 
 
-def door_script(seconds: int) -> str:
+def door_script(model: str, seconds: int) -> str:
     return f"""-- Clicking the button opens the door for {seconds} seconds.
-local button = workspace:WaitForChild("Button")
-local door = workspace:WaitForChild("Door")
+local map = workspace:WaitForChild("{model}")
+local button = map:WaitForChild("Button")
+local door = map:WaitForChild("Door")
 local open = false
 
 button.Clicked:Connect(function()
@@ -274,19 +330,25 @@ end)
 """
 
 
-def hill_script(points: int) -> str:
+def hill_script(model: str, points: int) -> str:
     return f"""-- Players standing on the hill top get {points} point(s) every second.
 local Players = game:GetService("Players")
-local top = workspace:WaitForChild("HillTop")
+local top = workspace:WaitForChild("{model}"):WaitForChild("HillTop")
 
-Players.PlayerAdded:Connect(function(player)
+local function addPoints(player)
     local stats = Instance.new("Folder")
     stats.Name = "leaderstats"
     stats.Parent = player
     local score = Instance.new("IntValue")
     score.Name = "Points"
     score.Parent = stats
-end)
+end
+
+-- Players who joined before this script started, then everyone who joins later.
+for _, player in ipairs(Players:GetPlayers()) do
+    addPoints(player)
+end
+Players.PlayerAdded:Connect(addPoints)
 
 while true do
     wait(1)
@@ -302,23 +364,27 @@ end
 """
 
 
-def jump_pad_script(speed: int) -> str:
-    return f"""-- Launches the player up into the air.
-local pad = script.Parent
+def jump_pads_script(model: str, speed: int) -> str:
+    return f"""-- Every JumpPad in {model} launches the player up into the air.
+local map = workspace:WaitForChild("{model}")
 
-pad.Touched:Connect(function(hit)
-    local character = hit.Parent
-    local root = character:FindFirstChild("HumanoidRootPart")
-    if root and character:FindFirstChild("Humanoid") then
-        root.AssemblyLinearVelocity = Vector3.new(0, {speed}, 0)
-        Sounds.Play("boing", pad.Position)
+for _, pad in ipairs(map:GetChildren()) do
+    if pad.Name:sub(1, 7) == "JumpPad" then
+        pad.Touched:Connect(function(hit)
+            local character = hit.Parent
+            local root = character:FindFirstChild("HumanoidRootPart")
+            if root and character:FindFirstChild("Humanoid") then
+                root.AssemblyLinearVelocity = Vector3.new(0, {speed}, 0)
+                Sounds.Play("boing", pad.Position)
+            end
+        end)
     end
-end)
+end
 """
 
 
 def rolling_balls_script(every: float, start_y: int) -> str:
-    return f"""-- Drops a ball at the top of the ramp every {_secs(every)}. Getting hit knocks you out.
+    return f"""-- Drops a boulder at the top of the ramp every {_secs(every)}. Getting hit knocks you out.
 while true do
     local ball = Instance.new("Part")
     ball.Shape = Enum.PartType.Ball
@@ -343,6 +409,10 @@ end
 # --------------------------------------------------------------------------
 
 
+def _model(theme: str, kind: str) -> str:
+    return theme.capitalize() + kind
+
+
 def obby(rng: random.Random) -> Game:
     theme, plat, floor, danger = _theme(rng)
     count = rng.randint(6, 12)
@@ -351,22 +421,21 @@ def obby(rng: random.Random) -> Game:
     win = rng.choice(WIN_WORDS)
     sound = rng.choice(SOUNDS_WIN)
     return Game(
-        kind="obby", title=f"a {theme} obby",
+        kind="obby", title=f"a {theme} obby", model=_model(theme, "Obby"),
         idea=f"Jump across {count} floating platforms over {danger} to reach the finish pad.",
         rules=[f"Touching {danger} knocks you out and you start again.",
                "Touching the green finish pad wins.", "No timer: take it slowly if you like."],
-        parts=[Part("Spawn", "Block", (8, 1, 8), (0, 5, 0), plat, note="Put a SpawnLocation here"),
+        parts=[Part("Start", "Block", (8, 1, 8), (0, 5, 0), plat, note="Move the SpawnLocation onto it"),
                Part("Danger", "Block", (60, 1, abs(end_z) + 40), (0, 0, end_z / 2), floor, "Neon",
                     note=f"This is {danger}"),
                Part("Platform", "Block", (4, 1, 4), (0, 5, -gap), plat, repeat=count, step=(0, 0, -gap)),
                Part("FinishPad", "Block", (8, 1, 8), (0, 5, end_z), "green", "Neon")],
-        scripts=[Script("KillFloor", "the Danger part", f"knocks out anyone who touches {danger}.",
-                        kill_script(danger)),
+        scripts=[Script("KillFloor", "Danger", f"knocks out anyone who touches {danger}.", kill_script(danger)),
                  Script("Finish", "FinishPad", "says you won and plays a sound.", finish_script(win, sound))],
-        tests=[f"Play, walk off the spawn and touch {danger}: you should be knocked out and come back.",
+        tests=[f"Play, walk off the start and touch {danger}: you should be knocked out and come back.",
                f"Jump the platforms: each gap of {gap} studs should be jumpable.",
                f"Touch the finish pad: \"{win}\" should show.", "Read the errors after playing: there should be none."],
-        steps=["Build the spawn and the danger floor.", f"Add the {count} platforms in a line.",
+        steps=["Build the start and the danger floor.", f"Add the {count} platforms in a line.",
                "Add the finish pad.", "Add the kill script to the danger floor.", "Add the finish script.",
                "Playtest, read the errors, fix anything that broke."],
     )
@@ -377,21 +446,19 @@ def coin_hunt(rng: random.Random) -> Game:
     count = rng.choice((5, 8, 10, 12, 15))
     area = rng.choice((20, 30, 40))
     return Game(
-        kind="coins", title=f"a {theme} coin hunt",
+        kind="coins", title=f"a {theme} coin hunt", model=_model(theme, "Field"),
         idea=f"Find all {count} coins hidden around a {theme} field.",
         rules=[f"There are {count} coins. Touch one to collect it.",
                f"A label shows how many you have out of {count}.", "Collect them all to win."],
         parts=[Part("Ground", "Block", (area * 2 + 20, 1, area * 2 + 20), (0, 0, 0), floor),
-               Part("Spawn", "Block", (6, 1, 6), (0, 1, 0), plat, note="Put a SpawnLocation here"),
-               Part("Rock", "Ball", (6, 6, 6), (area // 2, 3, -area // 2), "grey", "Slate",
-                    note="A few rocks and walls give coins places to hide")],
-        scripts=[Script("Coins", "ServerScriptService",
-                        f"makes {count} coins in random places and counts the ones collected.",
+               Part("Rock", "Ball", (6, 6, 6), (-area // 2, 3, -area // 2), "grey", "Slate", repeat=3,
+                    step=(area // 2, 0, area // 3), note="Rocks give coins places to hide")],
+        scripts=[Script("Coins", SERVICE, f"makes {count} coins in random places and counts the ones collected.",
                         coins_script(count, area))],
         tests=[f"Play: {count} gold coins should appear and the label should say 0 / {count}.",
                "Touch a coin: it should vanish, play a sound and the count should go up by 1.",
                "Collect every coin: \"You found every coin!\" should show.", "Read the errors: there should be none."],
-        steps=["Build the ground and the spawn.", "Add a few rocks or walls to hide behind.",
+        steps=["Build the ground.", "Add a few rocks to hide behind.",
                "Add the Coins script in ServerScriptService.", "Playtest and collect a coin.",
                "Read the errors and fix anything that broke."],
     )
@@ -401,25 +468,25 @@ def falling_floor(rng: random.Random) -> Game:
     theme, plat, floor, danger = _theme(rng)
     seconds = rng.choice((30, 45, 60, 90))
     delay = rng.choice((0.5, 1, 1.5))
-    rows = rng.choice((6, 8, 10))
+    rows = rng.choice((5, 6, 8))
+    model = _model(theme, "Floor")
+    corner = -(rows * 2) + 2
     return Game(
-        kind="falling", title=f"a {theme} falling floor game",
+        kind="falling", title=f"a {theme} falling floor game", model=model,
         idea=f"Stand on a floor of tiles that fall away when stepped on. Last {seconds} seconds to win.",
         rules=[f"Every tile falls {_secs(delay)} after someone steps on it.",
                f"Fall into {danger} and you're out.", f"Still standing after {seconds} seconds? You win."],
         parts=[Part("Danger", "Block", (100, 1, 100), (0, 0, 0), floor, "Neon", note=f"This is {danger}"),
-               Part("Tile", "Block", (4, 1, 4), (-(rows * 2) + 2, 12, -(rows * 2) + 2), plat,
-                    repeat=rows, step=(4, 0, 0),
-                    note=f"Make {rows} rows of these to get a {rows} x {rows} floor, all in a Model called Tiles")],
-        scripts=[Script("KillFloor", "the Danger part", f"knocks out anyone who falls into {danger}.",
-                        kill_script(danger)),
-                 Script("FallingTiles", "ServerScriptService", "makes each tile fall soon after it's stepped on.",
-                        falling_tiles_script("Tiles", delay)),
-                 Script("Timer", "ServerScriptService", f"counts down {seconds} seconds.", timer_script(seconds))],
-        tests=[f"Play and stand still on a tile: after {_secs(delay)} it should turn red and fall.",
+               Part("Tile", "Block", (4, 1, 4), (corner, 12, corner), plat, repeat=rows, step=(4, 0, 0),
+                    rows=rows, row_step=(0, 0, 4))],
+        scripts=[Script("KillFloor", "Danger", f"knocks out anyone who falls into {danger}.", kill_script(danger)),
+                 Script("FallingTiles", SERVICE, "makes each tile fall soon after it's stepped on.",
+                        falling_tiles_script(model, delay)),
+                 Script("Timer", SERVICE, f"counts down {seconds} seconds.", timer_script(seconds))],
+        tests=[f"Play and stand on a tile: after {_secs(delay)} it should turn red and fall.",
                f"Fall into {danger}: you should be knocked out.",
                f"Wait {seconds} seconds: \"Time's up!\" should show.", "Read the errors: there should be none."],
-        steps=["Build the danger floor.", f"Build the {rows} x {rows} tiles in a Model called Tiles.",
+        steps=["Build the danger floor.", f"Build the {rows} x {rows} tiles.",
                "Add the kill script.", "Add the falling tiles script.", "Add the timer.",
                "Playtest, read the errors, fix anything that broke."],
     )
@@ -428,18 +495,18 @@ def falling_floor(rng: random.Random) -> Game:
 def race(rng: random.Random) -> Game:
     theme, plat, floor, _ = _theme(rng)
     length = rng.choice((100, 150, 200))
+    model = _model(theme, "Race")
     return Game(
-        kind="race", title=f"a {theme} race",
+        kind="race", title=f"a {theme} race", model=model,
         idea=f"Run from the start pad to the finish pad, {length} studs away, as fast as you can.",
         rules=["The clock starts when you touch the start pad.", "It stops at the finish pad.",
                "Try to beat your own time."],
         parts=[Part("Track", "Block", (16, 1, length + 20), (0, 0, -length / 2), floor),
                Part("StartPad", "Block", (14, 1, 6), (0, 1, 0), "white", "Neon"),
                Part("FinishPad", "Block", (14, 1, 6), (0, 1, -length), "green", "Neon"),
-               Part("Wall", "Block", (2, 6, 8), (rng.choice((-4, 4)), 3, -length / 3), plat,
+               Part("Wall", "Block", (2, 6, 8), (rng.choice((-4, 4)), 3, -length / 4), plat,
                     repeat=3, step=(0, 0, -length / 4), note="Walls to dodge round")],
-        scripts=[Script("RaceClock", "ServerScriptService", "times each runner from start to finish.",
-                        race_timer_script())],
+        scripts=[Script("RaceClock", SERVICE, "times each runner from start to finish.", race_timer_script(model))],
         tests=["Play and step on the start pad: \"Go!\" should show.",
                "Run to the finish pad: \"Finished in ... seconds!\" should show.",
                "Read the errors: there should be none."],
@@ -453,23 +520,25 @@ def door_puzzle(rng: random.Random) -> Game:
     seconds = rng.choice((3, 4, 5, 6))
     win = rng.choice(WIN_WORDS)
     sound = rng.choice(SOUNDS_WIN)
+    model = _model(theme, "Puzzle")
     return Game(
-        kind="door", title=f"a {theme} button and door puzzle",
+        kind="door", title=f"a {theme} button and door puzzle", model=model,
         idea=f"Click a button to open a door for {seconds} seconds and get through before it shuts.",
         rules=["Click the red button.", f"The door opens for {seconds} seconds.",
                "Reach the prize room behind it to win."],
         parts=[Part("Floor", "Block", (40, 1, 60), (0, 0, -20), floor),
-               Part("Wall", "Block", (40, 12, 2), (0, 6, -20), plat, note="Leave a gap 6 wide for the door"),
+               Part("Wall", "Block", (17, 12, 2), (-11.5, 6, -20), plat, repeat=2, step=(23, 0, 0),
+                    note="Two walls with a 6-wide gap for the door"),
                Part("Door", "Block", (6, 10, 1), (0, 5, -20), "brown", "Wood"),
                Part("Button", "Block", (2, 2, 1), (14, 4, -10), "red", "Neon", note="Far enough from the door to make it a dash"),
                Part("FinishPad", "Block", (8, 1, 8), (0, 1, -40), "green", "Neon")],
-        scripts=[Script("DoorButton", "ServerScriptService", f"opens the door for {seconds} seconds when the button is clicked.",
-                        door_script(seconds)),
+        scripts=[Script("DoorButton", SERVICE, f"opens the door for {seconds} seconds when the button is clicked.",
+                        door_script(model, seconds)),
                  Script("Finish", "FinishPad", "says you won.", finish_script(win, sound))],
         tests=["Play and click the button: the door should fade and let you through.",
                f"Wait {seconds} seconds: the door should be solid again.", f"Touch the finish pad: \"{win}\" should show.",
                "Read the errors: there should be none."],
-        steps=["Build the floor and the wall.", "Add the door and the button (names Door and Button).",
+        steps=["Build the floor and the walls.", "Add the door and the button (names Door and Button).",
                "Add the finish pad.", "Add the DoorButton script.", "Add the finish script.",
                "Playtest, read the errors, fix anything that broke."],
     )
@@ -478,18 +547,19 @@ def door_puzzle(rng: random.Random) -> Game:
 def king_of_hill(rng: random.Random) -> Game:
     theme, plat, floor, _ = _theme(rng)
     points = rng.choice((1, 2, 5))
-    height = rng.choice((8, 12, 16))
+    steps = rng.choice((4, 6, 8))
+    model = _model(theme, "Hill")
     return Game(
-        kind="hill", title=f"a {theme} king of the hill",
+        kind="hill", title=f"a {theme} king of the hill", model=model,
         idea=f"Climb the hill and stay on top. Every second up there gives you {points} point(s).",
         rules=[f"Stand near the hill top to get {points} point(s) a second.",
                "Points show on the leaderboard.", "Push others off to keep the top for yourself."],
         parts=[Part("Ground", "Block", (120, 1, 120), (0, 0, 0), floor),
-               Part("Step", "Block", (40, 2, 40), (0, 1, 0), plat, repeat=height // 2, step=(0, 2, 0),
-                    note="Each step a bit smaller, to make the hill"),
-               Part("HillTop", "Cylinder", (2, 12, 12), (0, height + 1, 0), "gold", "Neon")],
-        scripts=[Script("HillPoints", "ServerScriptService", f"gives {points} point(s) a second to players on top.",
-                        hill_script(points))],
+               Part("Step", "Block", (40, 2, 40), (0, 1.5, 0), plat, repeat=steps, step=(0, 2, 0),
+                    note="Make each step a bit smaller afterwards, so the hill has edges to climb"),
+               Part("HillTop", "Cylinder", (2, 12, 12), (0, steps * 2 + 1.5, 0), "gold", "Neon")],
+        scripts=[Script("HillPoints", SERVICE, f"gives {points} point(s) a second to players on top.",
+                        hill_script(model, points))],
         tests=["Play: a Points column should show on the leaderboard.",
                "Stand on the hill top: your points should go up every second.",
                "Step off: they should stop going up.", "Read the errors: there should be none."],
@@ -504,19 +574,20 @@ def jump_tower(rng: random.Random) -> Game:
     speed = rng.choice((40, 50, 60))
     win = rng.choice(WIN_WORDS)
     sound = rng.choice(SOUNDS_WIN)
+    model = _model(theme, "Tower")
     top = floors * 15
     return Game(
-        kind="tower", title=f"a {theme} jump pad tower",
+        kind="tower", title=f"a {theme} jump pad tower", model=model,
         idea=f"Use jump pads to bounce up {floors} floors to the top of a tower.",
         rules=["Step on a jump pad to fly up to the next floor.", f"Fall off and you land in {danger} and start again.",
                "Reach the top pad to win."],
         parts=[Part("Danger", "Block", (80, 1, 80), (0, 0, 0), floor, "Neon", note=f"This is {danger}"),
                Part("Floor", "Block", (16, 1, 16), (0, 15, 0), plat, repeat=floors, step=(0, 15, 0)),
                Part("JumpPad", "Cylinder", (1, 4, 4), (5, 1.5, 5), "blue", "Neon", repeat=floors, step=(0, 15, 0),
-                    note="One on the ground and one on every floor"),
+                    note="One on the danger floor and one on every floor but the top"),
                Part("FinishPad", "Block", (6, 1, 6), (0, top + 1, 0), "green", "Neon")],
-        scripts=[Script("JumpPad", "each JumpPad", "launches the player up.", jump_pad_script(speed)),
-                 Script("KillFloor", "the Danger part", f"knocks out anyone who falls into {danger}.", kill_script(danger)),
+        scripts=[Script("JumpPads", SERVICE, "makes every jump pad launch the player up.", jump_pads_script(model, speed)),
+                 Script("KillFloor", "Danger", f"knocks out anyone who falls into {danger}.", kill_script(danger)),
                  Script("Finish", "FinishPad", "says you won.", finish_script(win, sound))],
         tests=["Play and step on the first jump pad: you should fly up to floor 1.",
                f"If {speed} isn't high enough to reach the next floor, raise it.",
@@ -532,20 +603,20 @@ def dodge_balls(rng: random.Random) -> Game:
     every = rng.choice((1, 1.5, 2))
     seconds = rng.choice((30, 60))
     return Game(
-        kind="dodge", title=f"a {theme} dodge the boulders game",
+        kind="dodge", title=f"a {theme} dodge the boulders game", model=_model(theme, "Ramp"),
         idea=f"Boulders roll down a long ramp every {_secs(every)}. Dodge them for {seconds} seconds.",
         rules=["A boulder that hits you knocks you out.", f"Survive {seconds} seconds to win.",
                "Boulders vanish after 12 seconds, so they don't pile up."],
-        parts=[Part("Ramp", "Block", (24, 1, 90), (0, 10, -20), floor, note="Tilted about 15 degrees, high end at the back"),
-               Part("Spawn", "Block", (8, 1, 8), (0, 1, 30), plat, note="Put a SpawnLocation here"),
-               Part("SideWall", "Block", (1, 6, 90), (-12, 13, -20), plat, repeat=2, step=(24, 0, 0))],
-        scripts=[Script("Boulders", "ServerScriptService", f"drops a boulder every {_secs(every)}.",
-                        rolling_balls_script(every, 30)),
-                 Script("Timer", "ServerScriptService", f"counts down {seconds} seconds.", timer_script(seconds))],
+        parts=[Part("Ramp", "Block", (24, 1, 90), (0, 10, -20), floor, orientation=(15, 0, 0),
+                    note="Tilted so the far end is high"),
+               Part("SideWall", "Block", (1, 6, 90), (-12, 13, -20), plat, repeat=2, step=(24, 0, 0),
+                    orientation=(15, 0, 0))],
+        scripts=[Script("Boulders", SERVICE, f"drops a boulder every {_secs(every)}.", rolling_balls_script(every, 30)),
+                 Script("Timer", SERVICE, f"counts down {seconds} seconds.", timer_script(seconds))],
         tests=[f"Play: a red boulder should roll down every {_secs(every)}.",
                "Let one hit you: you should be knocked out.", f"Wait {seconds} seconds: \"Time's up!\" should show.",
                "Read the errors: there should be none."],
-        steps=["Build the ramp and tilt it.", "Add the spawn and the side walls.", "Add the Boulders script.",
+        steps=["Build the ramp and tilt it.", "Add the side walls.", "Add the Boulders script.",
                "Add the timer.", "Playtest, read the errors, fix anything that broke."],
     )
 
@@ -559,12 +630,12 @@ SCRIPTS: dict[str, str] = {
     "kill": kill_script("lava"),
     "finish": finish_script("You win!", "cheer"),
     "coins": coins_script(5, 20),
-    "falling_tiles": falling_tiles_script("Tiles", 1),
+    "falling_tiles": falling_tiles_script("LavaFloor", 1),
     "timer": timer_script(5),
-    "race_timer": race_timer_script(),
-    "door": door_script(3),
-    "hill": hill_script(1),
-    "jump_pad": jump_pad_script(50),
+    "race_timer": race_timer_script("LavaRace"),
+    "door": door_script("LavaPuzzle", 3),
+    "hill": hill_script("LavaHill", 1),
+    "jump_pads": jump_pads_script("LavaTower", 50),
     "rolling_balls": rolling_balls_script(2, 30),
 }
 
@@ -627,7 +698,7 @@ def plan_then_script_chat(rng: random.Random) -> Chat:
     game = rng.choice(GAMES)(rng)
     words = _wording(game)
     script = rng.choice(game.scripts)
-    answer = (f"Here's {script.name}. Put it in a Script in {script.parent}: it {script.what}\n"
+    answer = (f"Here's {script.name}. Put it in a Script in {script.where()}: it {script.what}\n"
               f"```lua\n{script.source.strip()}\n```")
     return [_user(rng.choice(ASK_PLAN).format(**words)), _answer(game.plan(code=False)),
             _user(rng.choice(SCRIPT_ASK).format(name=script.name)), _answer(answer)], []

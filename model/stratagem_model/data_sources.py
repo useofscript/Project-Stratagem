@@ -82,14 +82,15 @@ SOURCES: tuple[DataSource, ...] = (
     ),
     DataSource(
         key="generated",
-        name="Stratagem's own generated practice (maths, tool use, tool skills, server tools, game planning)",
+        name="Stratagem's own generated practice (maths, tool use, tool skills, server tools, game planning, "
+             "Guts & Bolts Studio tools)",
         used_for="book-and-code and chat training",
         licence="Project-Stratagem's own generated data",
         checked_by="made by code in this repository; nothing downloaded",
-        modules=("math_data", "tool_data", "tool_skills", "server_practice", "game_design"),
+        modules=("math_data", "tool_data", "tool_skills", "server_practice", "game_design", "studio_practice"),
         licence_constants=(("math_data", "LICENSE"), ("tool_data", "LICENSE"),
                            ("tool_skills", "LICENSE"), ("server_practice", "LICENSE"),
-                           ("game_design", "LICENSE")),
+                           ("game_design", "LICENSE"), ("studio_practice", "LICENSE")),
     ),
     DataSource(
         key="coco",

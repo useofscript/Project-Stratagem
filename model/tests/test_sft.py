@@ -99,3 +99,23 @@ def test_sft_rejects_malformed_tool_call_arguments():
             ByteTokenizer(),
             128,
         )
+
+
+def test_sft_skips_assistant_messages_marked_train_false():
+    tokenizer = ByteTokenizer()
+    ids, labels = encode_messages(
+        [
+            {"role": "user", "content": "Add it."},
+            {"role": "assistant", "content": "WRONG", "train": False},
+            {"role": "user", "content": "Try again."},
+            {"role": "assistant", "content": "right"},
+        ],
+        tokenizer,
+        context_length=256,
+    )
+    supervised = tokenizer.decode([token for token in labels if token != IGNORE_INDEX])
+    assert "WRONG" not in supervised and supervised == ">\nright"
+    assert "WRONG" in tokenizer.decode(ids[1:])  # still there as context
+    with pytest.raises(ValueError):
+        encode_messages([{"role": "user", "content": "hi"}, {"role": "assistant", "content": "x", "train": False}],
+                        tokenizer, context_length=64)
