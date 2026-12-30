@@ -14,6 +14,7 @@ import torch
 import torch.nn.functional as F
 from torch.utils.data import DataLoader, Dataset
 
+from . import chat_priority
 from .config import ModelConfig
 from .model import StratagemLM
 from .optim import PRECISIONS, LRSchedule, resolve_precision, train_step
@@ -220,6 +221,7 @@ def main() -> None:
         "--max-minutes", type=float,
         help="stop after this many minutes of training, then validate and save as at the last step",
     )
+    chat_priority.add_argument(parser)
     args = parser.parse_args()
     if args.max_minutes is not None and args.max_minutes <= 0:
         parser.error("--max-minutes must be positive")
@@ -331,11 +333,12 @@ def main() -> None:
         print(f"This fine-tune already stopped early at step {start_step}; nothing left to train")
     else:
         deadline = time.monotonic() + args.max_minutes * 60 if args.max_minutes else None
+        chat = chat_priority.ChatYield(enabled=chat_priority.enabled_from(args), deadline=deadline)
         for step in range(start_step + 1, args.steps + 1):
             lr = schedule.lr_at(step)
             loss_value, grad_norm = train_step(
                 model, optimizer, batches, lr=lr, grad_accum=args.grad_accum,
-                device=device, precision=precision,
+                device=device, precision=precision, before_micro_batch=chat.wait,
             )
             if step == 1 or step % 25 == 0 or step == args.steps:
                 print(
@@ -356,6 +359,8 @@ def main() -> None:
                     f"{stopper.checks_without_improvement} checks"
                 )
                 break
+        if chat.summary():
+            print(chat.summary())
 
     if validation is None:
         save_sft_checkpoint(output, model, config, tokenizer)

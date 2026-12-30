@@ -50,3 +50,25 @@ jobs:
       - name: Speed test (time to first word, words per second)
         run: python -m stratagem_model.speed_test --summary "$GITHUB_STEP_SUMMARY" --output speed-test.json
         working-directory: model
+
+  speed-windows:
+    # The same speed test on a Windows cloud machine (CPU only), because the
+    # app and the training PC run Windows and its network timing differs from
+    # Linux. Nothing is installed on the training PC.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: model/pyproject.toml
+      - name: Install CPU PyTorch
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -e .
+        working-directory: model
+      - name: Speed test on Windows (time to first word, words per second)
+        run: python -m stratagem_model.speed_test --summary "$env:GITHUB_STEP_SUMMARY" --output speed-test.json
+        working-directory: model

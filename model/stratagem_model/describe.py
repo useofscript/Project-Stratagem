@@ -41,15 +41,46 @@ def load_vlm(folder: str | Path, device: torch.device, lm_checkpoint: str | Path
     return vlm, tokenizer
 
 
+def token_bytes(tokenizer: Any, token_id: int) -> bytes:
+    """The bytes one token stands for (byte or word-piece tokenizer)."""
+    if hasattr(tokenizer, "token_bytes"):
+        index = token_id - 3
+        return tokenizer.token_bytes[index] if 0 <= index < len(tokenizer.token_bytes) else b""
+    return bytes([token_id - 3]) if 3 <= token_id < 259 else b""
+
+
+def newline_ids(tokenizer: Any) -> frozenset[int]:
+    """Token ids whose text holds a line break. A caption is one line."""
+    return frozenset(i for i in range(3, tokenizer.vocab_size) if b"\n" in token_bytes(tokenizer, i))
+
+
+def repeat_window(tokenizer: Any) -> int:
+    """How many tokens of repeated text count as a loop: about 40 letters."""
+    return 12 if hasattr(tokenizer, "token_bytes") else 40
+
+
+def first_line(text: str) -> str:
+    stripped = text.strip()
+    return stripped.split("\n", 1)[0].strip() if stripped else ""
+
+
 def describe_picture(vlm: StratagemVLM, tokenizer: Any, picture: torch.Tensor, *, prompt: str = PROMPTS[0],
                      max_tokens: int = 96, temperature: float = 0.0) -> str:
-    """``picture`` is uint8 [3, size, size]."""
+    """One-line caption for ``picture`` (uint8 [3, size, size])."""
     device = next(vlm.parameters()).device
     ids, mask, _ = encode_image_example(tokenizer, None, vlm.config.num_patches,
                                         vlm.language_model.config.context_length, prompt=prompt)
+    stops = getattr(tokenizer, "_stratagem_newline_ids", None)
+    if stops is None:
+        stops = newline_ids(tokenizer)
+        try:
+            tokenizer._stratagem_newline_ids = stops
+        except AttributeError:
+            pass
     new = vlm.describe(ids[None].to(device), mask[None].to(device), pixels_from_uint8(picture[None]).to(device),
-                       max_new_tokens=max_tokens, temperature=temperature, eos_id=tokenizer.eos_id)
-    return tokenizer.decode(new)
+                       max_new_tokens=max_tokens, temperature=temperature, eos_id=tokenizer.eos_id,
+                       stop_ids=stops, repeat_window=repeat_window(tokenizer))
+    return first_line(tokenizer.decode(new))
 
 
 def main(argv: list[str] | None = None) -> None:
