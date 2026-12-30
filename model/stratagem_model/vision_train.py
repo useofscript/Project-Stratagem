@@ -209,17 +209,13 @@ def evaluate(vlm: StratagemVLM, tokenizer: Any, held: ImageCaptionSource, device
     """Held-out caption loss, word-overlap score, a few example captions and
     the held-out loss per caption byte."""
     vlm.eval()
-    patches = vlm.config.num_patches
-    context = vlm.language_model.config.context_length
     held_loss, per_byte = caption_losses(vlm, tokenizer, held, device, precision)
+    from .describe import describe_picture
+
     shown, scores = [], []
     for i in range(min(samples, len(held))):
-        ids, mask, _ = encode_image_example(tokenizer, None, patches, context)
-        pixels = pixels_from_uint8(held.images[i:i + 1]).to(device)
         with autocast_context(device, precision):
-            new = vlm.describe(ids[None].to(device), mask[None].to(device), pixels,
-                               max_new_tokens=max_tokens, eos_id=tokenizer.eos_id)
-        text = tokenizer.decode(new)
+            text = describe_picture(vlm, tokenizer, held.images[i], max_tokens=max_tokens)
         scores.append(max(caption_accuracy(text, c) for c in held.captions[i]))
         shown.append((held.captions[i][0], text))
     vlm.train()
