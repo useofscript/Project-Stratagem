@@ -13,6 +13,7 @@ from typing import Any
 from urllib.parse import urlparse
 import torch
 from .config import ModelConfig
+from .quantize import MODES as QUANTIZE_MODES, for_answering, is_int8
 from .model import StratagemLM
 from .inference import KVCache, forward_into, slide_keep
 from .sampling import SERVER_DEFAULTS, Sampling, StopFilter, from_request, pick_next
@@ -652,6 +653,7 @@ def make_handler(model: StratagemLM, tokenizer: Any, model_lock: threading.Lock,
             if path == "/health":
                 self._json(200, {"status":"ok","model":MODEL_ID,"device":str(next(model.parameters()).device),
                                  "precision":str(next(model.parameters()).dtype).removeprefix("torch."),
+                                 "weights":"int8" if is_int8(model) else str(next(model.parameters()).dtype).removeprefix("torch."),
                                  "context_length":model.config.context_length,"pictures":vision is not None})
             elif path == "/api/version":
                 self._json(200, {"version":"0.1.0"})
@@ -843,6 +845,8 @@ def main() -> None:
                         help="Address the share port listens on (127.0.0.1 = this PC only)")
     parser.add_argument("--cors-origins", default=os.environ.get("STRATAGEM_CORS_ORIGINS", "*"),
                         help="Browser sites allowed to call the share port: * or a comma-separated list")
+    parser.add_argument("--quantize", default=os.environ.get("STRATAGEM_QUANTIZE", "auto"), choices=QUANTIZE_MODES,
+                        help="auto (a checked 8-bit copy when answering on the CPU), int8, or off")
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("--port must be between 1 and 65535")
@@ -858,6 +862,8 @@ def main() -> None:
         except ValueError as exc:
             parser.error(f"STRATAGEM_SHARE_KEY: {exc}")
     model, tokenizer, device = load_model(args.checkpoint, args.device, args.precision)
+    model, weights = for_answering(model, tokenizer, args.quantize)
+    print(weights["note"])
     print(f"Model ready on {describe_device(model)}; warm-up took {warm_up(model):.2f}s")
     try:
         vision, pictures = load_vision(args.vision_checkpoint, args.checkpoint, device, args.vision_lm_checkpoint)

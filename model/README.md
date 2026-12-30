@@ -440,6 +440,19 @@ For bridge use, set OLLAMA_URL to the native server and
 STRATAGEM_FAST_MODE=true. The optimizer remains an Ollama-only component.
 
 
+## 8-bit copy on the CPU
+
+When `stratagem-serve` answers on the processor (no GPU, or the GPU couldn't
+load the model), it makes an 8-bit copy of the model's linear layers at start
+(about a quarter of the size). It uses that copy only if it scores within a
+hair of the normal copy on a few practice texts and is clearly faster on this
+processor; otherwise it keeps the normal copy. The start-up line says which.
+On the GPU nothing changes: the model already runs in half precision there.
+
+`--quantize auto` (default), `int8` (use it whenever it passes the quality
+check) or `off`; or `STRATAGEM_QUANTIZE`. `/health` shows `"weights": "int8"`
+when it's in use.
+
 ## Benchmark native inference
 
 Measure prefill throughput separately from autoregressive decode, and compare
