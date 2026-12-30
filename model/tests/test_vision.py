@@ -252,3 +252,45 @@ def test_printing_odd_characters_never_ends_a_session(monkeypatch):
     vision_train.safe_console()
     print("caption with \ufffd and \u2603")
     stream.flush()
+
+
+def test_captions_stop_at_the_end_of_the_line():
+    from stratagem_model.describe import first_line, newline_ids, repeat_window
+
+    tokenizer = ByteTokenizer()
+    assert newline_ids(tokenizer) == frozenset({ord("\n") + 3})
+    assert repeat_window(tokenizer) == 40
+    assert first_line("  A man on a horse.\nAdams. Adams.\n") == "A man on a horse."
+    assert first_line("\n\n") == ""
+
+    class Pieces:
+        vocab_size = 3 + 4
+        token_bytes = [b"a", b".\n", b"man", b"\n\n"]
+
+    assert newline_ids(Pieces()) == frozenset({4, 6})
+    assert repeat_window(Pieces()) == 12
+
+
+def test_describe_stops_after_a_line_break():
+    torch.manual_seed(5)
+    lm, config = tiny()
+    vlm = StratagemVLM(lm, config)
+    newline = ord("\n") + 3
+    with torch.no_grad():
+        # Make the model always predict a letter, then a line break.
+        lm.lm_head.weight.zero_()
+    calls = {"n": 0}
+    original = vlm.forward
+
+    def scripted(ids, mask=None, pixels=None, targets=None):
+        logits, loss = original(ids, mask, pixels, targets)
+        logits = torch.full_like(logits, -1e9)
+        logits[:, -1, newline if calls["n"] >= 2 else ord("a") + 3] = 0
+        calls["n"] += 1
+        return logits, loss
+
+    vlm.forward = scripted
+    ids, mask, _ = encode_image_example(ByteTokenizer(), None, config.num_patches, 96)
+    pixels = pixels_from_uint8(torch.zeros(1, 3, 32, 32, dtype=torch.uint8))
+    out = vlm.describe(ids[None], mask[None], pixels, max_new_tokens=50, stop_ids={newline})
+    assert out == [ord("a") + 3, ord("a") + 3, newline]

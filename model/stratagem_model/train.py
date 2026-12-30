@@ -1,6 +1,7 @@
 """Train Stratagem in restartable, bounded sessions on a local corpus."""
 import argparse
 import hashlib
+import json
 import math
 import os
 import time
@@ -9,6 +10,7 @@ from typing import Any
 
 import torch
 
+from . import chat_priority
 from .config import ModelConfig
 from .model import StratagemLM
 from .optim import PRECISIONS, LRSchedule, resolve_precision, train_step
@@ -95,12 +97,18 @@ def uses_token_cache(tokenizer: Any) -> bool:
     return isinstance(tokenizer, StratagemBPE) and tokenizer.vocab_size <= MAX_VOCAB
 
 
-def make_optimizer(model: StratagemLM, lr: float, weight_decay: float | None) -> torch.optim.Optimizer:
+def make_optimizer(model: StratagemLM, lr: float, weight_decay: float | None,
+                   beta2: float = 0.999) -> torch.optim.Optimizer:
     """AdamW. With ``weight_decay`` set, it applies only to the weight matrices
     (not to biases, layer norms or embeddings), the usual GPT recipe that keeps
-    weights from slowly growing during a long run."""
+    weights from slowly growing during a long run.
+
+    ``beta2`` is how long AdamW remembers the size of past gradients. Its
+    default 0.999 reacts slowly to a sudden big gradient, which is a known cause
+    of loss spikes in language models; GPT-style runs use 0.95."""
+    betas = (0.9, beta2)
     if weight_decay is None:
-        return torch.optim.AdamW(model.parameters(), lr=lr)
+        return torch.optim.AdamW(model.parameters(), lr=lr, betas=betas)
     decay, no_decay = [], []
     for name, parameter in model.named_parameters():
         if not parameter.requires_grad:
@@ -108,7 +116,8 @@ def make_optimizer(model: StratagemLM, lr: float, weight_decay: float | None) ->
         is_matrix = parameter.ndim >= 2 and "embedding" not in name
         (decay if is_matrix else no_decay).append(parameter)
     return torch.optim.AdamW(
-        [{"params": decay, "weight_decay": weight_decay}, {"params": no_decay, "weight_decay": 0.0}], lr=lr
+        [{"params": decay, "weight_decay": weight_decay}, {"params": no_decay, "weight_decay": 0.0}], lr=lr,
+        betas=betas,
     )
 
 
@@ -198,6 +207,8 @@ def save_checkpoint(
     atomic_torch_save({"model": model.state_dict(), "config": config.__dict__}, output / "model.pt")
     config.save(output / "config.json")
     tokenizer.save(output / "tokenizer.json")
+    # A small file anyone can read without loading the weights.
+    (output / "progress.json").write_text(json.dumps({"step": step}) + "\n", encoding="utf-8")
 
 
 def load_initial_weights(path: Path, model: StratagemLM, config: ModelConfig, device: torch.device) -> None:
@@ -211,7 +222,7 @@ def load_initial_weights(path: Path, model: StratagemLM, config: ModelConfig, de
     if not weights_path.is_file():
         raise FileNotFoundError(f"initial weights not found: {weights_path}")
     saved = torch.load(weights_path, map_location=device, weights_only=True)
-    if saved.get("config") != config.__dict__:
+    if not config.matches(saved.get("config")):
         raise ValueError("initial weights were trained with a different model configuration")
     model.load_state_dict(saved["model"])
 
@@ -238,7 +249,7 @@ def load_checkpoint(
     state = torch.load(state_path, map_location=device, weights_only=True)
     if state.get("format_version") != 1:
         raise ValueError("unsupported training checkpoint format")
-    if state.get("config") != config.__dict__:
+    if not config.matches(state.get("config")):
         raise ValueError("resume configuration differs from the saved checkpoint")
     if state.get("corpus_sha256") != digest:
         raise ValueError("training corpus changed; refusing an unsafe resume")
@@ -363,7 +374,17 @@ def main() -> None:
     )
     parser.add_argument("--rewarm-steps", type=int, default=200,
                         help="re-warmup length for --continue-step")
+    parser.add_argument("--beta2", type=float, default=0.999,
+                        help="AdamW's beta2; 0.95 is steadier for language models (default 0.999, as before)")
+    parser.add_argument("--z-loss", type=float, default=0.0,
+                        help="small penalty that keeps the model's output scores from growing without limit "
+                             "(1e-4 is the usual value; default 0, off)")
+    parser.add_argument("--qk-norm", action="store_true",
+                        help="normalize attention queries and keys (new models only; changes the model's shape)")
+    parser.add_argument("--scaled-init", action="store_true",
+                        help="start residual layers smaller, divided by sqrt(2 x layers) (new models only)")
     parser.add_argument("--resume", action="store_true", help="resume optimizer, RNG, and model state")
+    chat_priority.add_argument(parser)
     parser.add_argument(
         "--init-from",
         help="start a new run from the weights of an earlier checkpoint folder or model.pt (ignored with --resume)",
@@ -445,12 +466,24 @@ def main() -> None:
         }
     if args.weight_decay is not None:
         training_options["weight_decay"] = args.weight_decay
+    # Only recorded when changed, so runs saved before these options existed
+    # still resume with the same settings.
+    if args.beta2 != 0.999:
+        training_options["beta2"] = args.beta2
+    if args.z_loss:
+        training_options["z_loss"] = args.z_loss
+    if not 0.0 < args.beta2 < 1.0:
+        parser.error("--beta2 must be between 0 and 1")
+    if args.z_loss < 0:
+        parser.error("--z-loss must not be negative")
     config = ModelConfig(
         vocab_size=tokenizer.vocab_size,
         context_length=args.context,
         d_model=args.width,
         n_heads=args.heads,
         n_layers=args.layers,
+        qk_norm=args.qk_norm,
+        scaled_init=args.scaled_init,
     )
 
     output = Path(args.out)
@@ -461,7 +494,7 @@ def main() -> None:
             torch.cuda.manual_seed_all(args.seed)
 
     model = StratagemLM(config).to(device)
-    optimizer = make_optimizer(model, args.learning_rate, args.weight_decay)
+    optimizer = make_optimizer(model, args.learning_rate, args.weight_decay, beta2=args.beta2)
     start_step = 0
     if args.resume:
         start_step = load_checkpoint(
@@ -492,6 +525,7 @@ def main() -> None:
     deadline = process_started + args.max_minutes * 60 if args.max_minutes else None
     global_step = start_step
     spikes = SpikeGuard(args.skip_spike_factor)
+    chat = chat_priority.ChatYield(enabled=chat_priority.enabled_from(args), deadline=deadline)
     rewarm = args.rewarm_steps if (args.init_from and not args.resume and start_step > 0) else 0
     for local_step in range(1, args.steps + 1):
         global_step = start_step + local_step
@@ -500,7 +534,8 @@ def main() -> None:
             lr *= local_step / rewarm
         loss_value, grad_norm = train_step(
             model, optimizer, batches, lr=lr, grad_accum=args.grad_accum,
-            device=device, precision=precision, skip_above=spikes.limit(),
+            device=device, precision=precision, skip_above=spikes.limit(), before_micro_batch=chat.wait,
+            z_loss=args.z_loss,
         )
         spikes.record(grad_norm)
         out_of_time = deadline is not None and time.monotonic() >= deadline
@@ -530,6 +565,8 @@ def main() -> None:
 
     if spikes.skipped:
         print(f"Skipped {spikes.skipped} updates with unusually large gradients.")
+    if chat.summary():
+        print(chat.summary())
     print(f"Session complete. Global step: {global_step}. Checkpoint: {output.resolve()}")
 
 if __name__ == "__main__":

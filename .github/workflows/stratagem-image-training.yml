@@ -84,9 +84,12 @@ jobs:
     needs: turn
     if: needs.turn.outputs.run == 'true'
     runs-on: [self-hosted, windows, x64]
-    timeout-minutes: 30
+    # About 15 minutes of training, up to 5 for the report card, plus setup.
+    # The job limit leaves room so a slow card never cuts the session short.
+    timeout-minutes: 40
     env:
-      STRATAGEM_IMAGE_SESSION_MINUTES: "18"
+      STRATAGEM_IMAGE_SESSION_MINUTES: "15"
+      STRATAGEM_PICTURE_CARD_SECONDS: "300"
       PYTHONUNBUFFERED: "1"
     steps:
       - name: Checkout trusted training code
@@ -107,9 +110,11 @@ jobs:
           retention-days: 14
 
   next:
-    # Start waiting for the next picture turn after a successful session.
+    # Start waiting for the next picture turn after the session, even one
+    # that failed or ran out of time, so one bad session never stops the
+    # chain. A cancelled run (or STRATAGEM_IMAGE_TRAINING=false) stops it.
     needs: images
-    if: success() && vars.STRATAGEM_IMAGE_TRAINING != 'false'
+    if: ${{ !cancelled() && needs.images.result != 'skipped' && vars.STRATAGEM_IMAGE_TRAINING != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

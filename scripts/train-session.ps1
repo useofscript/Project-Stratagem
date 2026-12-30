@@ -13,9 +13,12 @@ $validationCorpus = $env:STRATAGEM_VALIDATION_CORPUS_PATH
 if ($validationCorpus) { $validationCorpus = [IO.Path]::GetFullPath($validationCorpus) }
 # Since Dec 2026 the text model reads word pieces from its own word splitter
 # (model/stratagem_model/stratagem_bpe.py). The older letter-by-letter run in
-# checkpoints\stratagem-60m is left as it was.
+# checkpoints\stratagem-60m is left as it was. Which size of model trains
+# (and where) comes from model/text_model.json, read below once the model
+# package is installed (model/stratagem_model/model_sizes.py).
 $modelName = "stratagem-bpe"
-$checkpoint = Join-Path $trainingRoot "checkpoints\$modelName"
+$checkpointsDir = Join-Path $trainingRoot "checkpoints"
+$checkpoint = Join-Path $checkpointsDir $modelName
 $tokenizerPath = if ($env:STRATAGEM_TOKENIZER_PATH) { $env:STRATAGEM_TOKENIZER_PATH } else { Join-Path $trainingRoot "tokenizer\stratagem-words-16k.json" }
 $tokenizerPath = [IO.Path]::GetFullPath($tokenizerPath)
 $tokenCacheDir = Join-Path $trainingRoot "token-cache"
@@ -49,7 +52,6 @@ Write-Host "Stratagem training session"
 Write-Host "Runner: $env:COMPUTERNAME / $env:USERNAME"
 Write-Host "Corpus: $corpus"
 if ($validationCorpus) { Write-Host "Validation corpus: $validationCorpus" } else { Write-Host "Validation: not configured (set STRATAGEM_VALIDATION_CORPUS_PATH to enable)" }
-Write-Host "Checkpoint: $checkpoint"
 Write-Host "Steps this session: up to $steps, for at most $minutes minutes"
 
 # Windows PowerShell 5.1 drops the double quotes inside an argument it passes
@@ -85,6 +87,22 @@ Push-Location $modelDir
 try {
     & $python -m pip install -e .
     if ($LASTEXITCODE -ne 0) { throw "Could not install Stratagem model dependencies (exit code $LASTEXITCODE)." }
+
+    # Which text model size trains this session. Changing the size in
+    # model/text_model.json moves the old model aside (never deletes it).
+    # (The CI check's tiny model keeps the fixed folder.)
+    if ($env:STRATAGEM_TINY_MODEL -ne "1") {
+        $sizePlanJson = & $python -m stratagem_model.model_sizes --session-plan $checkpointsDir
+        if ($LASTEXITCODE -ne 0 -or -not $sizePlanJson) { throw "Could not read which text model size to train (model/text_model.json)." }
+        $sizePlan = ($sizePlanJson | Select-Object -Last 1) | ConvertFrom-Json
+        $checkpoint = $sizePlan.checkpoint
+        $modelName = $sizePlan.label
+        $sizeNotes = @($sizePlan.notes)
+        foreach ($note in $sizeNotes) { Write-Host $note }
+        if ($sizeNotes.Count -gt 0) { $archivedNote = ($sizeNotes -join " ") }
+        Write-Host "Text model: $($sizePlan.size)$(if ($sizePlan.trial) { ' (trial)' })"
+    }
+    Write-Host "Checkpoint: $checkpoint"
 
     $deviceProbe = @'
 import json, torch
@@ -145,10 +163,9 @@ print(json.dumps({
         # slowly falls to a tenth over 100,000 steps and stays there: the old
         # letter model trained at a constant rate and fell apart twice.
         # --fit-memory halves the micro-batch if the graphics card runs short.
-        $trainArgs += @("--context", "2048", "--width", "640", "--heads", "10", "--layers", "12", "--batch-size", "8", "--grad-accum", "2",
-            "--warmup-steps", "1000", "--learning-rate", "3e-4", "--total-steps", "100000", "--min-lr-ratio", "0.1",
-            "--weight-decay", "0.1", "--fit-memory")
-        $tokensPerStep = 2048 * 8 * 2
+        # The settings for each size are in model/stratagem_model/model_sizes.py.
+        $trainArgs += @($sizePlan.args | ForEach-Object { [string]$_ })
+        $tokensPerStep = [int]$sizePlan.tokens_per_step
     }
     if ($validationCorpus) { $trainArgs += @("--validation-data", $validationCorpus) }
 
@@ -180,7 +197,7 @@ print(json.dumps({
     $history = Join-Path $logsDir "sessions.jsonl"
     $snapshot = Join-Path $trainingRoot "checkpoints\vision-lm-snapshot"
     $restoreFrom = $null
-    $guardJson = & $python -m stratagem_model.train_guard before --checkpoint $checkpoint --history $history --snapshot $snapshot
+    $guardJson = & $python -m stratagem_model.train_guard before --checkpoint $checkpoint --history $history --snapshot $snapshot --label $modelName
     if ($LASTEXITCODE -ne 0 -or -not $guardJson) { throw "Could not check whether training had gone wrong." }
     $guard = ($guardJson | Select-Object -Last 1) | ConvertFrom-Json
     if ($guard.warning) { Write-Warning $guard.warning }
@@ -213,7 +230,7 @@ print(json.dumps({
             Write-Host "Training or validation corpus changed. Preserving the previous run at '$archive' and initializing from its model weights."
             Move-Item -LiteralPath $checkpoint -Destination $archive -ErrorAction Stop
             $initialStep = [int]$checkpointInfo.step
-            $archivedNote = "The training text changed. Training carried on from step $initialStep with what it had learned; the previous copy was kept."
+            $archivedNote = (@($archivedNote, "The training text changed. Training carried on from step $initialStep with what it had learned; the previous copy was kept.") | Where-Object { $_ }) -join " "
             $trainArgs += @("--init-from", $archive, "--continue-step", "$initialStep")
         }
     } elseif ($restoreFrom) {
@@ -289,7 +306,7 @@ print(json.dumps({
         }
     }
 
-    $afterJson = & $python -m stratagem_model.train_guard after --checkpoint $checkpoint --history $history --loss "$($lastMetric.loss)"
+    $afterJson = & $python -m stratagem_model.train_guard after --checkpoint $checkpoint --history $history --loss "$($lastMetric.loss)" --label $modelName
     if ($LASTEXITCODE -eq 0 -and $afterJson) {
         $afterGuard = ($afterJson | Select-Object -Last 1) | ConvertFrom-Json
         if ($afterGuard.healthy) { Write-Host "Training looks normal; kept a good copy in $checkpoint-good." }

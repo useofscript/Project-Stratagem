@@ -9,7 +9,7 @@ from __future__ import annotations
 import contextlib
 import math
 from dataclasses import asdict, dataclass
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 import torch
 
@@ -87,6 +87,8 @@ def train_step(
     precision: torch.dtype | None = None,
     max_grad_norm: float = 1.0,
     skip_above: float | None = None,
+    before_micro_batch: Callable[[], object] | None = None,
+    z_loss: float = 0.0,
 ) -> tuple[float, float]:
     """Run one optimizer update over ``grad_accum`` micro-batches.
 
@@ -95,6 +97,11 @@ def train_step(
     weights and the last checkpoint are never overwritten with NaN/Inf values.
     When ``skip_above`` is set and the gradient norm is larger, the update is
     skipped (the weights don't change); the caller sees the norm and decides.
+    ``before_micro_batch`` is called before each micro-batch (training uses it
+    to step aside while the chat server is answering, see chat_priority).
+    With ``z_loss`` above 0, ``z_loss x mean(logsumexp(logits)^2)`` is added to
+    what is trained on (not to the loss returned), so the output scores stay
+    small instead of drifting until training breaks.
     """
     if grad_accum < 1:
         raise ValueError("grad_accum must be positive")
@@ -103,13 +110,19 @@ def train_step(
     optimizer.zero_grad(set_to_none=True)
     total = 0.0
     for _ in range(grad_accum):
+        if before_micro_batch is not None:
+            before_micro_batch()
         x, y = next(batches)
         with autocast_context(device, precision):
-            _, loss = model(x, y)
-        if loss is None or not torch.isfinite(loss):
+            logits, loss = model(x, y)
+            objective = loss
+            if z_loss and loss is not None:
+                objective = loss + z_loss * torch.logsumexp(logits.float(), dim=-1).pow(2).mean()
+        if loss is None or not torch.isfinite(objective):
             optimizer.zero_grad(set_to_none=True)
             raise RuntimeError("training produced a non-finite loss; weights were not updated")
-        (loss / grad_accum).backward()
+        del logits
+        (objective / grad_accum).backward()
         total += loss.item()
     grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), max_grad_norm)
     if not torch.isfinite(grad_norm):
