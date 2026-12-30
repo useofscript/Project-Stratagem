@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 import torch
+from .chat_priority import AnsweringLock, ChatSignal
 from .config import ModelConfig
 from .quantize import MODES as QUANTIZE_MODES, for_answering, is_int8
 from .model import StratagemLM
@@ -217,7 +218,10 @@ def generate_with_images(vlm: Any, tokenizer: Any, messages: list[dict[str, Any]
     """Answer a conversation that contains pictures, using a trained vision checkpoint."""
     sampling = sampling or Sampling(temperature=temperature)
     stop_filter = StopFilter(sampling.stop, on_token)
+    from .describe import repeat_window
     from .vision import pixels_from_uint8, trim_repeat
+
+    window = repeat_window(tokenizer)
     from .vision_data import load_image
 
     context = vlm.language_model.config.context_length
@@ -258,11 +262,11 @@ def generate_with_images(vlm: Any, tokenizer: Any, messages: list[dict[str, Any]
             if token_id == tokenizer.eos_id:
                 break
             generated.append(token_id)
-            generated, looped = trim_repeat(generated, REPEAT_WINDOW)
+            generated, looped = trim_repeat(generated, window)
             if looped:
                 break
             # Stream with a short delay so a loop that gets cut is never shown.
-            while streamed < len(generated) - REPEAT_WINDOW:
+            while streamed < len(generated) - window:
                 emit(generated[streamed])
                 streamed += 1
             if stop_filter.stopped:
@@ -847,6 +851,9 @@ def main() -> None:
                         help="Browser sites allowed to call the share port: * or a comma-separated list")
     parser.add_argument("--quantize", default=os.environ.get("STRATAGEM_QUANTIZE", "auto"), choices=QUANTIZE_MODES,
                         help="auto (a checked 8-bit copy when answering on the CPU), int8, or off")
+    parser.add_argument("--no-chat-priority", action="store_true",
+                        default=os.environ.get("STRATAGEM_CHAT_PRIORITY", "1").strip().lower() in {"0", "off", "false", "no"},
+                        help="don't ask training sessions on this PC to wait while answering")
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("--port must be between 1 and 65535")
@@ -870,7 +877,12 @@ def main() -> None:
     except (OSError, ValueError) as exc:
         parser.error(f"--vision-checkpoint: {exc}")
     print(pictures)
-    model_lock = threading.Lock()  # one answer at a time, whichever address asked
+    # One answer at a time, whichever address asked. While answering, training
+    # sessions on the same GPU wait (see chat_priority) so the answer stays quick.
+    chat_signal = ChatSignal(enabled=not args.no_chat_priority)
+    model_lock = AnsweringLock(chat_signal)
+    if chat_signal.enabled:
+        print(f"Training on this PC waits while Stratagem answers (signal: {chat_signal.path})")
     server = ThreadingHTTPServer((args.host,args.port),make_handler(model,tokenizer,model_lock,api_key,vision))
     print(f"Stratagem native inference ready at http://{args.host}:{args.port} on {describe_device(model)}")
     print("API: POST /v1/chat/completions; model id: "+MODEL_ID)

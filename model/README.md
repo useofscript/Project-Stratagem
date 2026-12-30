@@ -156,6 +156,19 @@ workflow restricted to trusted repository code, do not run it for fork pull
 requests, and do not place personal credentials or private data in the corpus.
 Keep datasets and checkpoints outside Git; the workflow only checks out code.
 
+## Chat goes first
+
+Training and the chat server share one graphics card. While the server is
+answering, it touches `chat-active` in the StratagemTraining folder about once
+a second, and text, chat and picture training wait between steps until chat
+has been quiet for 5 seconds. Nothing in the weights or checkpoints changes;
+training just starts its next step later, and the wait counts toward the
+session's time limit. If the server stops, the file goes stale and training
+carries on by itself.
+
+Turn it off with `--no-chat-priority` (training or server) or
+`STRATAGEM_CHAT_PRIORITY=0`. `STRATAGEM_CHAT_SIGNAL` moves the file.
+
 ## Prepare a corpus
 
 Provide a UTF-8 text file that you have the rights to use. Do not train on
