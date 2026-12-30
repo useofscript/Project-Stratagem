@@ -37,7 +37,7 @@ def test_every_game_kind_shows_up_and_plans_have_all_five_parts(records):
     for make in game_design.GAMES:
         game = make(random.Random(5))
         plan = game.plan()
-        for heading in ("**Idea:**", "**Rules:**", "**Parts:**", "**Scripts:**", "**Test plan:**"):
+        for heading in ("**Idea:**", "**Rules:**", "**Parts** (all in a Model called", "**Scripts:**", "**Test plan:**"):
             assert heading in plan, (make.__name__, heading)
         assert game.kind in game_design.KIND_WORDS
         assert game.steps and game.tests and game.scripts
@@ -93,7 +93,7 @@ def _block_balance(source):
 def test_every_script_template_is_balanced_and_uses_known_names(name):
     source = game_design.SCRIPTS[name]
     assert _block_balance(source) == 0, name
-    locals_ = set(re.findall(r"local\s+([A-Za-z_]+)", _code(source)))
+    locals_ = set(re.findall(r"local\s+(?:function\s+)?([A-Za-z_]+)", _code(source)))
     locals_ |= set(re.findall(r"for\s+([A-Za-z_]+)", _code(source)))
     locals_ |= set(re.findall(r"for\s+[A-Za-z_]+,\s*([A-Za-z_]+)", _code(source)))
     locals_ |= set(re.findall(r"function\(([A-Za-z_]+)", _code(source)))

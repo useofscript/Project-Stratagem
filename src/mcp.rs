@@ -66,12 +66,19 @@ pub struct FoundTool {
     pub name: String,
     pub description: String,
     pub arguments: Vec<String>,
+    /// The short name the server gives the tool ("Build many parts at once"), if any.
+    pub title: String,
 }
 
 impl McpServer {
     /// The permission that applies to one of this server's tools.
     pub fn permission_for(&self, tool: &McpTool) -> Permission {
-        tool.permission.unwrap_or(self.permission)
+        let permission = tool.permission.unwrap_or(self.permission);
+        // Saving a Guts & Bolts game can write over a file: it always asks.
+        if permission == Permission::Allow && crate::gnb_studio::always_asks(self, &tool.name) {
+            return Permission::Ask;
+        }
+        permission
     }
 }
 
@@ -218,12 +225,19 @@ pub fn parse_tools_page(result: &Value, tools: &mut Vec<FoundTool>) -> Result<Op
         let name = tool.get("name").and_then(Value::as_str).filter(|name| !name.trim().is_empty());
         let Some(name) = name else { return Err("The server listed a tool without a name.".to_owned()) };
         let description = tool.get("description").and_then(Value::as_str).unwrap_or("").trim().to_owned();
+        let title = tool
+            .get("title")
+            .or_else(|| tool.pointer("/annotations/title"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_owned();
         let arguments = tool
             .pointer("/inputSchema/properties")
             .and_then(Value::as_object)
             .map(|properties| properties.keys().cloned().collect())
             .unwrap_or_default();
-        tools.push(FoundTool { name: name.to_owned(), description, arguments });
+        tools.push(FoundTool { name: name.to_owned(), description, arguments, title });
     }
     Ok(result.get("nextCursor").and_then(Value::as_str).map(str::to_owned))
 }
@@ -369,6 +383,12 @@ impl Session {
         }
     }
 
+    fn call(&mut self, id: u64, tool: &str, arguments: &Value) -> Result<Value, String> {
+        self.send(json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+                         "params": {"name": tool, "arguments": arguments}}))?;
+        self.wait_for(id)
+    }
+
     /// Says hello as MCP asks. Returns the server's name.
     fn hello(&mut self) -> Result<String, String> {
         self.send(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
@@ -452,20 +472,50 @@ pub fn shorten(text: &str, limit: usize) -> String {
     short
 }
 
-/// Starts the server, calls one tool and closes it again.
-pub fn call_tool(command: &str, args: &[String], tool: &str, arguments: &Value, timeout: Duration) -> Result<String, String> {
+/// Starts the server, calls one tool and closes it again. `studio`: the
+/// server is Guts & Bolts Studio, whose answers are shortened from its
+/// structured result (gnb_studio::answer).
+pub fn call_tool(command: &str, args: &[String], tool: &str, arguments: &Value, timeout: Duration, studio: bool) -> Result<String, String> {
     let mut session = Session::start(command, args, timeout)?;
     session.hello()?;
-    session.send(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
-                        "params": {"name": tool, "arguments": arguments}}))?;
-    Ok(result_text(&session.wait_for(2)?))
+    let result = session.call(2, tool, arguments)?;
+    Ok(studio_or_plain(tool, &result, studio))
+}
+
+fn studio_or_plain(tool: &str, result: &Value, studio: bool) -> String {
+    if studio {
+        if let Some(answer) = result.get("structuredContent").and_then(|data| crate::gnb_studio::answer(tool, data)) {
+            return answer;
+        }
+    }
+    result_text(result)
+}
+
+/// `test_game`: plays the game open in Guts & Bolts Studio for `seconds`,
+/// reads the errors from that playtest, and stops it again (stopping puts
+/// the game back exactly as it was). One server start for all three steps.
+pub fn test_game(command: &str, args: &[String], seconds: u64, timeout: Duration) -> Result<String, String> {
+    let mut session = Session::start(command, args, timeout + Duration::from_secs(seconds))?;
+    session.hello()?;
+    let started = session.call(2, "playtest", &json!({"action": "start"}))?;
+    let started = started.get("structuredContent").cloned().unwrap_or(Value::Null);
+    if started.get("success").and_then(Value::as_bool) == Some(false) {
+        return Ok(crate::gnb_studio::answer("playtest", &started).unwrap_or_else(|| "Error: the playtest didn't start.".to_owned()));
+    }
+    thread::sleep(Duration::from_secs(seconds));
+    let errors = session.call(3, "get_errors", &json!({"run": "latest"}));
+    // Always stop, even if reading the errors failed.
+    let _ = session.call(4, "playtest", &json!({"action": "stop"}));
+    let errors = errors?;
+    let data = errors.get("structuredContent").cloned().unwrap_or(Value::Null);
+    Ok(crate::gnb_studio::test_answer(seconds, &data))
 }
 
 /// Keeps the permission picked for tools that are still there after a new check.
 pub fn merge_tools(old: &[McpTool], found: Vec<FoundTool>) -> Vec<McpTool> {
     found
         .into_iter()
-        .map(|FoundTool { name, description, arguments }| {
+        .map(|FoundTool { name, description, arguments, .. }| {
             let permission = old.iter().find(|tool| tool.name == name).and_then(|tool| tool.permission);
             McpTool { name, description, permission, arguments }
         })
@@ -477,7 +527,7 @@ mod tests {
     use super::*;
 
     fn found(name: &str, description: &str) -> FoundTool {
-        FoundTool { name: name.into(), description: description.into(), arguments: Vec::new() }
+        FoundTool { name: name.into(), description: description.into(), arguments: Vec::new(), title: String::new() }
     }
 
     fn server(id: &str) -> McpServer {
@@ -616,8 +666,20 @@ for line in sys.stdin:
             eprintln!("python not found; skipping");
             return;
         }
-        let text = call_tool(python, &["-c".into(), script.into()], "weather", &json!({"city": "Oslo"}), Duration::from_secs(20)).unwrap();
+        let text = call_tool(python, &["-c".into(), script.into()], "weather", &json!({"city": "Oslo"}), Duration::from_secs(20), false).unwrap();
         assert_eq!(text, "weather:Oslo");
+    }
+
+    /// Runs only where a Guts & Bolts Studio is open with its tool server on:
+    /// STRATAGEM_GNB_STUDIO=/path/to/GutsAndBolts cargo test test_game_on_a_real_studio
+    #[test]
+    fn test_game_on_a_real_studio() {
+        let Ok(program) = std::env::var("STRATAGEM_GNB_STUDIO") else { return };
+        let args = vec![crate::gnb_studio::BRIDGE_ARG.to_owned()];
+        let answer = test_game(&program, &args, 2, Duration::from_secs(60)).unwrap();
+        assert!(answer.starts_with("Played the game for 2 seconds."), "{answer}");
+        let tree = call_tool(&program, &args, "get_game_tree", &json!({"depth": 1}), Duration::from_secs(60), true).unwrap();
+        assert!(tree.starts_with("Workspace") || tree.contains("Workspace"), "{tree}");
     }
 
     #[test]

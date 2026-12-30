@@ -619,7 +619,12 @@ impl StratagemApp {
         let arguments = call.arguments.clone();
         thread::spawn(move || {
             let result = match server {
-                Some(server) => crate::mcp::call_tool(&server.command, &server.args, &name, &arguments, TOOL_TIMEOUT),
+                Some(server) if name == crate::gnb_studio::TEST_TOOL => crate::mcp::test_game(
+                    &server.command, &server.args, crate::gnb_studio::test_seconds(&arguments), TOOL_TIMEOUT),
+                Some(server) => {
+                    let studio = crate::gnb_studio::is_studio(&server);
+                    crate::mcp::call_tool(&server.command, &server.args, &name, &arguments, TOOL_TIMEOUT, studio)
+                }
                 None => Err("that tool's server isn't set up any more".to_owned()),
             };
             let _ = sender.send(result);
@@ -767,6 +772,9 @@ impl StratagemApp {
                     continue;
                 }
             }
+            if let Some((server, permission)) = crate::gnb_studio::test_server(&self.settings.mcp_servers) {
+                catalog.push(crate::gnb_studio::test_spec(&server, permission));
+            }
             if self.settings.server_stats {
                 catalog.push(crate::server::stats_spec());
             }
@@ -875,9 +883,11 @@ impl StratagemApp {
             ToolAnswer::No => self.add_tool_result(&chat_id, &call, "The user said no to using this tool.".to_owned()),
             ToolAnswer::Once | ToolAnswer::Always => {
                 if answer == ToolAnswer::Always {
+                    // test_game follows Studio's playtest tool.
+                    let name = if call.name == crate::gnb_studio::TEST_TOOL { "playtest" } else { call.name.as_str() };
                     if let Some(tool) = self.settings.mcp_servers.iter_mut()
                         .find(|item| item.id == server)
-                        .and_then(|item| item.tools.iter_mut().find(|tool| tool.name == call.name))
+                        .and_then(|item| item.tools.iter_mut().find(|tool| tool.name == name))
                     {
                         tool.permission = Some(Permission::Allow);
                     }
@@ -970,6 +980,7 @@ impl StratagemApp {
         let Some(ToolWait::Asking { call, server }) = self.chat.tool_run.as_ref().and_then(|run| run.waiting.as_ref()) else { return };
         let arguments = crate::mcp::shorten(&call.arguments.to_string(), 300);
         let title = format!("Stratagem wants to use {} from {server}", call.name);
+        let always_asks = self.settings.mcp_servers.iter().any(|item| item.id == *server && crate::gnb_studio::always_asks(item, &call.name));
         let mut answer = None;
         egui::Frame::NONE
             .fill(CARD)
@@ -981,9 +992,12 @@ impl StratagemApp {
                 ui.label(RichText::new(format!("With: {arguments}")).size(12.0).monospace().color(MUTED));
                 ui.horizontal(|ui| {
                     if ui.button("Allow once").clicked() { answer = Some(ToolAnswer::Once); }
-                    if ui.button("Always allow").on_hover_text("Changes this tool to Always allow in Settings > Tools (MCP)").clicked() { answer = Some(ToolAnswer::Always); }
+                    if !always_asks && ui.button("Always allow").on_hover_text("Changes this tool to Always allow in Settings > Tools (MCP)").clicked() { answer = Some(ToolAnswer::Always); }
                     if ui.button("Don't allow").clicked() { answer = Some(ToolAnswer::No); }
                 });
+                if always_asks {
+                    ui.label(RichText::new("Saving can write over a game file on this PC, so it always asks.").size(11.0).color(MUTED));
+                }
             });
         ui.add_space(6.0);
         if let Some(answer) = answer {
