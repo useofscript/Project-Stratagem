@@ -125,6 +125,11 @@ pub(crate) struct ChatState {
     pub ratings: crate::ratings::RatingStore,
     /// The answer whose "what was wrong?" box is open: chat, position, text typed.
     pub rating_note: Option<(String, usize, String)>,
+    /// What was read from the folders chosen for "look things up first".
+    pub lookup_index: Arc<Mutex<crate::lookup::FolderIndex>>,
+    pub lookup_reading: Arc<AtomicBool>,
+    /// When the folders were last read (they're read again every few minutes).
+    pub lookup_read_at: Option<Instant>,
 }
 
 impl ChatState {
@@ -161,6 +166,9 @@ impl ChatState {
             server_job_confirmed: false,
             ratings: crate::ratings::RatingStore::load(ratings_path),
             rating_note: None,
+            lookup_index: Arc::new(Mutex::new(crate::lookup::FolderIndex::default())),
+            lookup_reading: Arc::new(AtomicBool::new(false)),
+            lookup_read_at: None,
         };
         // Debug builds only: fill the search box or start renaming the newest
         // chat at start, for automated screenshots.
@@ -292,6 +300,52 @@ impl StratagemApp {
         }
     }
 
+    /// Reads the chosen folders again in the background when they changed,
+    /// or every 10 minutes so new and edited files are found.
+    pub(crate) fn refresh_lookup_folders(&mut self, force: bool) {
+        let folders: Vec<String> = if self.settings.lookup_enabled { self.settings.lookup_folders.clone() } else { Vec::new() };
+        let changed = self.chat.lookup_index.lock().map(|index| index.folders != folders).unwrap_or(true);
+        let stale = self.chat.lookup_read_at.is_none_or(|at| at.elapsed() > Duration::from_secs(600));
+        if !(force || changed || (stale && !folders.is_empty())) || self.chat.lookup_reading.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.chat.lookup_read_at = Some(Instant::now());
+        let index = Arc::clone(&self.chat.lookup_index);
+        let reading = Arc::clone(&self.chat.lookup_reading);
+        thread::spawn(move || {
+            let fresh = crate::lookup::index_folders(&folders);
+            if let Ok(mut slot) = index.lock() {
+                *slot = fresh;
+            }
+            reading.store(false, Ordering::Release);
+        });
+    }
+
+    /// Looks up the user's last question in what they allowed: the chosen
+    /// folders, notes in other chats, and old chats when old-chat search is on.
+    fn look_up(&self, chat_id: &str, context: usize) -> (Vec<String>, Vec<String>) {
+        if !self.settings.lookup_enabled {
+            return (Vec::new(), Vec::new());
+        }
+        let Some(chat) = self.chat.chats.iter().find(|chat| chat.id == chat_id) else { return (Vec::new(), Vec::new()) };
+        let Some(question) = chat.messages.iter().rev().find(|message| message.role == "user").map(|message| message.text.clone()) else {
+            return (Vec::new(), Vec::new());
+        };
+        let mut passages = crate::lookup::note_passages(&self.chat.chats, Some(chat_id));
+        if self.settings.chat_memory_search {
+            // Stratagem's own old answers are left out: a small model can be wrong,
+            // and reading its mistakes back would make it repeat them.
+            let old = crate::recall::passages(&self.chat.chats, Some(chat_id), 0, Some(&data_dir().join("file-text")));
+            // So are questions you asked before: they don't hold the answer.
+            passages.extend(old.into_iter().filter(|passage| passage.from != "Stratagem" && !passage.text.trim_end().ends_with('?')));
+        }
+        if let Ok(index) = self.chat.lookup_index.lock() {
+            passages.extend(index.passages.iter().cloned());
+        }
+        let (limit, chars) = crate::lookup::budget(context);
+        crate::lookup::find(&question, &passages, limit, chars)
+    }
+
     /// Checks the chat server's /health every few seconds, off the UI thread.
     pub(crate) fn update_chat_server_status(&mut self) {
         if self.chat.last_probe.elapsed() < Duration::from_secs(3)
@@ -409,6 +463,8 @@ impl StratagemApp {
     fn request_reply(&mut self, ctx: &egui::Context, chat_id: &str) {
         let url = crate::chat::completions_url(&self.chat_server_base());
         let offer_tools = self.settings.chat_tools;
+        let context = self.chat.context_length.load(Ordering::Acquire);
+        let (lookup, looked_in) = self.look_up(chat_id, context);
         let Some(chat) = self.chat.chats.iter_mut().find(|chat| chat.id == chat_id) else { return };
         let options = GenerationOptions {
             max_tokens: self.settings.chat_max_tokens,
@@ -417,8 +473,8 @@ impl StratagemApp {
             memory: chat.memory.clone(),
             tools: if offer_tools { tools::offered_tools() } else { Vec::new() },
             summary: Vec::new(),
+            lookup,
         };
-        let context = self.chat.context_length.load(Ordering::Acquire);
         let (start, summary) = crate::chat::compact(&chat.messages, &options, context);
         let options = GenerationOptions { summary, ..options };
         let body = request_body(&chat.messages[start..], &options);
@@ -427,7 +483,9 @@ impl StratagemApp {
         } else {
             self.chat.compacted_from.remove(chat_id);
         }
-        chat.messages.push(ChatMessage::assistant(""));
+        let mut answer = ChatMessage::assistant("");
+        answer.looked_up = looked_in;
+        chat.messages.push(answer);
         let cancel = Arc::new(AtomicBool::new(false));
         let wake_ctx = ctx.clone();
         let receiver = start_stream(url, body, Arc::clone(&cancel), move || wake_ctx.request_repaint());
@@ -1458,6 +1516,11 @@ impl StratagemApp {
         } else {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("STRATAGEM").size(10.0).strong().color(ACCENT));
+                if !message.looked_up.is_empty() {
+                    let names = message.looked_up.join(", ");
+                    ui.label(RichText::new(format!("· looked in {}", crate::mcp::shorten(&names, 90))).size(10.5).color(MUTED))
+                        .on_hover_text(format!("Before answering, Stratagem looked these up on this PC:\n{}", message.looked_up.join("\n")));
+                }
             });
             for call in &message.tool_calls {
                 let arguments = crate::mcp::shorten(&call.arguments.to_string(), 160);

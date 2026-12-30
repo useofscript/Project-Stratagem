@@ -57,10 +57,12 @@ DEFAULT_CONTEXT = 512
 # 5: run_shell practice added (tool_skills.py).
 # 6: server_stats and server_job practice added (server_practice.py).
 # 7: messages that OASST's volunteers rated low quality, spam, rude or off-task left out.
-DATA_FORMAT = 7
+# 8: practice for answering from what the app looked up first (lookup_practice.py).
+DATA_FORMAT = 8
 TOOL_PRACTICE_SHARE = 0.25  # generated tool conversations, per human-written one
 TOOL_SKILLS_SHARE = 0.15  # generated run_python / search_memory / second-try chats, per human-written one
 SERVER_PRACTICE_SHARE = 0.04  # generated server_stats / server_job chats, per human-written one
+LOOKUP_PRACTICE_SHARE = 0.05  # generated "answer from what was looked up" chats, per human-written one
 TOOL_LIST_SHARE = 0.2  # human-written conversations also shown with a tool list
 # Maths, per human-written conversation: generated worked examples and
 # calculator calls, and GSM8K's human-written word problems (training split).
@@ -341,7 +343,7 @@ def prepare_chat_data(out_dir: Path, trees_path: Path, source: dict[str, Any], *
     records, counts = build_records(read_trees(trees_path), context=context, seed=seed)
     if not records:
         raise ChatDataError("no chat conversations fit the model's context")
-    from . import math_data, server_practice, tool_data, tool_skills  # needs the package (torch-free parts only)
+    from . import lookup_practice, math_data, server_practice, tool_data, tool_skills  # torch-free parts only
 
     rng = random.Random(seed + 1)
     shown_with_tools = 0
@@ -366,7 +368,10 @@ def prepare_chat_data(out_dir: Path, trees_path: Path, source: dict[str, Any], *
     # Watching and managing the server the app runs on (docs/SERVER.md).
     server = server_practice.generate(max(1, int(human * SERVER_PRACTICE_SHARE)), context=context, seed=seed,
                                       is_held_out=math_data.is_held_out)
-    records += practice + skills + server + maths
+    # Answering from what the app looked up in the user's files and chats (src/lookup.rs).
+    lookup = lookup_practice.generate(max(1, int(human * LOOKUP_PRACTICE_SHARE)), context=context, seed=seed,
+                                      is_held_out=math_data.is_held_out)
+    records += practice + skills + server + lookup + maths
     from . import gnb_knowledge
 
     gnb = gnb_knowledge.pack_records(gnb_dir, context) if gnb_dir is not None else None
@@ -380,6 +385,7 @@ def prepare_chat_data(out_dir: Path, trees_path: Path, source: dict[str, Any], *
     counts["tool_practice"] = len(practice)
     counts["tool_skills_practice"] = len(skills)
     counts["server_practice"] = len(server)
+    counts["lookup_practice"] = len(lookup)
     counts.update(maths_counts)
     if gnb is not None:
         counts["gnb_practice"] = len(gnb["records"])
@@ -399,6 +405,8 @@ def prepare_chat_data(out_dir: Path, trees_path: Path, source: dict[str, Any], *
                                "written_by": "templates in tool_skills.py; every program's output really run by Python"})
     sources["sources"].append({"name": server_practice.SOURCE, "license": server_practice.LICENSE, "count": len(server),
                                "written_by": "templates and made-up servers in server_practice.py, in the app's own wording"})
+    sources["sources"].append({"name": lookup_practice.SOURCE, "license": lookup_practice.LICENSE, "count": len(lookup),
+                               "written_by": "templates and made-up facts in lookup_practice.py, in the app's own wording"})
     if maths_counts["maths_gsm8k"]:
         sources["sources"].append({"name": math_data.GSM8K_NAME, "url": math_data.GSM8K_URL,
                                    "file": math_data.GSM8K_TRAIN_URL, "license": math_data.GSM8K_LICENSE,
