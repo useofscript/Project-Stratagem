@@ -16,6 +16,7 @@ from .config import ModelConfig
 from .model import StratagemLM
 from .inference import KVCache, forward_into, slide_keep
 from .sampling import SERVER_DEFAULTS, Sampling, StopFilter, from_request, pick_next
+from .share import LOOPBACK, ShareOptions, cors_headers, key_ok, normalize_messages, parse_origins
 from .tokenizer_loader import load_tokenizer
 from .file_input import FileInputError, decode_data_url, image_format, read_file_bytes
 from .chat_format import (ASSISTANT_OPEN, CALL_TAIL, TEXT_TAIL, ReplyRouter, add_tools, call_body, call_problem,
@@ -609,10 +610,26 @@ def describe_device(model: StratagemLM) -> str:
     return f"{parameter.device} ({str(parameter.dtype).removeprefix('torch.')})"
 
 def make_handler(model: StratagemLM, tokenizer: Any, model_lock: threading.Lock, api_key: str,
-                 vision: tuple[Any, Any] | None = None):
+                 vision: tuple[Any, Any] | None = None, share: ShareOptions | None = None):
+    """``share`` makes this the address for other apps (see share.py): the share
+    key is always required, browser sites may call it, and any model name works."""
     vision_kwargs = {"vision": vision} if vision is not None else {}
     class Handler(BaseHTTPRequestHandler):
         server_version = "StratagemNative/0.1"
+        def end_headers(self) -> None:
+            if share is not None:
+                allowed = cors_headers(self.headers.get("Origin"), share.cors_origins)
+                for name, value in allowed.items():
+                    self.send_header(name, value)
+                # Chrome asks before an https site may call an address on this PC.
+                if allowed and self.headers.get("Access-Control-Request-Private-Network", "").lower() == "true":
+                    self.send_header("Access-Control-Allow-Private-Network", "true")
+            super().end_headers()
+        def do_OPTIONS(self) -> None:
+            # A browser asks first whether a site may call; this needs no key.
+            self.send_response(204 if share is not None else 404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
         def log_message(self, fmt: str, *args: Any) -> None:
             print("[StratagemNative] " + (fmt % args))
         def _json(self, status: int, payload: dict[str, Any]) -> None:
@@ -624,7 +641,9 @@ def make_handler(model: StratagemLM, tokenizer: Any, model_lock: threading.Lock,
             self.end_headers()
             self.wfile.write(body)
         def _authorized(self) -> bool:
-            return not api_key or self.headers.get("Authorization", "") == "Bearer " + api_key
+            if share is not None:
+                return key_ok(self.headers, share.key)
+            return not api_key or key_ok(self.headers, api_key)
         def do_GET(self) -> None:
             if not self._authorized():
                 self._json(401, {"error":{"message":"Unauthorized","type":"authentication_error"}})
@@ -675,7 +694,9 @@ def make_handler(model: StratagemLM, tokenizer: Any, model_lock: threading.Lock,
                 stream = payload.get("stream", False)
                 if not isinstance(stream, bool):
                     raise ValueError("stream must be a boolean")
-                if payload.get("model", MODEL_ID) != MODEL_ID:
+                if share is not None:
+                    payload["messages"] = normalize_messages(payload.get("messages"))
+                elif payload.get("model", MODEL_ID) != MODEL_ID:
                     self._json(404, {"error":{"message":"Unknown model","type":"model_not_found"}})
                     return
                 tools = payload.get("tools")
@@ -815,12 +836,27 @@ def main() -> None:
     parser.add_argument("--vision-checkpoint", help="Folder from stratagem-vision-train, to answer about pictures, "
                         "or 'auto' for the best picture reader in the same checkpoints folder")
     parser.add_argument("--vision-lm-checkpoint", help="Text model that vision checkpoint was trained with, if it moved")
+    parser.add_argument("--share-port", type=int, default=int(os.environ.get("STRATAGEM_SHARE_PORT", "0")),
+                        help="Also open this port for other apps (roleplay front ends, sites). Needs "
+                             "STRATAGEM_SHARE_KEY. 0 (the default) keeps it closed. See docs/SHARING.md")
+    parser.add_argument("--share-host", default=os.environ.get("STRATAGEM_SHARE_HOST", "127.0.0.1"),
+                        help="Address the share port listens on (127.0.0.1 = this PC only)")
+    parser.add_argument("--cors-origins", default=os.environ.get("STRATAGEM_CORS_ORIGINS", "*"),
+                        help="Browser sites allowed to call the share port: * or a comma-separated list")
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("--port must be between 1 and 65535")
     api_key = os.environ.get("STRATAGEM_API_KEY","")
-    if args.host not in {"127.0.0.1","localhost","::1"} and not api_key:
+    if args.host not in LOOPBACK and not api_key:
         parser.error("STRATAGEM_API_KEY is required when binding beyond loopback")
+    share = None
+    if args.share_port:
+        if not 1 <= args.share_port <= 65535 or args.share_port == args.port:
+            parser.error("--share-port must be between 1 and 65535 and differ from --port")
+        try:
+            share = ShareOptions(os.environ.get("STRATAGEM_SHARE_KEY", ""), parse_origins(args.cors_origins))
+        except ValueError as exc:
+            parser.error(f"STRATAGEM_SHARE_KEY: {exc}")
     model, tokenizer, device = load_model(args.checkpoint, args.device, args.precision)
     print(f"Model ready on {describe_device(model)}; warm-up took {warm_up(model):.2f}s")
     try:
@@ -828,9 +864,17 @@ def main() -> None:
     except (OSError, ValueError) as exc:
         parser.error(f"--vision-checkpoint: {exc}")
     print(pictures)
-    server = ThreadingHTTPServer((args.host,args.port),make_handler(model,tokenizer,threading.Lock(),api_key,vision))
+    model_lock = threading.Lock()  # one answer at a time, whichever address asked
+    server = ThreadingHTTPServer((args.host,args.port),make_handler(model,tokenizer,model_lock,api_key,vision))
     print(f"Stratagem native inference ready at http://{args.host}:{args.port} on {describe_device(model)}")
     print("API: POST /v1/chat/completions; model id: "+MODEL_ID)
+    if share is not None:
+        shared = ThreadingHTTPServer((args.share_host, args.share_port),
+                                     make_handler(model, tokenizer, model_lock, "", vision, share))
+        shared.daemon_threads = True
+        threading.Thread(target=shared.serve_forever, daemon=True).start()
+        where = "this PC only" if args.share_host in LOOPBACK else f"address {args.share_host}"
+        print(f"Sharing with other apps at http://{args.share_host}:{args.share_port}/v1 ({where}; key required)")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
