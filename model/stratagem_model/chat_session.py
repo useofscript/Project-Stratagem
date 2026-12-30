@@ -124,13 +124,38 @@ def base_steps(history: Path, name: str) -> int:
     return steps
 
 
+def _run_steps(folder: Path, history: Path | None, name: str) -> int:
+    """Steps of the run in ``folder``: from its progress.json (written at each
+    save since Dec 30 2026), else from the session history."""
+    progress = folder / "progress.json"
+    if progress.is_file():
+        try:
+            return int(json.loads(progress.read_text(encoding="utf-8"))["step"])
+        except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError):
+            pass
+    return base_steps(history, name) if history is not None else MIN_BASE_STEPS
+
+
 def pick_base(checkpoints: Path, history: Path | None = None, min_steps: int = MIN_BASE_STEPS) -> Path:
     """The book-and-code model to fine-tune: the word-piece model once it has
-    trained long enough to be worth chatting with, otherwise the older one."""
+    trained long enough to be worth chatting with, otherwise the older one.
+
+    When a bigger word-piece model has just started in ``stratagem-bpe``, the
+    smaller one it replaced is kept aside as ``stratagem-bpe-<size>``; chat
+    keeps fine-tuning that one until the new model has trained long enough."""
     base = checkpoints / BASE_NAME
-    ready = (base / "model.pt").is_file() and (
-        history is None or base_steps(history, BASE_NAME) >= min_steps)
-    return base if ready else checkpoints / LEGACY_BASE_NAME
+    if (base / "model.pt").is_file() and (history is None or _run_steps(base, history, BASE_NAME) >= min_steps):
+        return base
+    kept = []
+    for folder in checkpoints.glob(BASE_NAME + "-*"):
+        if any(part in folder.name for part in ("-good", "-trial", "-broken")) or not (folder / "model.pt").is_file():
+            continue
+        steps = _run_steps(folder, None, folder.name) if (folder / "progress.json").is_file() else 0
+        if steps >= min_steps:
+            kept.append((steps, folder.name, folder))
+    if kept:
+        return max(kept)[2]
+    return checkpoints / LEGACY_BASE_NAME
 
 
 def base_shape(base: Path) -> tuple[int | None, bool]:

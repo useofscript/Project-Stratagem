@@ -107,9 +107,14 @@ def _config(directory: Path) -> Any:
         return None
 
 
-def before(checkpoint: Path, history: Path, snapshot: Path | None = None) -> dict[str, Any]:
-    """Decide how this session starts. Moves a broken run aside if needed."""
-    losses = text_losses(history, checkpoint.name)
+def before(checkpoint: Path, history: Path, snapshot: Path | None = None,
+           label: str | None = None) -> dict[str, Any]:
+    """Decide how this session starts. Moves a broken run aside if needed.
+
+    ``label`` is the run's name in the history (default: the folder's name);
+    a bigger model trained in the same folder has its own name, so it is
+    never compared with the smaller model's error scores."""
+    losses = text_losses(history, label or checkpoint.name)
     usual = usual_loss(losses[:-1]) if losses else None
     latest = losses[-1] if losses else None
     if latest is None or not diverged(latest, usual) or not (checkpoint / "model.pt").exists():
@@ -142,9 +147,9 @@ def before(checkpoint: Path, history: Path, snapshot: Path | None = None) -> dic
     }
 
 
-def after(checkpoint: Path, history: Path, loss: float) -> dict[str, Any]:
+def after(checkpoint: Path, history: Path, loss: float, label: str | None = None) -> dict[str, Any]:
     """After a saved session: keep a good copy if the loss looks normal."""
-    usual = usual_loss(text_losses(history, checkpoint.name))
+    usual = usual_loss(text_losses(history, label or checkpoint.name))
     if diverged(loss, usual):
         return {"healthy": False, "loss": loss, "usual_loss": usual}
     _copy_dir(checkpoint, checkpoint.with_name(checkpoint.name + "-good"), GOOD_FILES)
@@ -158,13 +163,15 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--history", required=True)
     parser.add_argument("--snapshot", help="fallback weights when there is no good copy yet")
     parser.add_argument("--loss", type=float, help="final loss of the session (after)")
+    parser.add_argument("--label", help="the run's name in the session history (default: the folder's name)")
     args = parser.parse_args(argv)
     if args.step == "before":
-        result = before(Path(args.checkpoint), Path(args.history), Path(args.snapshot) if args.snapshot else None)
+        result = before(Path(args.checkpoint), Path(args.history), Path(args.snapshot) if args.snapshot else None,
+                        label=args.label)
     else:
         if args.loss is None:
             parser.error("after needs --loss")
-        result = after(Path(args.checkpoint), Path(args.history), args.loss)
+        result = after(Path(args.checkpoint), Path(args.history), args.loss, label=args.label)
     print(json.dumps(result))
 
 
