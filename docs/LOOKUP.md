@@ -53,4 +53,4 @@ human-written chats). They teach it to:
 3. answer as usual when the question isn't about your things at all.
 
 The projects, names and facts in them are made up. Adding them changed the
-chat data format to 8, so the training PC rebuilds its chat data once.
+chat data format to 9, so the training PC rebuilds its chat data once.
