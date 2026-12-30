@@ -159,7 +159,7 @@ one job at a time, so picture sessions take the next free turn and never
 overlap text training. (A first version listened for "text session
 finished" events, but GitHub does not send those for text sessions started by
 the workflow token, so no picture session ever ran; this replaced it.) Each picture session is bounded like a text session
-(18 minutes, then a checkpoint) and does one of two things:
+(15 minutes of training, then a checkpoint and a picture report card of up to 5 minutes) and does one of two things:
 
 1. Until all licence-checked COCO pictures are downloaded, it downloads
    (resumable, stops between shards when its time is up). Pillow is
