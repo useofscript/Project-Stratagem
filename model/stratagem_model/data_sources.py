@@ -92,6 +92,17 @@ SOURCES: tuple[DataSource, ...] = (
                            ("game_design", "LICENSE")),
     ),
     DataSource(
+        key="fineweb-edu",
+        name="FineWeb-Edu web pages (10-billion-token sample)",
+        used_for="book-and-code training: educational web pages in modern English",
+        licence="ODC-By 1.0 (Open Data Commons Attribution License), also subject to Common Crawl's terms of use",
+        checked_by="the dataset card's licence is read before every download and must be odc-by; each file's "
+                   "SHA-256 must match the one the site lists; pages holding a report card question are left out",
+        modules=("web_text",),
+        hosts=("huggingface.co",),
+        licence_constants=(("web_text", "LICENSE"),),
+    ),
+    DataSource(
         key="coco",
         name="COCO 2017 photos and captions",
         used_for="picture training",

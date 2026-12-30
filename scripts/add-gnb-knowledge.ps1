@@ -29,16 +29,8 @@ $env:PYTHONIOENCODING = "utf-8"
 & $python (Join-Path $tools "gnb_knowledge.py") --out-dir $packDir
 if ($LASTEXITCODE -ne 0) { throw "Building the Guts & Bolts pack failed with exit code $LASTEXITCODE." }
 
-$parts = @($books)
-foreach ($extra in @((Join-Path $trainingRoot "code.txt"), (Join-Path $trainingRoot "3d.txt"))) {
-    if (Test-Path -LiteralPath $extra -PathType Leaf) { for ($i = 0; $i -lt $codeRepeat; $i++) { $parts += $extra } }
-}
-# Worked maths examples (scripts/add-maths-data.ps1), included once, if they were added.
-$maths = Join-Path $trainingRoot "maths.txt"
-if (Test-Path -LiteralPath $maths -PathType Leaf) { $parts += $maths }
-for ($i = 0; $i -lt $gnbRepeat; $i++) { $parts += $gnb }
-& $python (Join-Path $tools "code_corpus.py") combine --output $corpus @parts
-if ($LASTEXITCODE -ne 0) { throw "Combining the corpus failed with exit code $LASTEXITCODE." }
+. (Join-Path $PSScriptRoot "combine-corpus.ps1")
+$null = Build-StratagemCorpus -Python $python -TrainingRoot $trainingRoot -Corpus $corpus
 
 $complete = Join-Path $packDir "COMPLETE.json"
 if ($env:GITHUB_STEP_SUMMARY -and (Test-Path -LiteralPath $complete)) {
