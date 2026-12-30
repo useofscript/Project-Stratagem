@@ -82,6 +82,8 @@ try {
     $notes = @()
     if ($result.data.built_now) { $notes += "Built the chat data this session: $($result.data.train_records) conversations to learn from, $($result.data.validation_records) held out." }
     if ($result.note) { $notes += $result.note }
+    if ($result.likes_note) { $notes += "Your likes: $($result.likes_note)" }
+    if ($result.preference_step -and $result.preference_step.reason) { $notes += "Liked-vs-disliked step $(if ($result.preference_step.kept) { 'kept' } else { 'not kept' }): $($result.preference_step.reason)." }
     if ($result.kept_reason) { $notes += "Kept the new chat model? $(if ($result.kept_new_model) { 'Yes' } else { 'No' }): $($result.kept_reason)." }
     Write-SessionReport -Python $python -TrainingRoot $trainingRoot -Entry ([ordered]@{
         kind = $kind
