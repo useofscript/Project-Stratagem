@@ -214,12 +214,22 @@ def text_samples(checkpoint: Path, prompts=SAMPLE_PROMPTS, tokens: int = 200,
     return samples
 
 
+def book_card_name(run: str | None) -> str:
+    """The report card's name for a text run: "book" for the 71M word-piece
+    model (as before), "book-155m" or "book-155m-trial" for another size, so
+    scores of different sizes are never drawn as one line."""
+    prefix = "stratagem-bpe-"
+    if run and run.startswith(prefix):
+        return "book-" + run[len(prefix):]
+    return "book"
+
+
 def card_checkpoint(entry: dict, history_path: Path, sample_from: Path | None) -> tuple[Path, str] | None:
     """Which model this session's report card scores: the one the session trained."""
     if entry.get("status") != "success":
         return None
     if entry.get("kind") == "text" and sample_from is not None:
-        return (sample_from, "book") if (sample_from / "model.pt").exists() else None
+        return (sample_from, book_card_name(entry.get("model"))) if (sample_from / "model.pt").exists() else None
     if entry.get("kind") == "chat":
         chat = history_path.parent.parent / "checkpoints" / "stratagem-chat"
         return (chat, "chat") if (chat / "model.pt").exists() else None

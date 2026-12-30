@@ -53,3 +53,11 @@ fine-tuning the kept model, so the chat doesn't get worse during the switch.
 Each size has its own name in the session history (`stratagem-bpe` for 71m,
 `stratagem-bpe-155m` for 155m, with `-trial` added for a trial), so error
 scores of different sizes are never compared.
+
+## Now
+
+30 Dec 2026: `155m` is on trial for 3,000 steps beside the 71m model (about
+98 million word pieces). The switch comes in a later pull request, once the
+trial's error score falls steadily with normal gradient sizes. Report card
+scores of the trial are kept as `book-155m-trial`, apart from the 71m's
+`book`.
