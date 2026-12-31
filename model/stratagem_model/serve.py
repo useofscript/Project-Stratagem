@@ -13,12 +13,13 @@ from typing import Any
 from urllib.parse import urlparse
 import torch
 from .chat_priority import AnsweringLock, ChatSignal
+from .cpu_threads import choose_threads, parse_threads
 from .config import ModelConfig
 from .quantize import MODES as QUANTIZE_MODES, for_answering, is_int8
 from .model import StratagemLM
 from .inference import KVCache, forward_into, slide_keep
 from .sampling import SERVER_DEFAULTS, Sampling, StopFilter, from_request, pick_next
-from .share import LOOPBACK, ShareOptions, cors_headers, key_ok, normalize_messages, parse_origins
+from .share import LOOPBACK, ShareOptions, cors_headers, is_home_network, key_ok, normalize_messages, parse_origins
 from .tokenizer_loader import load_tokenizer
 from .file_input import FileInputError, decode_data_url, image_format, read_file_bytes
 from .chat_format import (ASSISTANT_OPEN, CALL_TAIL, TEXT_TAIL, ReplyRouter, add_tools, call_body, call_problem,
@@ -634,7 +635,16 @@ def make_handler(model: StratagemLM, tokenizer: Any, model_lock: threading.Lock,
                 if allowed and self.headers.get("Access-Control-Request-Private-Network", "").lower() == "true":
                     self.send_header("Access-Control-Allow-Private-Network", "true")
             super().end_headers()
+        def _outside_home_network(self) -> bool:
+            """With lan_only, refuse devices outside the home network before anything else."""
+            if share is None or not share.lan_only or is_home_network(str(self.client_address[0])):
+                return False
+            self._json(403, {"error": {"message": "Only devices on the home network may use this address",
+                                       "type": "forbidden"}})
+            return True
         def do_OPTIONS(self) -> None:
+            if self._outside_home_network():
+                return
             # A browser asks first whether a site may call; this needs no key.
             self.send_response(204 if share is not None else 404)
             self.send_header("Content-Length", "0")
@@ -654,6 +664,8 @@ def make_handler(model: StratagemLM, tokenizer: Any, model_lock: threading.Lock,
                 return key_ok(self.headers, share.key)
             return not api_key or key_ok(self.headers, api_key)
         def do_GET(self) -> None:
+            if self._outside_home_network():
+                return
             if not self._authorized():
                 self._json(401, {"error":{"message":"Unauthorized","type":"authentication_error"}})
                 return
@@ -662,7 +674,8 @@ def make_handler(model: StratagemLM, tokenizer: Any, model_lock: threading.Lock,
                 self._json(200, {"status":"ok","model":MODEL_ID,"device":str(next(model.parameters()).device),
                                  "precision":str(next(model.parameters()).dtype).removeprefix("torch."),
                                  "weights":"int8" if is_int8(model) else str(next(model.parameters()).dtype).removeprefix("torch."),
-                                 "context_length":model.config.context_length,"pictures":vision is not None})
+                                 "context_length":model.config.context_length,"pictures":vision is not None,
+                                 "threads":torch.get_num_threads()})
             elif path == "/api/version":
                 self._json(200, {"version":"0.1.0"})
             elif path in {"/v1/models", "/api/tags"}:
@@ -674,6 +687,8 @@ def make_handler(model: StratagemLM, tokenizer: Any, model_lock: threading.Lock,
             else:
                 self._json(404, {"error":{"message":"Not found","type":"not_found"}})
         def do_POST(self) -> None:
+            if self._outside_home_network():
+                return
             if not self._authorized():
                 self._json(401, {"error":{"message":"Unauthorized","type":"authentication_error"}})
                 return
@@ -853,8 +868,14 @@ def main() -> None:
                         help="Address the share port listens on (127.0.0.1 = this PC only)")
     parser.add_argument("--cors-origins", default=os.environ.get("STRATAGEM_CORS_ORIGINS", "*"),
                         help="Browser sites allowed to call the share port: * or a comma-separated list")
+    parser.add_argument("--share-lan-only", action="store_true",
+                        default=os.environ.get("STRATAGEM_SHARE_LAN_ONLY", "0").strip().lower() in {"1", "on", "true", "yes"},
+                        help="Answer the share port only from this computer and home-network addresses")
     parser.add_argument("--quantize", default=os.environ.get("STRATAGEM_QUANTIZE", "auto"), choices=QUANTIZE_MODES,
                         help="auto (a checked 8-bit copy when answering on the CPU), int8, or off")
+    parser.add_argument("--threads", default=os.environ.get("STRATAGEM_THREADS", "auto"),
+                        help="Processor threads for answering on the CPU: auto (time a few counts at start-up "
+                             "and keep the fastest) or a number. Not used on a GPU")
     parser.add_argument("--no-chat-priority", action="store_true",
                         default=os.environ.get("STRATAGEM_CHAT_PRIORITY", "1").strip().lower() in {"0", "off", "false", "no"},
                         help="don't ask training sessions on this PC to wait while answering")
@@ -864,17 +885,27 @@ def main() -> None:
     api_key = os.environ.get("STRATAGEM_API_KEY","")
     if args.host not in LOOPBACK and not api_key:
         parser.error("STRATAGEM_API_KEY is required when binding beyond loopback")
+    try:
+        parse_threads(args.threads)
+    except ValueError as exc:
+        parser.error(f"--threads: {exc}")
     share = None
     if args.share_port:
         if not 1 <= args.share_port <= 65535 or args.share_port == args.port:
             parser.error("--share-port must be between 1 and 65535 and differ from --port")
         try:
-            share = ShareOptions(os.environ.get("STRATAGEM_SHARE_KEY", ""), parse_origins(args.cors_origins))
+            share = ShareOptions(os.environ.get("STRATAGEM_SHARE_KEY", ""), parse_origins(args.cors_origins),
+                                 lan_only=args.share_lan_only)
         except ValueError as exc:
             parser.error(f"STRATAGEM_SHARE_KEY: {exc}")
     model, tokenizer, device = load_model(args.checkpoint, args.device, args.precision)
+    # Threads first, so the 8-bit check below times both copies fairly.
+    threads = choose_threads(model, args.threads)
     model, weights = for_answering(model, tokenizer, args.quantize)
+    if is_int8(model) and parse_threads(args.threads) is None:
+        threads = choose_threads(model, args.threads)  # the 8-bit copy may like a different count
     print(weights["note"])
+    print(threads["note"])
     print(f"Model ready on {describe_device(model)}; warm-up took {warm_up(model):.2f}s")
     try:
         vision, pictures = load_vision(args.vision_checkpoint, args.checkpoint, device, args.vision_lm_checkpoint)
@@ -896,6 +927,8 @@ def main() -> None:
         shared.daemon_threads = True
         threading.Thread(target=shared.serve_forever, daemon=True).start()
         where = "this PC only" if args.share_host in LOOPBACK else f"address {args.share_host}"
+        if share.lan_only and args.share_host not in LOOPBACK:
+            where += ", home-network devices only"
         print(f"Sharing with other apps at http://{args.share_host}:{args.share_port}/v1 ({where}; key required)")
     try:
         server.serve_forever()

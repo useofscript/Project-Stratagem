@@ -63,6 +63,14 @@ stream=true each piece of the answer is sent as soon as it is written.
   model, the server says so and answers on the CPU. A short warm-up at start
   means the first answer doesn't pay GPU set-up costs. Other tools that load
   checkpoints (evaluation, report card) still use float32.
+- On the CPU, `--threads auto` (the default, or `STRATAGEM_THREADS`) times a
+  few thread counts at start-up (1, 2, 4, 8... up to 32, within any CPU limit
+  from systemd or Docker) and keeps the fastest, preferring fewer when it's
+  within 5%. Big servers answer one word at a time faster with fewer threads
+  than PyTorch picks by itself. `--threads 16` sets it by hand. `/health`
+  shows the count. `python -m stratagem_model.cpu_threads [--checkpoint DIR]`
+  prints words per second for each count, normal and 8-bit; CI adds that
+  table for its own cloud machine.
 - `stratagem-speed-test` times a short chat, a long chat and a full window
   (time to first word, words per second). CI runs it on a small practice
   model with the real 2048 window and adds the table to the job summary. On
@@ -89,9 +97,9 @@ is explicitly required and protected.
 The model still needs substantial pretraining and supervised fine-tuning.
 Exposing an API does not make an untrained checkpoint capable. The server has
 a request-local key/value (KV) cache for incremental decoding (see Speed and
-memory). It still has no batching, quantization,
-speculative decoding, or tool-call execution; requests are serialized to limit
-concurrent GPU memory pressure.
+memory) and a checked 8-bit copy on the CPU. It still has no batching or
+speculative decoding, and runs no tools itself (the app does); requests are
+answered one at a time.
 
 ## Tools
 

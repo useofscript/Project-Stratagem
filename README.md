@@ -19,6 +19,7 @@ own Windows chat app. Nothing is sent to an outside AI service.
 | Report card | 57 questions asked after every training session, so you can see if it is getting better | `docs/REPORT_CARD.md` |
 | Tools | Tool servers (MCP) that ask you first, plus a sandbox for running code | `docs/DESKTOP_TOOLS.md`, `docs/SANDBOX.md` |
 | Memory | Searches your old chats and files on this PC for things said before | `docs/MEMORY_SEARCH.md` |
+| Home server | Runs the chat server on a Linux server (made for the Dell R740) as a background service, on its processors, reached from your PC through an SSH tunnel | `deploy/linux/`, `docs/R740_SETUP.md` |
 
 ## Quick start
 

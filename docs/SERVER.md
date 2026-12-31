@@ -1,7 +1,8 @@
 # Server stats: Stratagem watches the computer it runs on
 
 Made for running Stratagem on a home server (a Dell PowerEdge R740), but it
-works on any Windows or Linux computer.
+works on any Windows or Linux computer. To run Stratagem's chat server on
+the R740 itself, follow [R740_SETUP.md](R740_SETUP.md).
 
 ## What it reads
 

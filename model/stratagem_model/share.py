@@ -20,6 +20,7 @@ docs/SHARING.md.
 from __future__ import annotations
 
 import hmac
+import ipaddress
 from dataclasses import dataclass
 from typing import Any, Mapping
 
@@ -31,10 +32,28 @@ MIN_KEY_CHARS = 16
 class ShareOptions:
     key: str
     cors_origins: tuple[str, ...] = ("*",)
+    # Answer only devices on the home network (and this computer), even when
+    # listening on every address. Made for the home server (docs/R740_SETUP.md).
+    lan_only: bool = False
 
     def __post_init__(self) -> None:
         if len(self.key) < MIN_KEY_CHARS:
             raise ValueError(f"the share key must be at least {MIN_KEY_CHARS} characters")
+
+
+def is_home_network(address: str) -> bool:
+    """True for this computer and home-network addresses (192.168.x.x, 10.x.x.x, 172.16-31.x.x, fe80::, fd00::)."""
+    try:
+        ip = ipaddress.ip_address(address.split("%", 1)[0])
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    if ip.is_loopback or ip.is_link_local:
+        return True
+    # is_private also covers a few reserved ranges; keep it to real home-network ones.
+    home = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")
+    return any(ip in ipaddress.ip_network(net) for net in home if ipaddress.ip_network(net).version == ip.version)
 
 
 def key_ok(headers: Mapping[str, str], key: str) -> bool:
