@@ -107,7 +107,9 @@ jobs:
           # Cut the saved training state in half, as a power cut during a save
           # could. The session must keep the damaged run aside and carry on
           # from the good copy instead of failing every time from now on.
-          $checkpoint = Join-Path $env:STRATAGEM_TRAINING_DIR "checkpoints\stratagem-60m"
+          $before = Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE "training-session-summary.json") -Raw | ConvertFrom-Json
+          $checkpoint = $before.checkpoint_path
+          $name = Split-Path $checkpoint -Leaf
           if (-not (Test-Path -LiteralPath "$checkpoint-good\training_state.pt")) { throw "No good copy was kept after the earlier sessions." }
           $state = Join-Path $checkpoint "training_state.pt"
           $bytes = [IO.File]::ReadAllBytes($state)
@@ -115,7 +117,7 @@ jobs:
           ./scripts/train-session.ps1
           $summary = Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE "training-session-summary.json") -Raw | ConvertFrom-Json
           if ($summary.status -ne "success" -or [int]$summary.previous_global_step -lt 1) { throw "The session did not carry on from the good copy." }
-          $damaged = @(Get-ChildItem -LiteralPath (Split-Path $checkpoint) -Directory -Filter "stratagem-60m-damaged-*")
+          $damaged = @(Get-ChildItem -LiteralPath (Split-Path $checkpoint) -Directory -Filter "$name-damaged-*")
           if ($damaged.Count -ne 1) { throw "Expected the damaged run to be kept aside once, found $($damaged.Count)." }
           $page = Get-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Raw
           if ($page -notmatch "cut short") { throw "The session report doesn't say the checkpoint was cut short." }
