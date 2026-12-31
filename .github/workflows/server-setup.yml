@@ -102,7 +102,7 @@ jobs:
       - name: Running install again updates and keeps settings
         run: |
           sudo deploy/linux/install.sh
-          grep -q '^STRATAGEM_SHARE_PORT=11437' /etc/stratagem/stratagem.env
+          sudo grep -q '^STRATAGEM_SHARE_PORT=11437' /etc/stratagem/stratagem.env
           systemctl is-active stratagem
 
       - name: Uninstall keeps the model and settings
