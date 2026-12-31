@@ -94,17 +94,18 @@ def time_old_way(model: StratagemLM, prompt_tokens: int, answer_tokens: int) -> 
 
 
 def time_through_server(model: StratagemLM, answer_tokens: int, *, nodelay: bool = True,
-                        repeats: int = 3, tokenizer: Any = None) -> dict[str, float]:
+                        repeats: int = 3, tokenizer: Any = None, model_lock: Any = None) -> dict[str, float]:
     """Time a streamed answer the way the app gets it: over HTTP from the chat server.
 
     Measures from sending the request to the first word arriving, and the
     longest gap between two words (a word stuck waiting shows up there).
     ``nodelay=False`` is the server as it was before words were sent at once
     (on Linux and Windows cloud machines the two timed the same).
-    Reports the median of ``repeats`` answers.
+    Reports the median of ``repeats`` answers. ``model_lock`` is the
+    server's answer lock (an ``AnsweringLock`` tells training to step aside).
     """
     tokenizer = tokenizer or _ServerPieces(model.config.vocab_size)
-    handler = serve.make_handler(model, tokenizer, threading.Lock(), "")
+    handler = serve.make_handler(model, tokenizer, model_lock or threading.Lock(), "")
     handler.disable_nagle_algorithm = nodelay
     handler.log_message = lambda *args: None
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
