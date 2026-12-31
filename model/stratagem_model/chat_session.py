@@ -13,7 +13,11 @@ Called by ``scripts/chat-session.ps1``. Each session:
    step afterwards (``dpo_train``);
 3. keeps the result as ``checkpoints/stratagem-chat`` if it answers the
    held-out questions better than the chat model already there (or if there
-   is none yet), keeping one earlier copy in ``stratagem-chat-previous``;
+   is none yet), keeping one earlier copy in ``stratagem-chat-previous``.
+   When the held-out questions have changed (the chat data was rebuilt), the
+   kept models are scored again on the new questions first, so a worse new
+   model never replaces a better one just because the old scores can't be
+   compared; if the earlier copy scores best, it comes back;
 4. writes a few sample answers from the kept chat model, and a JSON result
    for the session report.
 
@@ -185,6 +189,100 @@ def should_keep(new: dict[str, Any], current_dir: Path, validation_sha256: str,
     if old is None or (fresh is not None and fresh < old):
         return True, "it answers the held-out questions better than the last chat model"
     return False, "the earlier chat model still answers the held-out questions better, so it was kept"
+
+
+def _meta(directory: Path) -> dict[str, Any]:
+    try:
+        return json.loads((directory / "chat_session.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def heldout_loss(checkpoint: Path, validation: Path, context: int, batch_size: int = 4,
+                 device: str = "auto") -> float:
+    """Assistant-token loss of a saved chat model on the held-out questions.
+
+    Scored the same way for every model (fp32, no randomness), so models
+    trained on different held-out sets can be compared on today's set.
+    """
+    import torch
+
+    from .serve import load_model
+    from .sft import SFTDataset
+    from .sft_train import evaluate_sft
+
+    model, tokenizer, torch_device = load_model(checkpoint, device, "float32")
+    try:
+        dataset = SFTDataset(validation, context_length=min(context, model.config.context_length),
+                             tokenizer=tokenizer)
+        loss, _ = evaluate_sft(model, dataset, batch_size, torch_device)
+        return loss
+    finally:
+        del model
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+
+def pick_chat_model(work: Path, checkpoints: Path, new: dict[str, Any], validation_sha256: str,
+                    tokenizer_sha256: str | None, rescore=None) -> tuple[str, str, dict[str, float]]:
+    """Which model the app should use after this session: "new", "current" or "previous".
+
+    Normally the new fine-tune is compared with the kept chat model on their
+    held-out scores (``should_keep``). When a kept model was scored on other
+    held-out questions (the chat data was rebuilt since), every candidate with
+    the same word splitter is scored again on today's questions with
+    ``rescore(folder)``, and the best one wins. Returns (choice, reason,
+    scores on today's questions).
+    """
+    current, previous = checkpoints / CHAT_NAME, checkpoints / PREVIOUS_NAME
+    kept = [folder for folder in (current, previous)
+            if (folder / "model.pt").is_file() and _meta(folder).get("tokenizer_sha256") == tokenizer_sha256]
+    stale = [folder for folder in kept if _meta(folder).get("validation_sha256") != validation_sha256]
+    if rescore is None or not (current / "model.pt").is_file() or current not in kept or not stale:
+        keep, reason = should_keep(new, current, validation_sha256, tokenizer_sha256)
+        return ("new" if keep else "current"), reason, {}
+    scores: dict[str, float] = {}
+    for name, folder in (("new", work), ("current", current), ("previous", previous)):
+        if name == "new" or folder in kept:
+            try:
+                scores[name] = float(rescore(folder))
+            except Exception as exc:  # a model that can't be scored can't win
+                print(f"Couldn't score the {name} chat model on the new held-out questions: {exc}")
+    if "new" not in scores or "current" not in scores:
+        keep, reason = should_keep(new, current, validation_sha256, tokenizer_sha256)
+        return ("new" if keep else "current"), reason, scores
+    best = min(scores, key=lambda name: (scores[name], {"current": 0, "new": 1, "previous": 2}[name]))
+    reasons = {
+        "new": "the held-out questions changed, and scored on the new ones it answers better than the "
+               "chat models already kept",
+        "current": "the held-out questions changed, and scored on the new ones the chat model already "
+                   "kept still answers better, so it was kept",
+        "previous": "the held-out questions changed, and scored on the new ones the earlier chat model "
+                    "answers best, so it was brought back",
+    }
+    return best, reasons[best], scores
+
+
+def _record_score(folder: Path, loss: float, validation_sha256: str) -> None:
+    """Save a model's score on today's held-out questions, so later sessions compare like with like."""
+    report = _report(folder) or {}
+    report["best_validation_loss"] = loss
+    (folder / "sft_report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    meta = _meta(folder)
+    meta.update({"validation_sha256": validation_sha256, "best_validation_loss": loss,
+                 "rescored": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
+    (folder / "chat_session.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+
+
+def bring_back_previous(checkpoints: Path) -> None:
+    """Swap the earlier chat model back in; the one it replaces becomes the earlier copy."""
+    current, previous = checkpoints / CHAT_NAME, checkpoints / PREVIOUS_NAME
+    swap = checkpoints / f"{CHAT_NAME}.swap"
+    if swap.exists():
+        shutil.rmtree(swap)
+    current.rename(swap)
+    previous.rename(current)
+    swap.rename(previous)
 
 
 def _tokenizer_changed(current: Path, meta: dict[str, Any]) -> bool:
@@ -395,9 +493,28 @@ def run_session(root: Path, *, minutes: float, steps: int, context: int | None, 
         "liked_answers": likes.get("likes", 0) if likes["status"] == "ready" else 0,
         "preference_pairs": preference.get("pairs", 0) if preference and preference.get("kept") else 0,
     }
-    keep, reason = should_keep(report, checkpoints / CHAT_NAME, data["validation_sha256"], meta["tokenizer_sha256"])
+    validation = data_dir / "validation.jsonl"
+    choice, reason, scores = pick_chat_model(
+        work, checkpoints, report, data["validation_sha256"], meta["tokenizer_sha256"],
+        rescore=lambda folder: heldout_loss(folder, validation, context))
+    keep = choice == "new"
     if keep:
+        if "new" in scores:
+            meta["best_validation_loss"] = scores["new"]
+            report["best_validation_loss"] = scores["new"]
+            (work / "sft_report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
         promote(work, checkpoints, meta)
+        previous = checkpoints / PREVIOUS_NAME
+        if "current" in scores and (previous / "model.pt").is_file():
+            _record_score(previous, scores["current"], data["validation_sha256"])
+    else:
+        if choice == "previous":
+            bring_back_previous(checkpoints)
+        for name, folder in (("current", checkpoints / CHAT_NAME), ("previous", checkpoints / PREVIOUS_NAME)):
+            # After a swap the folder names changed places, so look the scores up by what is there now.
+            source = {"current": "previous", "previous": "current"}[name] if choice == "previous" else name
+            if source in scores and (folder / "model.pt").is_file():
+                _record_score(folder, scores[source], data["validation_sha256"])
     kept_report = _report(checkpoints / CHAT_NAME) or report
     samples, sample_error = [], None
     try:
@@ -415,7 +532,9 @@ def run_session(root: Path, *, minutes: float, steps: int, context: int | None, 
         "train_loss_start": first_loss,
         "train_loss_end": last_loss,
         "kept_new_model": keep,
+        "kept_model": choice,
         "kept_reason": reason,
+        "rescored": scores or None,
         "samples": samples,
         "sample_error": sample_error,
         "likes": likes,
