@@ -15,7 +15,8 @@ telemetry, no cloud services, no API keys.
 ## Hardware target
 
 - Training PC: Windows 11, one RTX 5070 (12 GB), self-hosted GitHub Actions
-  runner in `C:\actions-runner-stratagem` (started by hand with `./run.cmd`).
+  runner in `C:\actions-runner-stratagem` (started with `./run.cmd`, by hand or by the
+  sign-in task from `scripts/runner-autostart.ps1`; see `docs/RUNNER_AUTOSTART.md`).
 - Training data and checkpoints live in `%USERPROFILE%\StratagemTraining`
   (`checkpoints\`, `logs\sessions.jsonl`, `logs\report-card.jsonl`).
 - Design for 12 GB: bf16, small batches, resumable sessions that fit the

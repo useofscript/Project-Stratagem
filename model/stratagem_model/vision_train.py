@@ -58,9 +58,14 @@ def file_digest(path: Path) -> str:
 
 
 def _atomic_save(payload: dict[str, Any], path: Path) -> None:
+    # Same as train.atomic_torch_save: fsync before the rename, so a power
+    # cut can't leave a picture checkpoint that exists but won't load.
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + ".tmp")
-    torch.save(payload, temporary)
+    with temporary.open("wb") as stream:
+        torch.save(payload, stream)
+        stream.flush()
+        os.fsync(stream.fileno())
     os.replace(temporary, path)
 
 

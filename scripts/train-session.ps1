@@ -203,8 +203,16 @@ print(json.dumps({
     if ($guard.warning) { Write-Warning $guard.warning }
     if ($guard.action -eq "restore") {
         $restoreFrom = $guard.init_from
-        $archivedNote = $guard.note
+        $archivedNote = (@($archivedNote, $guard.note) | Where-Object { $_ }) -join " "
         Write-Host $guard.note
+    } elseif ($guard.action -eq "repaired") {
+        # A restart or power cut cut the checkpoint short. The guard kept the
+        # damaged run aside and put the last good copy back, so the normal
+        # resume below carries on from that copy.
+        $archivedNote = (@($archivedNote, $guard.note) | Where-Object { $_ }) -join " "
+        Write-Host $guard.note
+    } elseif ($guard.moved_damaged_run_to) {
+        $archivedNote = (@($archivedNote, "The checkpoint was cut short and there was no good copy, so a new run started; the damaged run was kept.") | Where-Object { $_ }) -join " "
     }
 
     $statePath = Join-Path $checkpoint "training_state.pt"

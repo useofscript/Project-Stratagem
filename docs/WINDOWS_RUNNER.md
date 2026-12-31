@@ -15,6 +15,9 @@ starts when you press **Run workflow** or turn on the schedule (step 8).
 If it shows **Offline**, start the runner on your PC (run `run.cmd` in the
 runner folder, or start the "GitHub Actions Runner" service).
 
+To have the runner start by itself after a restart, see
+`docs/RUNNER_AUTOSTART.md`.
+
 ## 2. PowerShell
 
 The workflows use Windows PowerShell (`shell: powershell`), which comes with
@@ -36,7 +39,9 @@ The simplest setup is to run the service as your own account, so it sees the
 Python and PyTorch you installed: open `services.msc`, right-click
 **GitHub Actions Runner (...)** > **Properties** > **Log On** > **This
 account**, enter your Windows user name and password, click OK, then
-**Restart** the service.
+**Restart** the service. If the service won't start under your account,
+`docs/RUNNER_AUTOSTART.md` explains the usual reasons and an easier way
+(start `run.cmd` when you sign in).
 
 ## 4. Install Python and CUDA PyTorch for that account
 

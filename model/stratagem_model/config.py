@@ -2,7 +2,24 @@
 
 from dataclasses import asdict, dataclass
 import json
+import os
 from pathlib import Path
+
+
+def atomic_write_text(path: str | Path, text: str) -> None:
+    """Write a small text file so a power cut leaves the old or the new one.
+
+    Writes ``<name>.tmp``, pushes it to the disk (``fsync``), then renames it
+    over the old file. A plain ``write_text`` cut short by a restart leaves a
+    half-written file that can't be read.
+    """
+    target = Path(path)
+    temporary = target.with_name(target.name + ".tmp")
+    with temporary.open("w", encoding="utf-8", newline="\n") as stream:
+        stream.write(text)
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(temporary, target)
 
 
 @dataclass
@@ -36,7 +53,7 @@ class ModelConfig:
             raise ValueError("dropout must be in [0, 1)")
 
     def save(self, path: str | Path) -> None:
-        Path(path).write_text(json.dumps(asdict(self), indent=2) + "\n", encoding="utf-8")
+        atomic_write_text(path, json.dumps(asdict(self), indent=2) + "\n")
 
     @classmethod
     def load(cls, path: str | Path) -> "ModelConfig":

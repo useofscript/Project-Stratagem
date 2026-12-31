@@ -269,3 +269,17 @@ def test_report_card_names_keep_sizes_apart():
     assert book_card_name(None) == "book"
     assert book_card_name("stratagem-bpe-155m") == "book-155m"
     assert book_card_name("stratagem-bpe-155m-trial") == "book-155m-trial"
+
+
+def test_a_cut_short_config_is_not_taken_for_a_size_change(tmp_path):
+    # A power cut can leave config.json half written. That must not move the
+    # running model aside as if its size had changed: train_guard repairs it.
+    from stratagem_model.model_sizes import session_plan
+
+    checkpoints = tmp_path / "checkpoints"
+    _fake_checkpoint(checkpoints / "stratagem-bpe", "71m", 75000)
+    (checkpoints / "stratagem-bpe" / "config.json").write_text('{"vocab_size": 16', encoding="utf-8")
+    plan = session_plan(checkpoints, _choose(tmp_path, size="71m"))
+    assert plan["notes"] == []
+    assert (checkpoints / "stratagem-bpe" / "model.pt").is_file()
+    assert [p.name for p in checkpoints.iterdir()] == ["stratagem-bpe"]

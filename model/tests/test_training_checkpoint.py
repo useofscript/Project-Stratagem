@@ -69,3 +69,24 @@ def test_initial_weights_copy_model_from_an_earlier_run(tmp_path):
         load_initial_weights(tmp_path / "model.pt", StratagemLM(other), other, torch.device("cpu"))
     with pytest.raises(FileNotFoundError):
         load_initial_weights(tmp_path / "missing", fresh, config, torch.device("cpu"))
+
+
+def test_checkpoint_saves_leave_no_half_files_behind(tmp_path):
+    # Each file is written to <name>.tmp, pushed to the disk and renamed, so a
+    # restart mid-save leaves the old file or the new one, never half of one.
+    from stratagem_model.train import atomic_torch_save
+
+    config = ModelConfig(vocab_size=259, context_length=8, d_model=16, n_heads=2, n_layers=1)
+    model = StratagemLM(config)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
+    save_checkpoint(tmp_path, model, optimizer, config, ByteTokenizer(), 7, "corpus-hash")
+    assert not list(tmp_path.glob("*.tmp"))
+    assert ModelConfig.load(tmp_path / "config.json") == config
+    assert (tmp_path / "progress.json").read_text(encoding="utf-8").strip() == '{"step": 7}'
+
+    # A leftover .tmp from a save that was cut short doesn't get in the way.
+    (tmp_path / "model.pt.tmp").write_bytes(b"half a file")
+    atomic_torch_save({"model": model.state_dict(), "config": config.__dict__}, tmp_path / "model.pt")
+    assert not (tmp_path / "model.pt.tmp").exists()
+    saved = torch.load(tmp_path / "model.pt", map_location="cpu", weights_only=True)
+    assert set(saved["model"]) == set(model.state_dict())

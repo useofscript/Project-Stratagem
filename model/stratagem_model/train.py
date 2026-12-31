@@ -11,7 +11,7 @@ from typing import Any
 import torch
 
 from . import chat_priority
-from .config import ModelConfig
+from .config import ModelConfig, atomic_write_text
 from .model import StratagemLM
 from .optim import PRECISIONS, LRSchedule, resolve_precision, train_step
 from .tokenizer import BYTE_OFFSET, ByteTokenizer
@@ -171,9 +171,19 @@ def corpus_digest(path: Path) -> str:
 
 
 def atomic_torch_save(payload: dict[str, Any], path: Path) -> None:
+    """Save so a sudden stop (power cut, restart) never leaves a half file.
+
+    The data is written to ``<name>.tmp``, pushed all the way to the disk
+    (``fsync``), and only then renamed over the old file. Without the
+    ``fsync``, Windows can rename first and lose the data after a power cut,
+    leaving a checkpoint that exists but can't be loaded.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + ".tmp")
-    torch.save(payload, temporary)
+    with temporary.open("wb") as stream:
+        torch.save(payload, stream)
+        stream.flush()
+        os.fsync(stream.fileno())
     os.replace(temporary, path)
 
 
@@ -208,7 +218,7 @@ def save_checkpoint(
     config.save(output / "config.json")
     tokenizer.save(output / "tokenizer.json")
     # A small file anyone can read without loading the weights.
-    (output / "progress.json").write_text(json.dumps({"step": step}) + "\n", encoding="utf-8")
+    atomic_write_text(output / "progress.json", json.dumps({"step": step}) + "\n")
 
 
 def load_initial_weights(path: Path, model: StratagemLM, config: ModelConfig, device: torch.device) -> None:
