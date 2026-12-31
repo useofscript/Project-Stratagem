@@ -1,0 +1,62 @@
+name: Stratagem speed and scores on the PC
+
+# Manual only. Measures the real answer speed of the saved text models on the
+# training PC's graphics card, and collects every report card so far
+# (model/stratagem_model/pc_measure.py, docs/PC_NUMBERS.md).
+#
+# It doesn't train, install or change anything: it loads the saved models to
+# time them and reads the logs. The runner runs one job at a time, so this
+# waits for the current training session to finish, takes the next free turn
+# (a few minutes), and never runs beside or interrupts a session.
+on:
+  workflow_dispatch:
+    inputs:
+      with_training_load:
+        description: Also time answers while a training stand-in keeps the card busy (adds about a minute)
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stratagem-pc-measure
+  cancel-in-progress: false
+
+jobs:
+  measure:
+    runs-on: [self-hosted, windows, x64]
+    timeout-minutes: 20
+    env:
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - name: Checkout trusted code
+        uses: actions/checkout@v4
+      - name: Measure speed and collect report cards
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"
+        env:
+          WITH_LOAD: ${{ inputs.with_training_load }}
+        run: |
+          $python = if ($env:STRATAGEM_PYTHON) { $env:STRATAGEM_PYTHON } else { "python" }
+          $root = if ($env:STRATAGEM_TRAINING_DIR) { $env:STRATAGEM_TRAINING_DIR } else { Join-Path $env:USERPROFILE "StratagemTraining" }
+          $output = Join-Path $env:GITHUB_WORKSPACE "pc-numbers.json"
+          $measureArgs = @("-m", "stratagem_model.pc_measure", "--root", $root, "--output", $output, "--summary", $env:GITHUB_STEP_SUMMARY)
+          if ($env:WITH_LOAD -eq "false") { $measureArgs += "--no-training-load" }
+          # Run from the model folder so this checkout's code is used; nothing is installed.
+          Push-Location (Join-Path $env:GITHUB_WORKSPACE "model")
+          try {
+            & $python @measureArgs
+            if ($LASTEXITCODE -ne 0) { throw "The measurement failed (exit code $LASTEXITCODE)." }
+          } finally {
+            Pop-Location
+          }
+      - name: Upload the numbers
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: stratagem-pc-numbers-${{ github.run_id }}
+          path: pc-numbers.json
+          if-no-files-found: warn
+          retention-days: 30
