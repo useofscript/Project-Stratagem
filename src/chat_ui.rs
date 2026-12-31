@@ -218,7 +218,7 @@ impl StratagemApp {
         self.chat.chats.iter().position(|chat| &chat.id == id)
     }
 
-    fn streaming(&self) -> bool {
+    pub(crate) fn streaming(&self) -> bool {
         self.chat.stream.is_some() || self.chat.tool_run.is_some()
     }
 
@@ -1313,6 +1313,7 @@ impl StratagemApp {
                 None => {}
             }
         }
+        self.update_banner(ui);
 
         egui::Panel::bottom("chat-composer")
             .frame(egui::Frame::NONE.fill(BG).inner_margin(egui::Margin { left: 22, right: 22, top: 8, bottom: 14 }))
