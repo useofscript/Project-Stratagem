@@ -63,6 +63,22 @@ jobs:
           Copy-Item target/release/Project-Stratagem.exe dist/Project-Stratagem.exe
           Copy-Item README.md dist/README.txt
           Compress-Archive -Path dist/Project-Stratagem.exe, dist/README.txt -DestinationPath dist/Project-Stratagem-Windows-Portable.zip -Force
+          # The app's updater only installs a download whose SHA-256 matches this file.
+          $lines = foreach ($name in "Project-Stratagem.exe", "Project-Stratagem-Windows-Portable.zip", "README.txt") {
+            "{0}  {1}" -f (Get-FileHash -Algorithm SHA256 "dist/$name").Hash.ToLowerInvariant(), $name
+          }
+          [IO.File]::WriteAllText("$PWD/dist/SHA256SUMS.txt", ($lines -join "`n") + "`n")
+          Get-Content dist/SHA256SUMS.txt
+
+      - name: Check the checksum file matches the app
+        shell: pwsh
+        run: |
+          $line = Get-Content dist/SHA256SUMS.txt | Where-Object { $_ -match '^[0-9a-f]{64}  Project-Stratagem\.exe$' }
+          if (-not $line) { throw "SHA256SUMS.txt doesn't list Project-Stratagem.exe." }
+          $listed = ($line -split '\s+')[0]
+          $actual = (Get-FileHash -Algorithm SHA256 dist/Project-Stratagem.exe).Hash.ToLowerInvariant()
+          if ($listed -ne $actual) { throw "SHA256SUMS.txt says $listed but the app is $actual." }
+          Write-Host "Checksum file matches the app: $actual"
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
@@ -75,17 +91,19 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '0.4.0' }}
+          RELEASE_TAG: ${{ github.ref_name }}
         shell: pwsh
         run: |
+          # The app compares its own version (Cargo.toml) with the release's
+          # tag, so they must match or the app would offer the same update forever.
+          $cargoVersion = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if ($env:RELEASE_TAG.TrimStart('v') -ne $cargoVersion) {
+            throw "Tag $env:RELEASE_TAG doesn't match Cargo.toml's version $cargoVersion. Change the version in Cargo.toml first."
+          }
           gh release view "$env:RELEASE_TAG" --json tagName 2>$null
           if ($LASTEXITCODE -ne 0) {
-            if ($env:GITHUB_REF -eq "refs/heads/main") {
-              gh api "repos/$env:GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$env:RELEASE_TAG" -f sha="$env:GITHUB_SHA"
-              if ($LASTEXITCODE -ne 0) { throw "Could not create version tag." }
-            }
-            gh release create "$env:RELEASE_TAG" --title "Project Stratagem $env:RELEASE_TAG" --notes "Project Stratagem 0.4.0: local prompt intelligence, configurable optimization profiles, and prompt inspection." --prerelease
+            gh release create "$env:RELEASE_TAG" --title "Project Stratagem $env:RELEASE_TAG" --notes "Project Stratagem $env:RELEASE_TAG for Windows. Apps from 0.5.0 on can install it from Settings > Updates." --prerelease
             if ($LASTEXITCODE -ne 0) { throw "Could not create GitHub Release." }
           }
-          gh release upload "$env:RELEASE_TAG" dist/Project-Stratagem.exe dist/Project-Stratagem-Windows-Portable.zip dist/README.txt --clobber
+          gh release upload "$env:RELEASE_TAG" dist/Project-Stratagem.exe dist/Project-Stratagem-Windows-Portable.zip dist/README.txt dist/SHA256SUMS.txt --clobber
           if ($LASTEXITCODE -ne 0) { throw "Could not upload release assets." }

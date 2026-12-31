@@ -37,6 +37,8 @@ mod server_ui;
 mod share_ui;
 mod tools;
 mod training;
+mod update_ui;
+mod updates;
 
 const APP_NAME: &str = "Project Stratagem";
 const BG: Color32 = Color32::from_rgb(10, 12, 16);
@@ -132,6 +134,10 @@ struct Settings {
     /// Letting other apps (roleplay front ends, sites) use the model (off by default).
     #[serde(default)]
     share: share_ui::ShareSettings,
+    /// Look for a newer version of the app when it opens (it still asks
+    /// before downloading or installing anything).
+    #[serde(default = "default_chat_tools")]
+    check_updates_on_start: bool,
 }
 
 impl Default for Settings {
@@ -170,6 +176,7 @@ impl Default for Settings {
             native_model_autostart: true,
             balancer: balancer::BalancerSettings::default(),
             share: share_ui::ShareSettings::default(),
+            check_updates_on_start: true,
         }
     }
 }
@@ -191,11 +198,12 @@ enum SettingsTab {
     Connectors,
     Intelligence,
     Advanced,
+    Updates,
     Activity,
 }
 
 impl SettingsTab {
-    const ALL: [SettingsTab; 9] = [
+    const ALL: [SettingsTab; 10] = [
         SettingsTab::Model,
         SettingsTab::Training,
         SettingsTab::Tools,
@@ -204,6 +212,7 @@ impl SettingsTab {
         SettingsTab::Connectors,
         SettingsTab::Intelligence,
         SettingsTab::Advanced,
+        SettingsTab::Updates,
         SettingsTab::Activity,
     ];
 
@@ -217,6 +226,7 @@ impl SettingsTab {
             SettingsTab::Connectors => "Connectors",
             SettingsTab::Intelligence => "Prompt helper",
             SettingsTab::Advanced => "Paths & tokens",
+            SettingsTab::Updates => "Updates",
             SettingsTab::Activity => "Activity logs",
         }
     }
@@ -231,6 +241,7 @@ impl SettingsTab {
             SettingsTab::Connectors => "Ollama, the bridge, the Cloudflare tunnel and Clank World",
             SettingsTab::Intelligence => "The optional Ollama prompt optimizer in the bridge",
             SettingsTab::Advanced => "Program paths, gateway addresses and the bridge token",
+            SettingsTab::Updates => "New versions of this app, from Stratagem's own GitHub releases",
             SettingsTab::Activity => "What the app and its services have been doing",
         }
     }
@@ -255,6 +266,7 @@ struct StratagemApp {
     idrac_password: String,
     training: training::TrainingView,
     model_watch: model_watch::ModelWatch,
+    updater: updates::Updater,
     processes: HashMap<String, ManagedProcess>,
     logs: Arc<Mutex<VecDeque<String>>>,
     log_path: PathBuf,
@@ -834,6 +846,7 @@ impl StratagemApp {
             idrac_password: load_idrac_password(&root.join(IDRAC_SECRET)).unwrap_or_default(),
             training: training::TrainingView::default(),
             model_watch: model_watch::ModelWatch::default(),
+            updater: updates::Updater::default(),
             processes: HashMap::new(),
             logs,
             log_path,
@@ -862,6 +875,7 @@ impl StratagemApp {
             }
         app.log("Project Stratagem started. Native Rust build.");
         app.read_new_pdfs();
+        app.start_updater();
         if let Some(error) = token_error {
             app.log(format!("Saved bridge token could not be read ({error}). Enter it again in Settings and save it."));
         }
@@ -2337,6 +2351,7 @@ impl StratagemApp {
                 SettingsTab::Connectors => self.dashboard(ui),
                 SettingsTab::Intelligence => self.intelligence_page(ui),
                 SettingsTab::Advanced => self.settings_page(ui),
+                SettingsTab::Updates => self.updates_page(ui),
                 SettingsTab::Activity => self.activity_page(ui),
             }
             ui.add_space(18.0);
@@ -2450,6 +2465,7 @@ mod tests {
         assert_eq!(settings.native_model_port, 11436);
         assert!(settings.native_model_dir.is_empty());
         assert!(settings.native_checkpoint_dir.is_empty());
+        assert!(settings.check_updates_on_start, "older settings files check for updates by default");
     }
 
     #[test]
