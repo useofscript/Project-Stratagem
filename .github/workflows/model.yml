@@ -50,6 +50,9 @@ jobs:
       - name: Speed test (time to first word, words per second)
         run: python -m stratagem_model.speed_test --summary "$GITHUB_STEP_SUMMARY" --output speed-test.json
         working-directory: model
+      - name: CPU speed by thread count (real model size, random weights; not the R740)
+        run: python -m stratagem_model.cpu_threads --where "GitHub's Linux cloud machine" --summary "$GITHUB_STEP_SUMMARY" --output cpu-threads.json
+        working-directory: model
 
   speed-windows:
     # The same speed test on a Windows cloud machine (CPU only), because the

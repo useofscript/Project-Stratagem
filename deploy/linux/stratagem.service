@@ -1,0 +1,51 @@
+# Runs Stratagem's chat server on a Linux server (made for a Dell PowerEdge
+# R740, works on any Linux with systemd). Installed by install.sh as
+# /etc/systemd/system/stratagem.service. Settings: /etc/stratagem/stratagem.env.
+# Guide: docs/R740_SETUP.md
+
+[Unit]
+Description=Stratagem chat server (its own AI, answering on this computer)
+Documentation=https://github.com/useofscript/Project-Stratagem/blob/main/docs/R740_SETUP.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=stratagem
+Group=stratagem
+EnvironmentFile=/etc/stratagem/stratagem.env
+# Send its messages to the log straight away (journalctl -u stratagem).
+Environment=PYTHONUNBUFFERED=1
+WorkingDirectory=/var/lib/stratagem
+ExecStart=/opt/stratagem/venv/bin/stratagem-serve --checkpoint ${STRATAGEM_CHECKPOINT} --device cpu
+Restart=on-failure
+RestartSec=10
+# Loading the model and timing thread counts takes a little while on first start.
+TimeoutStartSec=300
+# Leave room for the rest of the server (a game server, the OS) if it gets busy.
+Nice=5
+
+# Lock it down: it only needs to read the model and answer on a port.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+ReadWritePaths=/var/lib/stratagem
+
+[Install]
+WantedBy=multi-user.target

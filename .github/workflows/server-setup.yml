@@ -1,0 +1,121 @@
+name: Linux server setup
+
+# Tries deploy/linux/install.sh for real on GitHub's Ubuntu cloud machine
+# (which runs systemd, like the R740 will): install, start the service with a
+# tiny practice model, ask it something, check it only listens on this
+# computer, try "Share with apps" in home-network mode, then uninstall.
+# Nothing here touches the training PC.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "deploy/**"
+      - "model/**"
+      - ".github/workflows/server-setup.yml"
+  pull_request:
+    paths:
+      - "deploy/**"
+      - "model/**"
+      - ".github/workflows/server-setup.yml"
+
+jobs:
+  install-and-run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the scripts (shellcheck)
+        run: shellcheck deploy/linux/install.sh deploy/linux/uninstall.sh
+
+      - name: Install (as the guide says)
+        run: sudo deploy/linux/install.sh
+
+      - name: Starting without a model stops with a clear message
+        run: |
+          if sudo deploy/linux/install.sh --start 2>err.txt; then echo "should have refused"; exit 1; fi
+          grep -q "no model" err.txt
+
+      - name: Make a tiny practice model where the real one goes
+        run: |
+          cd /tmp
+          sudo -u stratagem /opt/stratagem/venv/bin/python - <<'EOF'
+          import torch
+          from pathlib import Path
+          from stratagem_model.config import ModelConfig
+          from stratagem_model.model import StratagemLM
+          from stratagem_model.tokenizer import ByteTokenizer
+          folder = Path("/var/lib/stratagem/checkpoints/stratagem-chat")
+          folder.mkdir(parents=True, exist_ok=True)
+          config = ModelConfig(vocab_size=259, context_length=256, d_model=64, n_heads=4, n_layers=2)
+          torch.manual_seed(0)
+          config.save(folder / "config.json")
+          ByteTokenizer().save(folder / "tokenizer.json")
+          torch.save({"model": StratagemLM(config).state_dict()}, folder / "model.pt")
+          print("practice model saved")
+          EOF
+
+      - name: Switch it on
+        run: |
+          sudo deploy/linux/install.sh --start
+          for i in $(seq 1 90); do
+            if curl -fsS http://127.0.0.1:11436/health > health.json 2>/dev/null; then break; fi
+            sleep 2
+          done
+          sudo journalctl -u stratagem --no-pager | tail -n 30
+          cat health.json
+          python3 -c 'import json; h = json.load(open("health.json")); assert h["status"] == "ok" and h["device"] == "cpu" and h["threads"] >= 1, h'
+          sudo journalctl -u stratagem --no-pager | grep -q "Threads:"
+
+      - name: Ask it something
+        run: |
+          curl -fsS http://127.0.0.1:11436/v1/chat/completions \
+            -H 'Content-Type: application/json' \
+            -d '{"messages":[{"role":"user","content":"Hello"}],"max_tokens":8,"temperature":0}' > answer.json
+          python3 -c 'import json; a = json.load(open("answer.json")); assert a["choices"][0]["message"]["role"] == "assistant", a'
+
+      - name: It only listens on this computer
+        run: |
+          ss -ltn | grep 11436
+          if ss -ltn | grep 11436 | grep -v '127.0.0.1:11436'; then echo "listening beyond 127.0.0.1"; exit 1; fi
+          if ss -ltn | grep -q ':11437 '; then echo "share port open by default"; exit 1; fi
+
+      - name: Lockdown score (for information)
+        run: systemd-analyze security stratagem.service --no-pager | tail -n 3
+
+      - name: Share with apps, home network only
+        run: |
+          key=$(openssl rand -hex 24)
+          sudo sed -i -e 's/^STRATAGEM_SHARE_PORT=0/STRATAGEM_SHARE_PORT=11437/' \
+                      -e "s/^STRATAGEM_SHARE_KEY=.*/STRATAGEM_SHARE_KEY=$key/" /etc/stratagem/stratagem.env
+          sudo systemctl restart stratagem
+          for i in $(seq 1 90); do
+            if curl -fsS -H "Authorization: Bearer $key" http://127.0.0.1:11437/v1/models >/dev/null 2>&1; then break; fi
+            sleep 2
+          done
+          curl -fsS -H "Authorization: Bearer $key" http://127.0.0.1:11437/v1/models
+          code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:11437/v1/models)
+          [ "$code" = 401 ] || { echo "no key should give 401, got $code"; exit 1; }
+          sudo journalctl -u stratagem --no-pager | grep -q "home-network devices only"
+
+      - name: Running install again updates and keeps settings
+        run: |
+          sudo deploy/linux/install.sh
+          grep -q '^STRATAGEM_SHARE_PORT=11437' /etc/stratagem/stratagem.env
+          systemctl is-active stratagem
+
+      - name: Uninstall keeps the model and settings
+        run: |
+          sudo deploy/linux/uninstall.sh
+          if systemctl list-unit-files | grep -q '^stratagem.service'; then exit 1; fi
+          test ! -e /opt/stratagem
+          sudo test -f /var/lib/stratagem/checkpoints/stratagem-chat/model.pt
+          sudo test -f /etc/stratagem/stratagem.env
+
+      - name: Uninstall --remove-data removes the rest
+        run: |
+          sudo deploy/linux/uninstall.sh --remove-data
+          test ! -e /var/lib/stratagem
+          test ! -e /etc/stratagem
+          if getent passwd stratagem; then exit 1; fi

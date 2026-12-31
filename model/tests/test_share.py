@@ -12,7 +12,8 @@ import pytest
 import stratagem_model.serve as serve
 from stratagem_model.config import ModelConfig
 from stratagem_model.model import StratagemLM
-from stratagem_model.share import ShareOptions, cors_headers, key_ok, normalize_messages, parse_origins
+from stratagem_model.share import (ShareOptions, cors_headers, is_home_network, key_ok, normalize_messages,
+                                  parse_origins)
 from stratagem_model.tokenizer import ByteTokenizer
 
 KEY = "sk-stratagem-test-key-0123456789"
@@ -135,5 +136,52 @@ def test_app_address_still_checks_the_model_name():
         with pytest.raises(urllib.error.HTTPError) as error:
             _request(f"http://127.0.0.1:{server.server_port}/v1/models", method="OPTIONS", key=None)
         assert error.value.code == 404
+    finally:
+        server.shutdown()
+
+
+def test_home_network_addresses():
+    for address in ("127.0.0.1", "::1", "192.168.1.20", "10.0.0.7", "172.16.4.2", "172.31.255.1",
+                    "169.254.10.1", "fe80::1%eth0", "fd12:3456::1", "::ffff:192.168.0.9"):
+        assert is_home_network(address), address
+    for address in ("8.8.8.8", "172.32.0.1", "100.64.0.1", "2001:4860::8888", "::ffff:1.1.1.1", "nonsense", ""):
+        assert not is_home_network(address), address
+
+
+def _lan_server(monkeypatch, home: bool):
+    monkeypatch.setattr(serve, "is_home_network", lambda address: home)
+    model = StratagemLM(ModelConfig(vocab_size=259, context_length=64, d_model=16, n_heads=2, n_layers=1))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), serve.make_handler(
+        model, ByteTokenizer(), threading.Lock(), "", None, ShareOptions(KEY, lan_only=True)))
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def test_lan_only_refuses_devices_outside_the_home_network(monkeypatch):
+    server = _lan_server(monkeypatch, home=False)
+    try:
+        base = f"http://127.0.0.1:{server.server_port}"
+        for method in ("GET", "OPTIONS"):
+            with pytest.raises(urllib.error.HTTPError) as error:
+                _request(base + "/v1/models", method=method)
+            assert error.value.code == 403
+        with pytest.raises(urllib.error.HTTPError) as error:
+            _request(base + "/v1/chat/completions", method="POST",
+                     body={"messages": [{"role": "user", "content": "hi"}]})
+        assert error.value.code == 403
+    finally:
+        server.shutdown()
+
+
+def test_lan_only_still_answers_home_devices_with_the_key(monkeypatch):
+    server = _lan_server(monkeypatch, home=True)
+    try:
+        base = f"http://127.0.0.1:{server.server_port}"
+        with _request(base + "/v1/models") as reply:
+            assert reply.status == 200
+        with pytest.raises(urllib.error.HTTPError) as error:
+            _request(base + "/v1/models", key=None)
+        assert error.value.code == 401
     finally:
         server.shutdown()
