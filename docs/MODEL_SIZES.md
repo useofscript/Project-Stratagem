@@ -12,7 +12,7 @@ cd model && python -m stratagem_model.model_sizes
 | Size | Parameters | Training memory (estimate) | Wants about | Recipe |
 |---|---|---|---|---|
 | `71m` | 70.9M | 8.6 GB | 1.4B word pieces | the word-piece model trained since 28 Dec 2026 |
-| `155m` | 155.9M | 8.4 GB (micro-batch 4 x 4) | 3.1B word pieces | 20 layers, steadier recipe (below) |
+| `155m` | 155.9M | fits at micro-batch 2 x 8 (4 ran out of memory on the 5070) | 3.1B word pieces | 20 layers, steadier recipe (below) |
 
 "Wants about" is the usual guide of 20 word pieces of text per parameter
 (Chinchilla). Reading the same text more than about 4 times stops helping, so
@@ -56,8 +56,23 @@ scores of different sizes are never compared.
 
 ## Now
 
-30 Dec 2026: `155m` is on trial for 3,000 steps beside the 71m model (about
-98 million word pieces). The switch comes in a later pull request, once the
-trial's error score falls steadily with normal gradient sizes. Report card
-scores of the trial are kept as `book-155m-trial`, apart from the 71m's
-`book`.
+31 Dec 2026: `155m` is the main text model. Its 3,000-step trial on the
+training PC (30 Dec) learned steadily on the new text (books, code and
+FineWeb-Edu web pages, 2.2 billion word pieces):
+
+| Trial step | Error score | Gradient size |
+|---|---|---|
+| 1 | 9.82 | 23 |
+| 566 | 5.94 | 2.0 |
+| 1,170 | 5.25 | 0.85 |
+| 1,652 | 4.95 | 0.86 |
+| 2,487 | 4.00 | 0.73 |
+
+At the same time the 71m model scored about 5.3 on the same text, with
+gradient sizes in the hundreds to thousands and about 55 skipped updates per
+session. The 155m trial skipped 1 update in all. It trains about 500 to 830
+steps (16 to 27 million word pieces) per 20-minute session.
+
+The switch carries the trial on (no restart from step 0). The 71m model is
+kept as `checkpoints\stratagem-bpe-71m`, and chat keeps fine-tuning it until
+the 155m model has 20,000 steps. Its report cards are named `book-155m`.
