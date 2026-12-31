@@ -1,6 +1,6 @@
 [package]
 name = "project-stratagem"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2024"
 description = "Desktop chat app and control panel for Stratagem, an independently trained local AI"
 license = "MIT"
