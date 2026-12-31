@@ -152,3 +152,130 @@ def test_a_fresh_run_that_is_still_learning_is_not_called_broken():
     losses = [6.1, 4.8, 4.1, 3.8, 3.6, 3.5, 3.4, 3.35]
     for index in range(5, len(losses)):
         assert not train_guard.diverged(losses[index], train_guard.usual_loss(losses[:index]))
+
+
+# --- Checkpoints cut short by a restart or power cut ---------------------
+
+def write_zip_pt(path, payload=b"weights" * 1000):
+    """A file shaped like a real torch.save checkpoint (a zip archive)."""
+    import zipfile
+
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("archive/data.pkl", payload)
+
+
+def make_zip_run(directory, tag="good", config=None):
+    directory.mkdir(parents=True)
+    write_zip_pt(directory / "model.pt", tag.encode() * 500)
+    write_zip_pt(directory / "training_state.pt", b"state-" + tag.encode() * 500)
+    (directory / "config.json").write_text(json.dumps(config or {"d_model": 640}))
+    (directory / "tokenizer.json").write_text("{}")
+
+
+def cut_short(path, keep=0.5):
+    data = path.read_bytes()
+    path.write_bytes(data[: int(len(data) * keep)])
+
+
+def test_damaged_files_spots_cut_short_and_blank_files_but_not_healthy_ones(tmp_path):
+    run = tmp_path / "stratagem-bpe"
+    make_zip_run(run)
+    assert train_guard.damaged_files(run) == []
+    cut_short(run / "training_state.pt")
+    assert train_guard.damaged_files(run) == ["training_state.pt"]
+    (run / "model.pt").write_bytes(b"\x00" * 4096)  # what a lost write looks like
+    (run / "config.json").write_text('{"d_model": 6')
+    assert set(train_guard.damaged_files(run)) == {"model.pt", "training_state.pt", "config.json"}
+    (run / "tokenizer.json").write_bytes(b"")
+    assert "tokenizer.json" in train_guard.damaged_files(run)
+
+
+def test_files_that_are_not_zip_archives_are_left_alone(tmp_path):
+    # Older test runs and other formats must never be moved aside by mistake.
+    run = tmp_path / "stratagem-60m"
+    make_run(run)  # plain text stand-ins for model.pt and training_state.pt
+    assert train_guard.damaged_files(run) == []
+
+
+def test_before_puts_the_good_copy_back_when_the_checkpoint_was_cut_short(tmp_path):
+    checkpoints = tmp_path / "checkpoints"
+    checkpoint = checkpoints / "stratagem-bpe"
+    make_zip_run(checkpoint, tag="latest")
+    make_zip_run(checkpoints / "stratagem-bpe-good", tag="good")
+    cut_short(checkpoint / "training_state.pt")
+    history = tmp_path / "sessions.jsonl"
+    write_history(history, [3.0] * 10)
+
+    result = train_guard.before(checkpoint, history)
+
+    assert result["action"] == "repaired"
+    assert result["damaged_files"] == ["training_state.pt"]
+    assert "cut short" in result["note"]
+    # The good copy, optimizer state included, is back in place, so the next
+    # session resumes normally from it.
+    assert train_guard.damaged_files(checkpoint) == []
+    assert (checkpoint / "training_state.pt").read_bytes() == (checkpoints / "stratagem-bpe-good" / "training_state.pt").read_bytes()
+    # Nothing was deleted: the damaged run is kept beside it.
+    damaged = [p for p in checkpoints.iterdir() if p.name.startswith("stratagem-bpe-damaged-")]
+    assert len(damaged) == 1 and (damaged[0] / "model.pt").is_file()
+
+
+def test_before_uses_the_picture_snapshot_when_there_is_no_good_copy(tmp_path):
+    checkpoints = tmp_path / "checkpoints"
+    checkpoint = checkpoints / "stratagem-bpe"
+    make_zip_run(checkpoint)
+    snapshot = checkpoints / "vision-lm-snapshot"
+    make_zip_run(snapshot, tag="snap")
+    cut_short(checkpoint / "model.pt")
+    result = train_guard.before(checkpoint, tmp_path / "sessions.jsonl", snapshot)
+    assert result["action"] == "restore"
+    assert result["init_from"] == str(snapshot)
+    assert not checkpoint.exists()
+
+
+def test_before_does_not_use_a_good_copy_of_another_size(tmp_path):
+    checkpoints = tmp_path / "checkpoints"
+    checkpoint = checkpoints / "stratagem-bpe"
+    make_zip_run(checkpoint, config={"d_model": 768})
+    make_zip_run(checkpoints / "stratagem-bpe-good", config={"d_model": 512})
+    cut_short(checkpoint / "training_state.pt")
+    result = train_guard.before(checkpoint, tmp_path / "sessions.jsonl")
+    assert result["action"] == "continue"
+    assert "no good copy" in result["warning"]
+    assert not checkpoint.exists()  # moved aside, so a new run can start
+
+
+def test_before_skips_a_damaged_good_copy(tmp_path):
+    checkpoints = tmp_path / "checkpoints"
+    checkpoint = checkpoints / "stratagem-bpe"
+    make_zip_run(checkpoint)
+    good = checkpoints / "stratagem-bpe-good"
+    make_zip_run(good)
+    cut_short(checkpoint / "training_state.pt")
+    cut_short(good / "model.pt")
+    assert train_guard.before(checkpoint, tmp_path / "sessions.jsonl")["action"] == "continue"
+
+
+def test_before_stops_moving_damaged_runs_after_three(tmp_path):
+    # Repeated damage points at a failing disk: stop and let someone look.
+    checkpoints = tmp_path / "checkpoints"
+    checkpoint = checkpoints / "stratagem-bpe"
+    make_zip_run(checkpoint)
+    make_zip_run(checkpoints / "stratagem-bpe-good")
+    for index in range(3):
+        make_zip_run(checkpoints / f"stratagem-bpe-damaged-{index}")
+    cut_short(checkpoint / "training_state.pt")
+    result = train_guard.before(checkpoint, tmp_path / "sessions.jsonl")
+    assert result["action"] == "continue"
+    assert "already kept" in result["warning"]
+    assert checkpoint.exists()
+
+
+def test_before_command_line_reports_a_repair(tmp_path, capsys):
+    checkpoints = tmp_path / "checkpoints"
+    checkpoint = checkpoints / "stratagem-bpe"
+    make_zip_run(checkpoint)
+    make_zip_run(checkpoints / "stratagem-bpe-good")
+    (checkpoint / "config.json").write_text("")
+    train_guard.main(["before", "--checkpoint", str(checkpoint), "--history", str(tmp_path / "h.jsonl")])
+    assert json.loads(capsys.readouterr().out)["action"] == "repaired"

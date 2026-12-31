@@ -246,7 +246,10 @@ def session_plan(checkpoints: Path, choice_path: Path = CHOICE_FILE) -> dict:
     main_dir, trial_dir = checkpoints / MAIN_FOLDER, checkpoints / TRIAL_FOLDER
     notes: list[str] = []
 
-    if (main_dir / "config.json").is_file() and _shape(main_dir) != size_shape(size):
+    # A config.json that can't be read (cut short by a power cut) is not a size
+    # change: leave the folder where it is so train_guard can repair it.
+    main_shape = _shape(main_dir)
+    if main_shape is not None and main_shape != size_shape(size):
         old = size_of(main_dir) or "old"
         _move(main_dir, checkpoints / f"{MAIN_FOLDER}-{old}", notes,
               f"The text model changed to {size.name}; kept the {old} model aside")
@@ -267,7 +270,8 @@ def session_plan(checkpoints: Path, choice_path: Path = CHOICE_FILE) -> dict:
             "tokens_per_step": size.tokens_per_step}
     if trial_name and trial_name != size.name:
         trial = SIZES[trial_name]
-        if (trial_dir / "config.json").is_file() and _shape(trial_dir) != size_shape(trial):
+        trial_shape = _shape(trial_dir)
+        if trial_shape is not None and trial_shape != size_shape(trial):
             _move(trial_dir, checkpoints / f"{TRIAL_FOLDER}-{size_of(trial_dir) or 'old'}", notes,
                   "Kept an older trial aside")
         step = saved_step(trial_dir)

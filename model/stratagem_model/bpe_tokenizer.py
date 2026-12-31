@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import Counter
 import json
+import os
 from pathlib import Path
 import tempfile
 from typing import Iterable
@@ -118,6 +119,7 @@ class ByteBPETokenizer:
             json.dump(payload, handle, separators=(",", ":"))
             handle.write("\n")
             handle.flush()
+            os.fsync(handle.fileno())  # on the disk before it replaces the old file
         temporary.replace(target)
 
     @classmethod

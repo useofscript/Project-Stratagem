@@ -29,6 +29,7 @@ from collections import Counter
 import hashlib
 import heapq
 import json
+import os
 from pathlib import Path
 import re
 import tempfile
@@ -254,6 +255,8 @@ class StratagemBPE:
         with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=target.parent, delete=False) as handle:
             temporary = Path(handle.name)
             handle.write(self.to_json())
+            handle.flush()
+            os.fsync(handle.fileno())  # on the disk before it replaces the old file
         temporary.replace(target)
 
     @classmethod

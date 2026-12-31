@@ -13,6 +13,7 @@ on:
       - "scripts/add-maths-data.ps1"
       - "scripts/combine-corpus.ps1"
       - "scripts/add-web-text.ps1"
+      - "scripts/runner-autostart.ps1"
       - ".github/workflows/stratagem-model-smoke.yml"
   push:
     branches: [main]
@@ -27,6 +28,7 @@ on:
       - "scripts/add-maths-data.ps1"
       - "scripts/combine-corpus.ps1"
       - "scripts/add-web-text.ps1"
+      - "scripts/runner-autostart.ps1"
       - ".github/workflows/stratagem-model-smoke.yml"
 
 permissions:
@@ -42,7 +44,7 @@ jobs:
       - name: Parse training wrappers with Windows PowerShell
         shell: powershell
         run: |
-          foreach ($script in @("train-session.ps1", "chat-session.ps1", "add-gnb-knowledge.ps1", "add-more-books.ps1", "fetch-code-corpus.ps1", "add-maths-data.ps1", "combine-corpus.ps1", "add-web-text.ps1")) {
+          foreach ($script in @("train-session.ps1", "chat-session.ps1", "add-gnb-knowledge.ps1", "add-more-books.ps1", "fetch-code-corpus.ps1", "add-maths-data.ps1", "combine-corpus.ps1", "add-web-text.ps1", "runner-autostart.ps1")) {
             $tokens = $null
             $parseErrors = $null
             [System.Management.Automation.Language.Parser]::ParseFile(
@@ -99,6 +101,27 @@ jobs:
           $page = Get-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Raw
           if ($page -notmatch "Stratagem text session: worked" -or $page -notmatch "Last 2 sessions" -or $page -notmatch "What it writes now") { throw "The session report is missing from the run's page." }
           Write-Host "Session report written for both sessions."
+      - name: Session after a save that a restart cut short
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"
+        run: |
+          # Cut the saved training state in half, as a power cut during a save
+          # could. The session must keep the damaged run aside and carry on
+          # from the good copy instead of failing every time from now on.
+          $before = Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE "training-session-summary.json") -Raw | ConvertFrom-Json
+          $checkpoint = $before.checkpoint_path
+          $name = Split-Path $checkpoint -Leaf
+          if (-not (Test-Path -LiteralPath "$checkpoint-good\training_state.pt")) { throw "No good copy was kept after the earlier sessions." }
+          $state = Join-Path $checkpoint "training_state.pt"
+          $bytes = [IO.File]::ReadAllBytes($state)
+          [IO.File]::WriteAllBytes($state, $bytes[0..([int]($bytes.Length / 2))])
+          ./scripts/train-session.ps1
+          $summary = Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE "training-session-summary.json") -Raw | ConvertFrom-Json
+          if ($summary.status -ne "success" -or [int]$summary.previous_global_step -lt 1) { throw "The session did not carry on from the good copy." }
+          $damaged = @(Get-ChildItem -LiteralPath (Split-Path $checkpoint) -Directory -Filter "$name-damaged-*")
+          if ($damaged.Count -ne 1) { throw "Expected the damaged run to be kept aside once, found $($damaged.Count)." }
+          $page = Get-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Raw
+          if ($page -notmatch "cut short") { throw "The session report doesn't say the checkpoint was cut short." }
+          Write-Host "Carried on from step $($summary.previous_global_step) after a cut-short save; damaged run kept in $($damaged[0].Name)."
       - name: Chat session
         shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"
         run: |
@@ -119,6 +142,47 @@ jobs:
           $page = Get-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Raw
           if ($page -notmatch "Stratagem chat session: worked" -or $page -notmatch "Its answers now") { throw "The chat session report is missing from the run's page." }
           Write-Host "Chat session trained, kept a chat model and wrote its report."
+  runner-autostart:
+    # Adds and removes the "start the runner when you sign in" task on a
+    # Windows cloud machine with a stand-in runner folder, to check the
+    # script works before Script runs it on the training PC.
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Add, check and remove the sign-in task
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"
+        run: |
+          $folder = Join-Path $env:RUNNER_TEMP "actions-runner-stratagem"
+          New-Item -ItemType Directory -Force -Path $folder | Out-Null
+          Set-Content -LiteralPath (Join-Path $folder "run.cmd") -Value "@echo Listening for Jobs"
+          Set-Content -LiteralPath (Join-Path $folder ".runner") -Value "{}"
+          $name = "Stratagem runner at sign-in (CI check)"
+          ./scripts/runner-autostart.ps1 -RunnerFolder $folder -TaskName $name
+          $task = Get-ScheduledTask -TaskName $name
+          $trigger = $task.Triggers[0]
+          if ($trigger.CimClass.CimClassName -ne "MSFT_TaskLogonTrigger") { throw "The task doesn't start at sign-in." }
+          if ($trigger.Delay -ne "PT30S") { throw "Expected a 30 second wait after sign-in, found '$($trigger.Delay)'." }
+          if ($task.Actions[0].Execute -ne "cmd.exe" -or $task.Actions[0].Arguments -notlike "*run.cmd*") { throw "The task doesn't run run.cmd." }
+          if ($task.Actions[0].WorkingDirectory -ne $folder) { throw "The task doesn't start in the runner folder." }
+          if ($task.Principal.LogonType -ne "Interactive" -or $task.Principal.RunLevel -ne "Limited") { throw "The task should run as the signed-in user without admin rights." }
+          if ($task.Settings.ExecutionTimeLimit -ne "PT0S") { throw "The task has a time limit ($($task.Settings.ExecutionTimeLimit)); the runner would be stopped." }
+          if ($task.Settings.RestartCount -lt 1) { throw "The task doesn't try again after a failure." }
+          if ($task.Settings.DisallowStartIfOnBatteries -or $task.Settings.StopIfGoingOnBatteries) { throw "The task stops on battery." }
+          # Running it again replaces the task instead of failing.
+          ./scripts/runner-autostart.ps1 -RunnerFolder $folder -TaskName $name
+          ./scripts/runner-autostart.ps1 -TaskName $name -Remove
+          if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) { throw "-Remove left the task in place." }
+          ./scripts/runner-autostart.ps1 -TaskName $name -Remove
+          # A folder without a set-up runner is refused with a clear message.
+          Remove-Item -LiteralPath (Join-Path $folder ".runner")
+          $failed = $false
+          try { ./scripts/runner-autostart.ps1 -RunnerFolder $folder -TaskName $name } catch { $failed = $_.Exception.Message -like "*isn't set up yet*" }
+          if (-not $failed) { throw "A runner folder without a .runner file should be refused." }
+          if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) { throw "A task was added for a runner that isn't set up." }
+          Write-Host "The sign-in task script adds, replaces and removes the task correctly."
+
   gnb-pack-run:
     # Runs scripts/add-gnb-knowledge.ps1 for real on Windows PowerShell 5.1:
     # downloads Guts & Bolts, builds the pack and adds it to a small corpus.
