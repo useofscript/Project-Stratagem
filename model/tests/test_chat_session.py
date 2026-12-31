@@ -154,3 +154,82 @@ def test_session_without_ratings_file_trains_as_before(tmp_path):
     _trees(trees)
     result = _session(tmp_path, trees)
     assert result["likes"]["status"] == "missing" and result["preference_step"] is None
+
+
+def _kept(folder, *, validation, loss, tokenizer="pieces", label=None):
+    folder.mkdir(parents=True)
+    (folder / "model.pt").write_text(label or folder.name)
+    (folder / "sft_report.json").write_text(json.dumps({"best_validation_loss": loss}))
+    (folder / "chat_session.json").write_text(json.dumps({"validation_sha256": validation, "tokenizer_sha256": tokenizer}))
+
+
+def test_rebuilt_chat_data_no_longer_lets_a_worse_model_in(tmp_path):
+    # Dec 30: the chat data was rebuilt, and a new fine-tune that scored worse
+    # replaced the kept chat model only because the old score was on other questions.
+    checkpoints = tmp_path / "checkpoints"
+    current, work = checkpoints / chat_session.CHAT_NAME, tmp_path / "work"
+    _kept(current, validation="old", loss=3.84)
+    _kept(work, validation="new", loss=4.58)
+    today = {"current": 4.1, "new": 4.58}
+    choice, reason, scores = chat_session.pick_chat_model(
+        work, checkpoints, {"best_validation_loss": 4.58}, "new", "pieces",
+        rescore=lambda folder: today["new" if folder == work else "current"])
+    assert choice == "current" and "still answers better" in reason and scores == today
+    # Without a way to score again, the old rule still applies.
+    assert chat_session.pick_chat_model(work, checkpoints, {"best_validation_loss": 4.58}, "new", "pieces")[0] == "new"
+
+
+def test_the_better_earlier_chat_model_comes_back(tmp_path):
+    checkpoints = tmp_path / "checkpoints"
+    current = checkpoints / chat_session.CHAT_NAME
+    previous = checkpoints / chat_session.PREVIOUS_NAME
+    work = tmp_path / "work"
+    _kept(current, validation="new", loss=4.58, label="worse")
+    _kept(previous, validation="old", loss=3.84, label="better")
+    _kept(work, validation="new", loss=4.75)
+    today = {work: 4.75, current: 4.58, previous: 4.2}
+    choice, reason, scores = chat_session.pick_chat_model(
+        work, checkpoints, {"best_validation_loss": 4.75}, "new", "pieces", rescore=today.__getitem__)
+    assert choice == "previous" and "brought back" in reason
+    chat_session.bring_back_previous(checkpoints)
+    assert (current / "model.pt").read_text() == "better" and (previous / "model.pt").read_text() == "worse"
+    chat_session._record_score(current, scores["previous"], "new")
+    meta = json.loads((current / "chat_session.json").read_text())
+    assert meta["validation_sha256"] == "new" and meta["tokenizer_sha256"] == "pieces"
+    assert json.loads((current / "sft_report.json").read_text())["best_validation_loss"] == 4.2
+
+    # A model read with another word splitter is never scored or brought back.
+    _kept(checkpoints / "other", validation="old", loss=1.0)
+    (previous / "chat_session.json").write_text(json.dumps({"validation_sha256": "old", "tokenizer_sha256": "letters"}))
+    chat_session._record_score(current, 4.2, "new")
+    seen = []
+    choice, _, _ = chat_session.pick_chat_model(work, checkpoints, {"best_validation_loss": 4.75}, "new", "pieces",
+                                                rescore=lambda f: seen.append(f) or 0.0)
+    assert choice == "current" and seen == []  # nothing stale with the same splitter, so the normal rule
+
+
+def test_heldout_loss_scores_a_saved_model(tmp_path):
+    _base(tmp_path)
+    validation = tmp_path / "validation.jsonl"
+    validation.write_text("\n".join(json.dumps({"messages": [{"role": "user", "content": f"Say {i}."},
+                                                             {"role": "assistant", "content": f"I say {i}."}]})
+                                    for i in range(5)) + "\n")
+    loss = chat_session.heldout_loss(tmp_path / "checkpoints" / chat_session.BASE_NAME, validation, 128, device="cpu")
+    assert 0 < loss < 20
+
+
+def test_session_scores_kept_models_again_after_the_chat_data_changes(tmp_path):
+    _base(tmp_path)
+    trees = tmp_path / "trees.jsonl.gz"
+    _trees(trees)
+    assert _session(tmp_path, trees)["kept_new_model"] is True
+    chat = tmp_path / "checkpoints" / chat_session.CHAT_NAME
+    meta = json.loads((chat / "chat_session.json").read_text())
+    meta["validation_sha256"] = "questions from before the rebuild"
+    (chat / "chat_session.json").write_text(json.dumps(meta))
+    result = _session(tmp_path, trees)
+    assert set(result["rescored"]) == {"new", "current"}
+    assert result["kept_model"] in ("new", "current")
+    kept_meta = json.loads((chat / "chat_session.json").read_text())
+    assert kept_meta["validation_sha256"] == result["data"]["validation_sha256"]
+    assert result["heldout_kept"] == min(result["rescored"].values())
