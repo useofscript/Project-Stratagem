@@ -97,7 +97,9 @@ SIZES: dict[str, TextModelSize] = {
         name="155m",
         description="2.2x bigger, with the steadier training recipe",
         width=768, layers=20, heads=12,
-        batch_size=4, grad_accum=4,
+        # Micro-batch 4 ran out of memory on the RTX 5070 in the trial (30 Dec
+        # 2026); 2 x 8 fits and keeps the same 32,768 word pieces per step.
+        batch_size=2, grad_accum=8,
         warmup_steps=2000, total_steps=120_000,
         beta2=0.95, z_loss=1e-4, qk_norm=True, scaled_init=True,
     ),
